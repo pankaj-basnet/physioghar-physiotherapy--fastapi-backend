@@ -1,4 +1,7 @@
 from datetime import datetime
+from unittest.mock import AsyncMock
+
+import pytest
 
 from .conftest import MOCK_SESSION, MOCK_THERAPIST_PROFILE
 
@@ -164,3 +167,34 @@ class TestDeleteSession:
         response = patient_client.delete("/api/v1/sessions/unknown")
 
         assert response.status_code == 404
+
+
+class TestBookingSurvivesSweepFailure:
+    """A booking must not die because its housekeeping did.
+
+    `expire_stale_pending_holds` runs opportunistically at the top of
+    `POST /payments/process` to tidy abandoned gateway holds. It is not part of
+    what the patient asked for. Before this, any failure inside it -- a client
+    generated before the PENDING_HOLD migration rejects the enum outright --
+    surfaced as 500 "A database error occurred" on every single booking, while
+    the booking code itself was fine.
+    """
+
+    async def test_sweep_failure_is_swallowed(self, mock_db):
+        from app.services.session import expire_stale_pending_holds
+
+        mock_db.session.update_many = AsyncMock(
+            side_effect=Exception("`PENDING_HOLD` is not a valid `SessionStatus`")
+        )
+        # Must not raise.
+        await expire_stale_pending_holds(mock_db)
+        mock_db.session.update_many.assert_awaited()
+
+    async def test_sweep_still_runs_when_healthy(self, mock_db):
+        from app.services.session import expire_stale_pending_holds
+
+        mock_db.session.update_many = AsyncMock(return_value=None)
+        await expire_stale_pending_holds(mock_db)
+        args = mock_db.session.update_many.await_args
+        assert args.kwargs["where"]["status"] == "PENDING_HOLD"
+        assert args.kwargs["data"]["status"] == "CANCELLED"

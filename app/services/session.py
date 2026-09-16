@@ -1,4 +1,8 @@
+import logging
+
 from prisma import Prisma
+
+logger = logging.getLogger(__name__)
 
 
 def _enrich_session(s):
@@ -73,14 +77,32 @@ async def is_slot_booked(
 async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
     """Cancel sessions created as PENDING_HOLD that were never upgraded to
     SCHEDULED by a confirmed payment. They never lock the slot, but sweeping
-    them keeps the bookkeeping honest for the patient's own session list."""
+    them keeps the bookkeeping honest for the patient's own session list.
+
+    Best effort, and deliberately so. This runs opportunistically at the top of
+    the booking handler, where it is housekeeping and not part of what the
+    patient asked for -- so a failure here must never cost them the booking.
+
+    That is not hypothetical: a client generated before the PENDING_HOLD
+    migration rejects the enum value, this sweep raises, and every booking
+    returns 500 "A database error occurred" while the actual booking code is
+    fine. Whoever deploys still has to run `prisma generate`; this makes the
+    failure loud in the log and harmless to the caller.
+    """
     from datetime import datetime, timedelta, timezone
 
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=hold_minutes)
-    await db.session.update_many(
-        where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}},
-        data={"status": "CANCELLED"},
-    )
+    try:
+        await db.session.update_many(
+            where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}},
+            data={"status": "CANCELLED"},
+        )
+    except Exception as e:
+        logger.warning(
+            "Could not sweep expired PENDING_HOLD sessions: %s: %s",
+            type(e).__name__,
+            e,
+        )
 
 
 async def create_session(db: Prisma, data: dict):
