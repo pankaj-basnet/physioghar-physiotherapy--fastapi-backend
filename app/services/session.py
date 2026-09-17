@@ -1,6 +1,7 @@
 import logging
 
 from prisma import Prisma
+from prisma.errors import UniqueViolationError
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +142,22 @@ async def create_session(db: Prisma, data: dict):
         create_data["familyMemberId"] = family_member.id
     if data.get("clinicId"):
         create_data["clinicId"] = data["clinicId"]
-    session = await db.session.create(
-        data=create_data, include={"therapist": True, "familyMember": True}
-    )
+    try:
+        session = await db.session.create(
+            data=create_data, include={"therapist": True, "familyMember": True}
+        )
+    except UniqueViolationError:
+        # `Session_therapistId_date_time_active_key` is partial: it covers only
+        # SCHEDULED and IN_PROGRESS, matching `is_slot_booked` above. Landing
+        # here means somebody took the slot between that check and this insert,
+        # which is exactly the race the index exists to lose safely.
+        #
+        # The guard is also the backstop for the index itself. It used to be a
+        # plain unique over every status, so a single CANCELLED row made its
+        # slot unbookable forever and the caller got a 500. If that shape ever
+        # comes back — a `db push` against an older schema, a reverted
+        # migration — this at least reports it as a conflict instead.
+        raise ValueError("CONFLICT")
     return _enrich_session(session)
 
 

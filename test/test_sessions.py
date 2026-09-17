@@ -198,3 +198,54 @@ class TestBookingSurvivesSweepFailure:
         args = mock_db.session.update_many.await_args
         assert args.kwargs["where"]["status"] == "PENDING_HOLD"
         assert args.kwargs["data"]["status"] == "CANCELLED"
+
+
+class TestASlotSurvivesItsDeadSessions:
+    """Cancelling a session must not take its slot with it.
+
+    `is_slot_booked` treats a slot as taken only while an active session holds
+    it, but the database carried a plain UNIQUE over
+    (therapistId, date, time) regardless of status. The database won: cancel a
+    session and the INSERT for the next booking hit the constraint, so the
+    slot was unbookable forever and the patient got a 500. Verified against a
+    live server before the fix — cancel, rebook, 500.
+
+    PENDING_HOLD turned that from rare into routine. Every abandoned gateway
+    checkout is swept to CANCELLED, so shipping the gateway on the old index
+    would have destroyed one slot per abandoned payment, permanently.
+
+    The index is partial now (`Session_therapistId_date_time_active_key`) and
+    `create_session` converts a violation into the conflict it always was.
+    """
+
+    async def test_a_unique_violation_is_a_conflict_not_a_crash(self, mock_db):
+        from prisma.errors import UniqueViolationError
+
+        from app.services.session import create_session
+
+        mock_db.therapist.find_unique.return_value = None
+        # The service's own check says the slot is free...
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        # ...and the INSERT disagrees, which is the race the index exists for.
+        mock_db.session.create.side_effect = UniqueViolationError(
+            {"error": "Unique constraint failed"}
+        )
+
+        with pytest.raises(ValueError) as excinfo:
+            await create_session(
+                mock_db,
+                {
+                    "therapistId": "therapist-1",
+                    "patientId": "patient-1",
+                    "date": MOCK_SESSION.date,
+                    "time": "10:00",
+                    "address": "Test Address",
+                    "fee": 1500.0,
+                },
+            )
+
+        assert str(excinfo.value) == "CONFLICT", (
+            "the router turns CONFLICT into a 409; anything else reaches the "
+            "patient as a 500"
+        )
