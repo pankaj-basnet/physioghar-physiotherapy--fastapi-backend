@@ -504,3 +504,73 @@ class TestConfirmPromotesTheHold:
             if c.kwargs.get("data", {}).get("status") == "SCHEDULED"
         ]
         assert not promoted, "an unpaid booking must never become SCHEDULED"
+
+
+class TestEsewaFormCarriesWhatItSigns:
+    """eSewa rebuilds the signed message from the fields the form posts.
+
+    `signed_field_names` is `total_amount,transaction_uuid,product_code`, and
+    the signature is computed over exactly those. `total_amount` was signed but
+    never put in the form, so eSewa had nothing to rebuild the message from and
+    answered ES104 "Invalid payload signature" to every checkout. Confirmed
+    against eSewa's UAT endpoint from a real device: the form posted, and that
+    was the response.
+
+    Nothing caught it because the existing test asserts the form *exists*, not
+    that it carries its own signed fields.
+    """
+
+    def test_every_signed_field_is_posted(self, patient_client, mock_db):
+        from app.services.payments.esewa import SIGNED_FIELD_NAMES
+
+        mock_db.familymember.find_unique.return_value = None
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        mock_db.session.create.return_value = MOCK_SESSION
+        mock_db.payment.create.return_value = MOCK_PAYMENT
+        mock_db.payment.find_unique.return_value = MOCK_PAYMENT
+
+        with patch("app.config.settings.esewa_secret_key", "test-secret"):
+            response = patient_client.post(
+                "/api/v1/payments/process", json=ESEWA_BOOKING_DATA
+            )
+
+        assert response.status_code == 201, response.text
+        fields = response.json()["initiation"]["formFields"]
+
+        for name in SIGNED_FIELD_NAMES.split(","):
+            assert name in fields, (
+                f"'{name}' is signed but not posted — eSewa cannot rebuild the "
+                f"message and rejects the payment with ES104"
+            )
+
+    def test_total_amount_matches_what_was_signed(self, patient_client, mock_db):
+        import base64
+        import hashlib
+        import hmac
+
+        mock_db.familymember.find_unique.return_value = None
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        mock_db.session.create.return_value = MOCK_SESSION
+        mock_db.payment.create.return_value = MOCK_PAYMENT
+        mock_db.payment.find_unique.return_value = MOCK_PAYMENT
+
+        secret = "test-secret"
+        with patch("app.config.settings.esewa_secret_key", secret):
+            response = patient_client.post(
+                "/api/v1/payments/process", json=ESEWA_BOOKING_DATA
+            )
+
+        fields = response.json()["initiation"]["formFields"]
+        message = ",".join(
+            f"{name}={fields[name]}" for name in fields["signed_field_names"].split(",")
+        )
+        expected = base64.b64encode(
+            hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
+        ).decode()
+
+        assert fields["signature"] == expected, (
+            "the signature must verify against the posted fields, which is the "
+            "exact check eSewa performs"
+        )
