@@ -1,3 +1,9 @@
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.review import recompute_therapist_rating
+
 from .conftest import MOCK_COMPLETED_SESSION, MOCK_REVIEW
 
 
@@ -39,6 +45,80 @@ class TestCreateReview:
         assert data["rating"] == 5
         assert data["comment"] == "Great therapist"
 
+    def test_create_recomputes_the_therapists_rating(self, patient_client, mock_db):
+        mock_db.review.find_unique.return_value = None
+        mock_db.review.find_first.return_value = None
+        mock_db.session.find_unique.return_value = MOCK_COMPLETED_SESSION
+        mock_db.review.create.return_value = MOCK_REVIEW
+        # What the table holds once this review is in: 5, 4 and 4.
+        mock_db.review.find_many.return_value = [
+            SimpleNamespace(rating=5),
+            SimpleNamespace(rating=4),
+            SimpleNamespace(rating=4),
+        ]
+
+        response = patient_client.post(
+            "/api/v1/reviews",
+            json={"sessionId": "session-completed-1", "rating": 5},
+        )
+
+        assert response.status_code == 201
+        mock_db.review.find_many.assert_awaited_once_with(
+            where={"therapistId": "therapist-1"}
+        )
+        mock_db.therapist.update.assert_awaited_once_with(
+            where={"id": "therapist-1"},
+            data={"rating": 4.3, "reviews": 3},
+        )
+
+    def test_refused_review_leaves_the_rating_alone(self, patient_client, mock_db):
+        mock_db.review.find_unique.return_value = None
+        mock_db.review.find_first.return_value = MOCK_REVIEW
+        mock_db.session.find_unique.return_value = MOCK_COMPLETED_SESSION
+
+        patient_client.post(
+            "/api/v1/reviews",
+            json={"sessionId": "session-completed-1", "rating": 1},
+        )
+
+        mock_db.therapist.update.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "status_value", ["SCHEDULED", "IN_PROGRESS", "CANCELLED", "PENDING_HOLD"]
+    )
+    def test_only_a_completed_session_can_be_reviewed(
+        self, patient_client, mock_db, status_value
+    ):
+        mock_db.review.find_unique.return_value = None
+        mock_db.review.find_first.return_value = None
+        mock_db.session.find_unique.return_value = SimpleNamespace(
+            **{**vars(MOCK_COMPLETED_SESSION), "status": status_value}
+        )
+
+        response = patient_client.post(
+            "/api/v1/reviews",
+            json={"sessionId": "session-completed-1", "rating": 5},
+        )
+
+        assert response.status_code == 400
+        assert "completed" in response.text
+        mock_db.review.create.assert_not_awaited()
+        mock_db.therapist.update.assert_not_awaited()
+
+    def test_someone_elses_session_is_still_a_404(self, patient_client, mock_db):
+        mock_db.review.find_unique.return_value = None
+        mock_db.review.find_first.return_value = None
+        mock_db.session.find_unique.return_value = SimpleNamespace(
+            **{**vars(MOCK_COMPLETED_SESSION), "patientId": "someone-else"}
+        )
+
+        response = patient_client.post(
+            "/api/v1/reviews",
+            json={"sessionId": "session-completed-1", "rating": 5},
+        )
+
+        assert response.status_code == 404
+
     def test_duplicate_therapist_review(self, patient_client, mock_db):
         mock_db.review.find_unique.return_value = None
         mock_db.review.find_first.return_value = MOCK_REVIEW
@@ -70,7 +150,8 @@ class TestCreateReview:
             json={"sessionId": "session-completed-1", "rating": 6, "comment": "Great"},
         )
 
-        assert response.status_code == 400
+        # Rejected by the request model (le=5) before the handler runs.
+        assert response.status_code == 422
 
 
 class TestListReviews:
@@ -96,3 +177,25 @@ class TestListReviews:
         data = response.json()
         assert data["total"] == 0
         assert data["reviews"] == []
+
+
+class TestRecomputeTherapistRating:
+    async def test_average_is_rounded_to_one_decimal(self, mock_db):
+        mock_db.review.find_many.return_value = [
+            SimpleNamespace(rating=r) for r in (5, 5, 4)
+        ]
+
+        await recompute_therapist_rating(mock_db, "t1")
+
+        mock_db.therapist.update.assert_awaited_once_with(
+            where={"id": "t1"}, data={"rating": 4.7, "reviews": 3}
+        )
+
+    async def test_no_reviews_is_zero_not_a_division_error(self, mock_db):
+        mock_db.review.find_many.return_value = []
+
+        await recompute_therapist_rating(mock_db, "t1")
+
+        mock_db.therapist.update.assert_awaited_once_with(
+            where={"id": "t1"}, data={"rating": 0.0, "reviews": 0}
+        )

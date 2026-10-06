@@ -271,6 +271,7 @@ from app.services import (
     get_balance,
     award_referral_for_session,
     create_review,
+    recompute_therapist_rating,
     create_session,
     create_therapist,
     create_therapist_signup,
