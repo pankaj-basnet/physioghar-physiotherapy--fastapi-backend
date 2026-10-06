@@ -282,6 +282,14 @@ model Session {
   type            SessionType   @default(HOME_VISIT)
   status          SessionStatus @default(SCHEDULED)
   address         String
+  /// Where a home visit is, when the patient pinned it rather than only typing
+  /// it. Both or neither, inside Nepal; always null for a clinic visit. Shown
+  /// to the therapist only while the session is a real booking.
+  latitude        Float?
+  longitude       Float?
+  /// "Blue gate opposite the temple": the directions a street address in
+  /// Nepal often cannot give.
+  landmark        String?
   fee             Float
   notes           String?
   createdAt       DateTime      @default(now())

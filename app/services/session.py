@@ -4,7 +4,7 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
 from app.media import first_photo_url, thumb_url
-from app.services.photo_policy import patient_photo_links
+from app.services.photo_policy import is_real_booking, patient_photo_links
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,12 @@ def _enrich_session(s):
         d["patientPhoto"], d["patientPhotoThumb"] = patient_photo_links(
             photo, d.get("status")
         )
+        # The pinned point follows the same rule as the patient's photo: only
+        # while the session is a real booking. The typed address stays, as it
+        # always has; the point is the more precise of the two.
+        if not is_real_booking(d.get("status")):
+            d["latitude"] = None
+            d["longitude"] = None
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         d["familyMemberName"] = member.name if member and member.name else None
@@ -150,6 +156,14 @@ async def create_session(db: Prisma, data: dict):
         "fee": data["fee"],
         "notes": data.get("notes"),
     }
+    # A clinic visit happens at the clinic, so a pinned home point on one would
+    # only send the therapist to the wrong place.
+    if create_data["type"] == "HOME_VISIT":
+        if data.get("latitude") is not None and data.get("longitude") is not None:
+            create_data["latitude"] = data["latitude"]
+            create_data["longitude"] = data["longitude"]
+        if data.get("landmark"):
+            create_data["landmark"] = data["landmark"]
     if data.get("status"):
         create_data["status"] = data["status"]
     if family_member:

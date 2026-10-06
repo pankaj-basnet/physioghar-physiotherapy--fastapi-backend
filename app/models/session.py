@@ -1,8 +1,10 @@
 from datetime import datetime
 from pydantic import BaseModel, Field
 
+from app.models.visit_location import VisitLocation
 
-class SessionCreate(BaseModel):
+
+class SessionCreate(VisitLocation):
     therapistId: str = Field(min_length=1, max_length=64)
     date: datetime
     time: str = Field(min_length=1, max_length=10)
@@ -45,6 +47,11 @@ class SessionResponse(BaseModel):
     type: str
     status: str
     address: str
+    # The pinned point and landmark for a home visit; null when the patient only
+    # typed an address, and the point is null on a cancelled or unpaid session.
+    latitude: float | None = None
+    longitude: float | None = None
+    landmark: str | None = None
     fee: float
     notes: str | None = None
     createdAt: datetime

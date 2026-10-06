@@ -221,6 +221,11 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
                 "patient": s.patient.name if s.patient else "Unknown",
                 "patientId": s.patientId,
                 "address": s.address or "",
+                # Only scheduled and in-progress sessions reach this list, so
+                # the point needs no booking check here.
+                "latitude": getattr(s, "latitude", None),
+                "longitude": getattr(s, "longitude", None),
+                "landmark": getattr(s, "landmark", None),
                 "type": s.type,
                 "status": "Confirmed" if s.status == "SCHEDULED" else "Pending",
                 "patientPhoto": photo,

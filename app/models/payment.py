@@ -1,6 +1,8 @@
 from datetime import datetime
 from pydantic import BaseModel, Field
 
+from app.models.visit_location import VisitLocation
+
 
 class PaymentCreate(BaseModel):
     amount: float = Field(ge=0, le=1000000)
@@ -41,7 +43,7 @@ class PaymentListResponse(BaseModel):
     total: int
 
 
-class BookingPaymentRequest(BaseModel):
+class BookingPaymentRequest(VisitLocation):
     therapistId: str = Field(min_length=1, max_length=64)
     date: datetime
     time: str = Field(min_length=1, max_length=10)
@@ -74,6 +76,9 @@ class SessionPaymentResponse(BaseModel):
     type: str
     status: str
     address: str
+    latitude: float | None = None
+    longitude: float | None = None
+    landmark: str | None = None
     fee: float
     notes: str | None = None
     createdAt: datetime
