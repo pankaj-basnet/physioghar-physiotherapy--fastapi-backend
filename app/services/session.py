@@ -3,7 +3,7 @@ import logging
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
-from app.media import thumb_url
+from app.media import first_photo_url, thumb_url
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,10 @@ def _enrich_session(s):
             d["therapistName"] = s.therapist.name if s.therapist.name else ""
             d["therapistSpecialty"] = getattr(s.therapist, "specialty", "") or ""
             d["therapistLicenseNumber"] = getattr(s.therapist, "licenseNumber", "") or ""
+            media = getattr(s.therapist, "mediaUrls", None)
+            photo = first_photo_url(media) if isinstance(media, str) else None
+            d["therapistPhoto"] = photo
+            d["therapistPhotoThumb"] = thumb_url(photo)
         patient = getattr(s, "patient", None)
         d["patientName"] = patient.name if patient and patient.name else ""
         d["patientPhone"] = patient.phone if patient and patient.phone else ""

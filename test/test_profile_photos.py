@@ -645,3 +645,33 @@ class TestOwnProfiles:
 
         assert body["photo"].endswith("photo-aa77.jpg")
         assert body["photoThumb"].endswith("thumb-aa77.jpg")
+
+
+class TestTherapistPhotoOnSessions:
+    def test_a_patients_session_list_shows_the_therapists_photo(
+        self, patient_client, mock_db
+    ):
+        from .conftest import MOCK_SESSION
+
+        therapist = _therapist_row(f"{LICENCE},{PHOTO}")
+        data = dict(vars(MOCK_SESSION))
+        data.update(therapist=therapist, familyMember=None)
+        mock_db.session.find_many.return_value = [SimpleNamespace(**data)]
+        mock_db.session.count.return_value = 1
+
+        item = patient_client.get("/api/v1/sessions").json()["sessions"][0]
+
+        assert item["therapistPhoto"] == PHOTO
+        assert item["therapistPhotoThumb"].endswith("/thumb-ab12.jpg")
+
+    def test_no_photo_is_null(self, patient_client, mock_db):
+        from .conftest import MOCK_SESSION
+
+        data = dict(vars(MOCK_SESSION))
+        data.update(therapist=_therapist_row(LICENCE), familyMember=None)
+        mock_db.session.find_many.return_value = [SimpleNamespace(**data)]
+        mock_db.session.count.return_value = 1
+
+        item = patient_client.get("/api/v1/sessions").json()["sessions"][0]
+
+        assert item["therapistPhoto"] is None and item["therapistPhotoThumb"] is None

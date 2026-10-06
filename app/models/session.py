@@ -26,6 +26,10 @@ class SessionResponse(BaseModel):
     therapistName: str = ""
     therapistSpecialty: str = ""
     therapistLicenseNumber: str = ""
+    # The therapist's public profile photo: the 256px square for a card, and the
+    # larger one for a detail view. Null when they have not set one.
+    therapistPhoto: str | None = None
+    therapistPhotoThumb: str | None = None
     patientId: str
     patientName: str = ""
     patientPhone: str = ""
