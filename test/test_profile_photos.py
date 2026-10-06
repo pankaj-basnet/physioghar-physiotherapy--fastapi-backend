@@ -960,3 +960,93 @@ class TestDeletingAnAccount:
         res = patient_client.post("/api/v1/auth/delete-account", json={})
 
         assert res.status_code == 204
+
+
+class TestShortName:
+    def test_a_first_name_and_the_initial_of_the_last(self):
+        from app.services.names import short_name
+
+        assert short_name("Asha Rai") == "Asha R."
+        assert short_name("Maya Kumari Thapa") == "Maya T."
+
+    def test_the_initial_is_uppercased(self):
+        from app.services.names import short_name
+
+        assert short_name("asha rai") == "asha R."
+
+    def test_one_name_stays_whole_and_none_is_a_patient(self):
+        from app.services.names import short_name
+
+        assert short_name("Asha") == "Asha"
+        assert short_name("") == "Patient"
+        assert short_name(None) == "Patient"
+        assert short_name("   ") == "Patient"
+
+
+class TestMyReviews:
+    URL = "/api/v1/therapists/me/reviews"
+
+    def _review(self, rid, name, status, rating=5, comment="Good"):
+        return SimpleNamespace(
+            id=rid, patientId="patient-1", rating=rating, comment=comment, createdAt=NOW,
+            patient=SimpleNamespace(name=name), session=SimpleNamespace(status=status),
+        )
+
+    @pytest.fixture
+    def setup(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(
+            id="therapist-1", rating=4.5,
+        )
+        mock_db.review.count.return_value = 2
+        mock_db.patientprofile.find_many.return_value = [
+            SimpleNamespace(
+                userId="patient-1",
+                photo="/api/v1/uploads/patients/profile-1/photo-ab12.jpg",
+            )
+        ]
+        mock_db.review.find_many.return_value = [
+            self._review("r1", "Asha Rai", "COMPLETED", 5, "Thorough"),
+            self._review("r2", "Maya Thapa", "CANCELLED", 3, ""),
+        ]
+        return therapist_client
+
+    def test_lists_the_reviews_newest_first_with_a_short_name(self, setup, mock_db):
+        body = setup.get(self.URL).json()
+
+        assert [r["name"] for r in body["reviews"]] == ["Asha R.", "Maya T."]
+        assert body["total"] == 2 and body["averageRating"] == 4.5
+        assert body["reviews"][0]["stars"] == 5 and body["reviews"][0]["text"] == "Thorough"
+        kwargs = mock_db.review.find_many.await_args.kwargs
+        assert kwargs["order"] == {"createdAt": "desc"}
+
+    def test_the_full_surname_is_never_sent(self, setup):
+        assert "Rai" not in str(setup.get(self.URL).json())
+
+    def test_the_reviewer_is_shown_on_a_real_booking_only(self, setup):
+        by_id = {r["id"]: r for r in setup.get(self.URL).json()["reviews"]}
+
+        assert by_id["r1"]["photoThumb"].endswith("thumb-ab12.jpg")
+        assert by_id["r2"]["photoThumb"] is None
+
+    def test_pages(self, setup, mock_db):
+        setup.get(self.URL + "?skip=5&limit=10")
+
+        kwargs = mock_db.review.find_many.await_args.kwargs
+        assert kwargs["skip"] == 5 and kwargs["take"] == 10
+
+    def test_a_patient_cannot_read_a_therapists_reviews(self, patient_client):
+        assert patient_client.get(self.URL).status_code == 403
+
+    def test_a_therapist_with_no_profile_is_a_404(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = None
+
+        assert therapist_client.get(self.URL).status_code == 404
+
+    def test_no_reviews_is_an_empty_list_not_an_error(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(id="therapist-1", rating=0.0)
+        mock_db.review.find_many.return_value = []
+        mock_db.review.count.return_value = 0
+
+        body = therapist_client.get(self.URL).json()
+
+        assert body == {"reviews": [], "total": 0, "averageRating": 0.0}

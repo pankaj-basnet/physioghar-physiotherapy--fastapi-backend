@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from prisma import Prisma
 from prisma.enums import Role
 
@@ -11,6 +11,7 @@ from app import (
     TherapistProfileResponse,
     TherapistProfileUpdate,
     TherapistResponse,
+    TherapistReviewsResponse,
     TherapistUpdate,
     create_therapist,
     delete_therapist,
@@ -21,6 +22,7 @@ from app import (
     get_therapist_by_user,
     get_therapist_dashboard,
     get_therapist_profile,
+    get_therapist_reviews,
     get_therapists,
     get_slots_for_range,
     get_optional_user,
@@ -43,6 +45,22 @@ async def dashboard(
     if not data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return TherapistDashboardResponse(**data)
+
+
+@router.get("/me/reviews", response_model=TherapistReviewsResponse)
+async def my_reviews(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """The reviews left for the signed-in therapist, newest first."""
+    if current_user.role != Role.THERAPIST:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    data = await get_therapist_reviews(db, current_user.id, skip=skip, limit=limit)
+    if data is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return TherapistReviewsResponse(**data)
 
 
 @router.get("", response_model=TherapistListResponse)

@@ -210,6 +210,25 @@ class RecentRatingData(BaseModel):
     photoThumb: str | None = None
 
 
+class TherapistReviewItem(BaseModel):
+    id: str
+    # "Asha R.": the first name and the initial of the last.
+    name: str
+    stars: int
+    text: str
+    createdAt: datetime
+    # The reviewer's photo, for the therapist they reviewed. Null when they have
+    # none, or when the review does not sit on a real booking.
+    photo: str | None = None
+    photoThumb: str | None = None
+
+
+class TherapistReviewsResponse(BaseModel):
+    reviews: list[TherapistReviewItem]
+    total: int
+    averageRating: float = 0.0
+
+
 class TherapistDashboardResponse(BaseModel):
     name: str
     sessionsThisWeek: int

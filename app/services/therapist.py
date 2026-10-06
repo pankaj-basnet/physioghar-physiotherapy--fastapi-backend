@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from prisma import Prisma
 
 from app.media import first_photo_url, thumb_url
+from app.services.names import short_name
 from app.services.photo_policy import patient_photo_links, profile_photos
 from app.services.patient import generate_referral_code
 
@@ -297,6 +298,53 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
         "recentRatings": recent_ratings,
         "referralCode": code,
         "referralLink": link,
+    }
+
+
+async def get_therapist_reviews(db: Prisma, user_id: str, skip: int = 0, limit: int = 20):
+    """The reviews left for this therapist, newest first.
+
+    ``None`` when the user has no therapist profile.
+    """
+    therapist = await db.therapist.find_unique(where={"userId": user_id})
+    if not therapist:
+        return None
+
+    where = {"therapistId": therapist.id}
+    rows = await db.review.find_many(
+        where=where,
+        include={"patient": True, "session": True},
+        order={"createdAt": "desc"},
+        skip=skip,
+        take=limit,
+    )
+    total = await db.review.count(where=where)
+    photos = await profile_photos(db, [rv.patientId for rv in rows])
+
+    items = []
+    for rv in rows:
+        # A review sits on a booking with this therapist, so its author is
+        # someone they know -- but the same rule as everywhere else decides
+        # whether the photo goes with it.
+        photo, photo_thumb = patient_photo_links(
+            photos.get(rv.patientId),
+            getattr(getattr(rv, "session", None), "status", None),
+        )
+        items.append(
+            {
+                "id": rv.id,
+                "name": short_name(rv.patient.name if rv.patient else None),
+                "stars": rv.rating,
+                "text": rv.comment or "",
+                "createdAt": rv.createdAt,
+                "photo": photo,
+                "photoThumb": photo_thumb,
+            }
+        )
+    return {
+        "reviews": items,
+        "total": total,
+        "averageRating": therapist.rating or 0.0,
     }
 
 
