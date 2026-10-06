@@ -675,3 +675,28 @@ class TestTherapistPhotoOnSessions:
         item = patient_client.get("/api/v1/sessions").json()["sessions"][0]
 
         assert item["therapistPhoto"] is None and item["therapistPhotoThumb"] is None
+
+
+class TestDashboardNextSession:
+    def test_the_next_session_card_carries_the_therapists_photo(
+        self, patient_client, mock_db
+    ):
+        from datetime import timedelta, timezone
+
+        soon = datetime.now(timezone.utc) + timedelta(days=2)
+        mock_db.user.find_unique.return_value = SimpleNamespace(
+            name="Asha", referralCode="SAHA-1", id="patient-1"
+        )
+        mock_db.session.count.return_value = 1
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(
+                id="s1", therapistId="therapist-1", date=soon, time="10:00",
+                type="HOME_VISIT", status="SCHEDULED",
+            )
+        ]
+        mock_db.therapist.find_unique.return_value = _therapist_row(f"{LICENCE},{PHOTO}")
+
+        body = patient_client.get("/api/v1/patients/me/dashboard").json()
+
+        assert body["nextSession"]["therapistPhoto"] == PHOTO
+        assert body["nextSession"]["therapistPhotoThumb"].endswith("/thumb-ab12.jpg")

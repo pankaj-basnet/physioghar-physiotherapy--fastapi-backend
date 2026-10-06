@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from prisma import Prisma
 
-from app.media import thumb_url
+from app.media import first_photo_url, thumb_url
 
 
 def generate_referral_code() -> str:
@@ -96,6 +96,8 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
         therapist = await db.therapist.find_unique(
             where={"id": session.therapistId}
         )
+        media = getattr(therapist, "mediaUrls", None) if therapist else None
+        photo = first_photo_url(media) if isinstance(media, str) else None
         next_session = {
             "id": session.id,
             "therapistName": therapist.name if therapist else "Unknown",
@@ -104,6 +106,8 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
             "time": session.time,
             "type": session.type,
             "status": session.status,
+            "therapistPhoto": photo,
+            "therapistPhotoThumb": thumb_url(photo),
         }
         break
 

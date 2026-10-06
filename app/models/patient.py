@@ -112,6 +112,9 @@ class NextSessionInfo(BaseModel):
     time: str
     type: str
     status: str
+    # The therapist's public photo, for the card. Null when they have none.
+    therapistPhoto: str | None = None
+    therapistPhotoThumb: str | None = None
 
 
 class PatientDashboardResponse(BaseModel):
