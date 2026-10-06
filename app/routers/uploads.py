@@ -8,10 +8,12 @@ from prisma.enums import Role
 
 from app import get_current_user, get_db, settings
 from app.database import db
+from app.services.photo_policy import HIDDEN_STATUSES
 from app.media import (
     InvalidImage,
     is_photo_url,
     photo_token,
+    is_immutable_photo_file,
     process_profile_photo,
     thumb_token,
     thumb_url,
@@ -104,6 +106,42 @@ def _ensure_thumb(file_path: Path) -> None:
         write_upload_file(file_path, thumb)
     except (InvalidImage, OSError):
         return
+
+
+def _purge_photo_files(directory: Path, root: Path) -> None:
+    """Delete every ``photo-*`` / ``thumb-*`` file in ``directory``."""
+    root_resolved = root.resolve()
+    if not directory.is_dir():
+        return
+    for path in directory.iterdir():
+        resolved = path.resolve()
+        if (
+            is_immutable_photo_file(path.name)
+            and str(resolved).startswith(str(root_resolved))
+            and resolved.is_file()
+        ):
+            resolved.unlink(missing_ok=True)
+
+
+async def remove_user_photos(db: Prisma, user_id: str) -> None:
+    """Delete a user's profile photo files, ahead of deleting their account.
+
+    Deleting the user cascades through the database, but the images are files on
+    disk and nothing else would ever remove them: a person who deletes their
+    account would leave their face on the server indefinitely. Best effort -- a
+    file that cannot be removed must not stop someone deleting their account --
+    and photos only: other uploads (a therapist's licence documents) follow
+    their own retention.
+    """
+    try:
+        profile = await db.patientprofile.find_unique(where={"userId": user_id})
+        if profile is not None:
+            _purge_photo_files(PATIENTS_ROOT / profile.id, PATIENTS_ROOT)
+        therapist = await db.therapist.find_unique(where={"userId": user_id})
+        if therapist is not None:
+            _purge_photo_files(THERAPISTS_ROOT / therapist.id, THERAPISTS_ROOT)
+    except OSError:
+        pass
 
 
 async def _resolve_therapist(db: Prisma, key: str):
@@ -542,7 +580,7 @@ async def delete_patient_photo(
 
 async def _may_view_patient_photo(db: Prisma, user, profile_id: str) -> bool:
     """Who may see a patient's photo: the patient, an admin, and a therapist who
-    has a session with them.
+    has a real booking with them -- not a cancelled one, not an unpaid hold.
 
     Any signed-in user could fetch it before, given the URL. A patient's face is
     personal in a way a therapist's public profile photo is not, and the only
@@ -560,7 +598,11 @@ async def _may_view_patient_photo(db: Prisma, user, profile_id: str) -> bool:
         therapist = await db.therapist.find_unique(where={"userId": user.id})
         if therapist is not None:
             booked = await db.session.count(
-                where={"therapistId": therapist.id, "patientId": profile.userId}
+                where={
+                    "therapistId": therapist.id,
+                    "patientId": profile.userId,
+                    "status": {"notIn": list(HIDDEN_STATUSES)},
+                }
             )
             return booked > 0
     return False
@@ -574,7 +616,7 @@ async def serve_patient_file(
     db: Prisma = Depends(get_db),
 ):
     """Serve patient profile files to the patient, an admin, or a therapist who
-    has a session with them."""
+    has a booking with them."""
     patient_id = _sanitize_id(patient_id)
     file_path = (PATIENTS_ROOT / patient_id / filename).resolve()
 

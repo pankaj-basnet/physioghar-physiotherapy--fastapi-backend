@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from prisma import Prisma
 
 from app.media import first_photo_url, thumb_url
+from app.services.photo_policy import is_real_booking, patient_photo_links
 
 
 def generate_referral_code() -> str:
@@ -182,8 +183,13 @@ async def get_my_patients(
                 "sessions": 0,
                 "last": s.date.isoformat(),
                 "notes": s.notes or "",
+                "booked": False,
             }
         patient_map[pid]["sessions"] += 1
+        # One row per patient, so the photo shows if any of their sessions with
+        # this therapist is a real booking.
+        if is_real_booking(getattr(s, "status", None)):
+            patient_map[pid]["booked"] = True
         if not patient_map[pid]["notes"] and s.notes:
             patient_map[pid]["notes"] = s.notes
 
@@ -214,6 +220,9 @@ async def get_my_patients(
     result = []
     for u in users:
         meta = patient_map.get(u.id, {})
+        photo, photo_thumb = patient_photo_links(
+            _photo_of(u), None if meta.get("booked") else "CANCELLED"
+        )
         last_val = meta.get("last", "")
         if hasattr(last_val, "isoformat"):
             if last_val.tzinfo is None:
@@ -228,9 +237,10 @@ async def get_my_patients(
             "last": last_val,
             "notes": meta.get("notes", ""),
             # These are the therapist's own patients -- the same people whose
-            # name and number are in this response -- so their photo is too.
-            "photo": _photo_of(u),
-            "photoThumb": thumb_url(_photo_of(u)),
+            # name and number are in this response -- so their photo is too,
+            # once there is a real booking behind it.
+            "photo": photo,
+            "photoThumb": photo_thumb,
         })
 
     return {"patients": result, "total": total}

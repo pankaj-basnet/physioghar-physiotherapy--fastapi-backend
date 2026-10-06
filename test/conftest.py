@@ -15,6 +15,8 @@ from app.routers import (
     notifications_router,
     auth_router,
     cart_router,
+    coverage_router,
+    earnings_router,
     patients_router,
     payments_router,
     products_router,
@@ -52,6 +54,8 @@ _test_app.include_router(reviews_router, prefix="/api/v1")
 _test_app.include_router(uploads_router, prefix="/api/v1")
 _test_app.include_router(notifications_router, prefix="/api/v1")
 _test_app.include_router(availability_router, prefix="/api/v1")
+_test_app.include_router(coverage_router, prefix="/api/v1")
+_test_app.include_router(earnings_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")

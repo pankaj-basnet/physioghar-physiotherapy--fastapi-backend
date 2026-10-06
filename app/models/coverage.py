@@ -37,6 +37,10 @@ class CoverageTherapist(BaseModel):
 
     clinic: ClinicBrief | None = None
 
+    # The therapist's public photo and its 256px square. Null when none is set.
+    photo: str | None = None
+    photoThumb: str | None = None
+
 
 class CoverageClinic(BaseModel):
     id: str

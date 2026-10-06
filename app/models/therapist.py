@@ -175,6 +175,10 @@ class TodaySessionData(BaseModel):
     address: str
     type: str
     status: str
+    # The patient's photo and its 256px square, for the schedule row. Null when
+    # they have none.
+    patientPhoto: str | None = None
+    patientPhotoThumb: str | None = None
 
 
 class RecentUploadData(BaseModel):
@@ -200,6 +204,10 @@ class RecentRatingData(BaseModel):
     name: str
     stars: int
     text: str
+    # The reviewer's photo, for the therapist they reviewed -- who has, by
+    # definition, a booking with them. Null otherwise.
+    photo: str | None = None
+    photoThumb: str | None = None
 
 
 class TherapistDashboardResponse(BaseModel):

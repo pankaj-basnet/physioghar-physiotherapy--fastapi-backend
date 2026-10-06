@@ -398,6 +398,11 @@ async def delete_account(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Current password is incorrect",
             )
+    # Their photo files first: the cascade below removes the rows that say where
+    # the files are.
+    from app.routers.uploads import remove_user_photos
+
+    await remove_user_photos(db, current_user.id)
     await db.user.delete(where={"id": current_user.id})
 
 

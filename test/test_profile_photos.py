@@ -446,14 +446,18 @@ class TestWhoMaySeeAPatientsPhoto:
 
         assert patient_client.get(self.URL).status_code == 403
 
-    def test_a_therapist_with_a_session_with_them(self, therapist_client, mock_db):
+    def test_a_therapist_with_a_booking_with_them(self, therapist_client, mock_db):
         mock_db.patientprofile.find_unique.return_value = _profile_row(user_id="patient-1")
         mock_db.therapist.find_unique.return_value = _therapist_row()
         mock_db.session.count.return_value = 2
 
         assert therapist_client.get(self.URL).status_code == 200
         where = mock_db.session.count.await_args.kwargs["where"]
-        assert where == {"therapistId": "therapist-1", "patientId": "patient-1"}
+        assert where["therapistId"] == "therapist-1"
+        assert where["patientId"] == "patient-1"
+        assert set(where["status"]["notIn"]) == {"CANCELLED", "PENDING_HOLD"}, (
+            "a cancelled or unpaid session is not a booking"
+        )
 
     def test_a_therapist_who_has_never_seen_them_is_refused(
         self, therapist_client, mock_db
@@ -700,3 +704,259 @@ class TestDashboardNextSession:
 
         assert body["nextSession"]["therapistPhoto"] == PHOTO
         assert body["nextSession"]["therapistPhotoThumb"].endswith("/thumb-ab12.jpg")
+
+
+class TestThePolicy:
+    """One rule decides who is shown a patient's photo, wherever it appears."""
+
+    def test_a_real_booking_shows_it(self):
+        from app.services.photo_policy import patient_photo_links
+
+        for status in ("SCHEDULED", "IN_PROGRESS", "COMPLETED",
+                       "RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"):
+            photo, thumb = patient_photo_links("/u/p/photo-ab12.jpg", status)
+            assert photo and thumb.endswith("thumb-ab12.jpg"), status
+
+    def test_a_cancelled_or_unpaid_one_does_not(self):
+        from app.services.photo_policy import patient_photo_links
+
+        for status in ("CANCELLED", "PENDING_HOLD"):
+            assert patient_photo_links("/u/p/photo-ab12.jpg", status) == (None, None)
+
+    def test_no_photo_is_no_photo(self):
+        from app.services.photo_policy import patient_photo_links
+
+        assert patient_photo_links(None, "SCHEDULED") == (None, None)
+        assert patient_photo_links("", "SCHEDULED") == (None, None)
+
+    def test_an_enum_status_works_like_a_string(self):
+        from enum import Enum
+
+        from app.services.photo_policy import is_real_booking
+
+        class Status(str, Enum):
+            CANCELLED = "CANCELLED"
+            SCHEDULED = "SCHEDULED"
+
+        assert not is_real_booking(Status.CANCELLED)
+        assert is_real_booking(Status.SCHEDULED)
+
+
+def _patient_session(status, photo="/api/v1/uploads/patients/profile-1/photo-ee55.jpg"):
+    from .conftest import MOCK_SESSION
+
+    data = dict(vars(MOCK_SESSION))
+    data.update(
+        status=status,
+        patient=SimpleNamespace(
+            id="patient-1", name="Asha Rai", phone="9800000001",
+            patientProfile=SimpleNamespace(photo=photo),
+        ),
+        therapist=None,
+        familyMember=None,
+    )
+    return SimpleNamespace(**data)
+
+
+class TestACancelledBookingShowsNoPhoto:
+    def test_in_the_sessions_list(self, therapist_client, mock_db):
+        from .conftest import MOCK_THERAPIST_PROFILE
+
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = [
+            _patient_session("SCHEDULED"),
+            _patient_session("CANCELLED"),
+        ]
+        mock_db.session.count.return_value = 2
+
+        rows = therapist_client.get("/api/v1/sessions").json()["sessions"]
+
+        shown = {r["status"]: r["patientPhotoThumb"] for r in rows}
+        assert shown["SCHEDULED"] is not None
+        assert shown["CANCELLED"] is None
+
+    def _my_patients(self, therapist_client, mock_db, statuses):
+        mock_db.therapist.find_unique.return_value = _therapist_row()
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(patientId="patient-1", date=NOW, notes="", status=s)
+            for s in statuses
+        ]
+        mock_db.user.count.return_value = 1
+        mock_db.user.find_many.return_value = [
+            SimpleNamespace(
+                id="patient-1", name="Asha", phone="9800000001", condition="",
+                patientProfile=SimpleNamespace(
+                    photo="/api/v1/uploads/patients/profile-1/photo-ff66.jpg"
+                ),
+            )
+        ]
+        return therapist_client.get("/api/v1/patients/my-patients").json()["patients"][0]
+
+    def test_in_the_patients_list_when_that_is_all_there_is(self, therapist_client, mock_db):
+        patient = self._my_patients(therapist_client, mock_db, ["CANCELLED", "PENDING_HOLD"])
+
+        assert patient["photo"] is None and patient["photoThumb"] is None
+
+    def test_but_one_real_booking_among_them_is_enough(self, therapist_client, mock_db):
+        patient = self._my_patients(therapist_client, mock_db, ["CANCELLED", "COMPLETED"])
+
+        assert patient["photoThumb"].endswith("thumb-ff66.jpg")
+
+
+class TestTherapistDashboard:
+    @pytest.fixture
+    def dashboard(self, therapist_client, mock_db):
+        mock_db.user.find_unique.return_value = SimpleNamespace(
+            id="therapist-user-1", name="Dr. T", referralCode="SAHA-1"
+        )
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(
+            id="therapist-1", name="Dr. T", specialty="Sports", experience=5,
+            rating=4.5, reviews=2,
+        )
+        mock_db.session.count.return_value = 0
+        today = datetime.now().replace(hour=9, minute=0)
+
+        async def sessions(**kwargs):
+            where = kwargs.get("where", {})
+            if "date" in where and "status" in where:
+                return [
+                    SimpleNamespace(
+                        id="s1", time="09:00", patientId="patient-1",
+                        patient=SimpleNamespace(name="Asha Rai"), address="Lalitpur",
+                        type="HOME_VISIT", status="SCHEDULED", date=today, fee=1500.0,
+                    )
+                ]
+            return []
+
+        mock_db.session.find_many.side_effect = sessions
+        mock_db.report.find_many.return_value = []
+        mock_db.patientprofile.find_many.return_value = [
+            SimpleNamespace(
+                userId="patient-1",
+                photo="/api/v1/uploads/patients/profile-1/photo-ab12.jpg",
+            )
+        ]
+        mock_db.review.find_many.return_value = [
+            SimpleNamespace(
+                id="r1", patientId="patient-1", rating=5, comment="Great",
+                patient=SimpleNamespace(name="Asha Rai"),
+                session=SimpleNamespace(status="COMPLETED"),
+            ),
+            SimpleNamespace(
+                id="r2", patientId="patient-1", rating=4, comment="",
+                patient=SimpleNamespace(name="Asha Rai"),
+                session=SimpleNamespace(status="CANCELLED"),
+            ),
+        ]
+        return therapist_client.get("/api/v1/therapists/me/dashboard").json()
+
+    def test_todays_schedule_shows_the_patient(self, dashboard):
+        row = dashboard["todaySessions"][0]
+
+        assert row["patientPhoto"].endswith("photo-ab12.jpg")
+        assert row["patientPhotoThumb"].endswith("thumb-ab12.jpg")
+
+    def test_a_review_on_a_real_booking_shows_the_reviewer(self, dashboard):
+        by_id = {r["id"]: r for r in dashboard["recentRatings"]}
+
+        assert by_id["r1"]["photoThumb"].endswith("thumb-ab12.jpg")
+
+    def test_a_review_on_a_cancelled_one_does_not(self, dashboard):
+        by_id = {r["id"]: r for r in dashboard["recentRatings"]}
+
+        assert by_id["r2"]["photo"] is None
+
+    def test_profiles_are_fetched_once_per_list_not_once_per_row(self, dashboard, mock_db):
+        assert mock_db.patientprofile.find_many.await_count == 2
+
+
+class TestEarningsTransactions:
+    def test_a_transaction_shows_the_patient_unless_it_was_cancelled(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = _therapist_row()
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(id="s1", patientId="patient-1", date=NOW, time="10:00",
+                            type="HOME_VISIT", fee=1500.0, status="COMPLETED"),
+            SimpleNamespace(id="s2", patientId="patient-1", date=NOW, time="11:00",
+                            type="HOME_VISIT", fee=1500.0, status="CANCELLED"),
+        ]
+        mock_db.session.count.return_value = 2
+        mock_db.user.find_many.return_value = [
+            SimpleNamespace(id="patient-1", name="Asha Rai", phone="9800000001")
+        ]
+        mock_db.patientprofile.find_many.return_value = [
+            SimpleNamespace(
+                userId="patient-1",
+                photo="/api/v1/uploads/patients/profile-1/photo-ab12.jpg",
+            )
+        ]
+        mock_db.payment.find_many.return_value = []
+
+        body = therapist_client.get("/api/v1/therapist/earnings/transactions").json()
+
+        by_id = {t["id"]: t for t in body["transactions"]}
+        assert by_id["s1"]["patientPhotoThumb"].endswith("thumb-ab12.jpg")
+        assert by_id["s2"]["patientPhotoThumb"] is None
+
+
+class TestCoverageList:
+    def test_each_therapist_carries_their_public_photo(self, client, mock_db):
+        row = SimpleNamespace(
+            id="therapist-1", name="Dr. Anil", specialty="Sports", city="Lalitpur",
+            price=1500.0, listingType="BOOKABLE", serviceRadiusKm=10, clinic=None,
+            latitude=None, longitude=None, mediaUrls=f"{LICENCE},{PHOTO}",
+        )
+        plain = SimpleNamespace(
+            id="therapist-2", name="Dr. B", specialty="", city="", price=0.0,
+            listingType="BOOKABLE", serviceRadiusKm=None, clinic=None,
+            latitude=None, longitude=None, mediaUrls=None,
+        )
+        mock_db.therapist.find_many.return_value = [row, plain]
+        mock_db.clinic.find_many.return_value = []
+
+        body = client.get("/api/v1/coverage/therapists").json()
+
+        by_id = {t["id"]: t for t in body["therapists"]}
+        assert by_id["therapist-1"]["photo"] == PHOTO
+        assert by_id["therapist-1"]["photoThumb"].endswith("/thumb-ab12.jpg")
+        assert by_id["therapist-2"]["photo"] is None
+
+
+class TestDeletingAnAccount:
+    def test_the_photo_files_go_with_it(self, patient_client, mock_db, patient_dir):
+        folder = patient_dir / "profile-1"
+        folder.mkdir()
+        (folder / "photo-ab12.jpg").write_bytes(b"x")
+        (folder / "thumb-ab12.jpg").write_bytes(b"x")
+        mock_db.patientprofile.find_unique.return_value = _profile_row()
+        mock_db.therapist.find_unique.return_value = None
+
+        res = patient_client.post("/api/v1/auth/delete-account", json={})
+
+        assert res.status_code == 204
+        assert not list(folder.iterdir()), "a deleted account must not leave a face behind"
+        mock_db.user.delete.assert_awaited_once()
+
+    def test_a_therapists_documents_are_not_photos(
+        self, therapist_client, mock_db, therapist_dir
+    ):
+        folder = therapist_dir / "therapist-1"
+        folder.mkdir()
+        (folder / "photo-ab12.jpg").write_bytes(b"x")
+        (folder / "thumb-ab12.jpg").write_bytes(b"x")
+        (folder / "licence.pdf").write_bytes(b"%PDF-")
+        mock_db.patientprofile.find_unique.return_value = None
+        mock_db.therapist.find_unique.return_value = _therapist_row()
+
+        therapist_client.post("/api/v1/auth/delete-account", json={})
+
+        assert sorted(p.name for p in folder.iterdir()) == ["licence.pdf"]
+
+    def test_an_account_with_no_photo_still_deletes(self, patient_client, mock_db, patient_dir):
+        mock_db.patientprofile.find_unique.return_value = None
+        mock_db.therapist.find_unique.return_value = None
+
+        res = patient_client.post("/api/v1/auth/delete-account", json={})
+
+        assert res.status_code == 204

@@ -4,6 +4,7 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
 from app.media import first_photo_url, thumb_url
+from app.services.photo_policy import patient_photo_links
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +30,9 @@ def _enrich_session(s):
         # therapist-facing queries do that, so a patient's own list stays null.
         profile = getattr(patient, "patientProfile", None) if patient else None
         photo = getattr(profile, "photo", None) if profile else None
-        d["patientPhoto"] = photo if isinstance(photo, str) and photo else None
-        d["patientPhotoThumb"] = thumb_url(d["patientPhoto"])
+        d["patientPhoto"], d["patientPhotoThumb"] = patient_photo_links(
+            photo, d.get("status")
+        )
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         d["familyMemberName"] = member.name if member and member.name else None
