@@ -1,5 +1,7 @@
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, computed_field
+
+from app.media import first_photo_url, thumb_url
 
 
 class TherapistCreate(BaseModel):
@@ -59,6 +61,7 @@ class TherapistProfileResponse(BaseModel):
     bio: str
     mediaUrls: str | None = None
     photo: str | None = None
+    photoThumb: str | None = None
     documents: list[TherapistDocument] | None = None
 
     listingType: str = "BOOKABLE"
@@ -134,8 +137,26 @@ class TherapistResponse(BaseModel):
     longitude: float | None = None
     serviceRadiusKm: int | None = None
 
+    # Read from the row so the photo can be derived from it, but never
+    # serialised: `mediaUrls` is a general list (documents included) and is the
+    # therapist's own business, not something to hand to every visitor.
+    mediaUrls: str | None = Field(default=None, exclude=True)
+
     createdAt: datetime
     updatedAt: datetime
+
+    @computed_field
+    @property
+    def photo(self) -> str | None:
+        """The profile photo -- at most 1024px -- for a profile page."""
+        return first_photo_url(self.mediaUrls)
+
+    @computed_field
+    @property
+    def photoThumb(self) -> str | None:
+        """A 256px square of it, for lists and cards. Prefer this wherever the
+        photo is drawn small."""
+        return thumb_url(self.photo)
 
     class Config:
         from_attributes = True

@@ -34,6 +34,7 @@ from app import (
     verify_google_credential,
     verify_password,
 )
+from app.media import first_photo_url
 from app.services.email.notifications import send_application_received_email
 from app.services.otp import create_otp, send_otp_email, verify_otp
 
@@ -48,7 +49,7 @@ async def _user_with_photo(db: Prisma, user) -> UserResponse:
         therapist = await db.therapist.find_unique(where={"userId": user.id})
         media_urls = getattr(therapist, "mediaUrls", None)
         if therapist and isinstance(media_urls, str) and media_urls.strip():
-            data["photo"] = media_urls.split(",")[0].strip()
+            data["photo"] = first_photo_url(media_urls)
     return UserResponse(**data)
 
 

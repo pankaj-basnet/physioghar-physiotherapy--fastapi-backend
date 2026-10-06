@@ -3,7 +3,19 @@ from types import SimpleNamespace
 
 NOW = datetime(2024, 6, 15, 10, 30, 0)
 
-PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00"
+def _png() -> bytes:
+    """A real, decodable PNG. The upload endpoint now decodes what it is given,
+    so the eight-byte header these tests used to send is refused."""
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 120, 90)).save(out, "PNG")
+    return out.getvalue()
+
+
+PNG_BYTES = _png()
 
 
 def _therapist(media_urls: str = ""):

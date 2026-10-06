@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 from prisma import Prisma
 
+from app.media import thumb_url
+
 
 def generate_referral_code() -> str:
     chars = string.ascii_uppercase + string.digits
@@ -141,6 +143,12 @@ async def get_patient_referral(db: Prisma, user_id: str):
     return {"code": code, "link": link}
 
 
+def _photo_of(user) -> str | None:
+    profile = getattr(user, "patientProfile", None)
+    photo = getattr(profile, "photo", None) if profile else None
+    return photo if isinstance(photo, str) and photo else None
+
+
 async def get_my_patients(
     db: Prisma,
     therapist_user_id: str,
@@ -196,6 +204,7 @@ async def get_my_patients(
         order={"name": "asc"},
         skip=skip,
         take=limit,
+        include={"patientProfile": True},
     )
 
     result = []
@@ -214,6 +223,10 @@ async def get_my_patients(
             "sessions": meta.get("sessions", 0),
             "last": last_val,
             "notes": meta.get("notes", ""),
+            # These are the therapist's own patients -- the same people whose
+            # name and number are in this response -- so their photo is too.
+            "photo": _photo_of(u),
+            "photoThumb": thumb_url(_photo_of(u)),
         })
 
     return {"patients": result, "total": total}

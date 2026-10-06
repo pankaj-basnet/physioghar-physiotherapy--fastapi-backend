@@ -29,6 +29,11 @@ class SessionResponse(BaseModel):
     patientId: str
     patientName: str = ""
     patientPhone: str = ""
+    # Only filled on a therapist's own views, where the patient is already named
+    # and phoned; null everywhere else. `patientPhotoThumb` is the 256px square
+    # for lists, `patientPhoto` the larger one for a detail view.
+    patientPhoto: str | None = None
+    patientPhotoThumb: str | None = None
     familyMemberId: str | None = None
     familyMemberName: str | None = None
     date: datetime

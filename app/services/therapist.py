@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 
 from prisma import Prisma
 
+from app.media import first_photo_url, thumb_url
 from app.services.patient import generate_referral_code
 
 
@@ -104,7 +105,8 @@ async def get_therapist_profile(db: Prisma, user_id: str):
         "experience": therapist.experience or 0,
         "bio": therapist.bio or "",
         "mediaUrls": therapist.mediaUrls,
-        "photo": (therapist.mediaUrls or "").split(",")[0].strip() or None,
+        "photo": first_photo_url(therapist.mediaUrls),
+        "photoThumb": thumb_url(first_photo_url(therapist.mediaUrls)),
         "documents": documents,
         "listingType": therapist.listingType or "BOOKABLE",
         "latitude": therapist.latitude,

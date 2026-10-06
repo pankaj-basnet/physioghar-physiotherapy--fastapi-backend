@@ -3,6 +3,8 @@ import logging
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
+from app.media import thumb_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,6 +21,12 @@ def _enrich_session(s):
         patient = getattr(s, "patient", None)
         d["patientName"] = patient.name if patient and patient.name else ""
         d["patientPhone"] = patient.phone if patient and patient.phone else ""
+        # Needs the patient's profile loaded (`patient.patientProfile`); only the
+        # therapist-facing queries do that, so a patient's own list stays null.
+        profile = getattr(patient, "patientProfile", None) if patient else None
+        photo = getattr(profile, "photo", None) if profile else None
+        d["patientPhoto"] = photo if isinstance(photo, str) and photo else None
+        d["patientPhotoThumb"] = thumb_url(d["patientPhoto"])
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         d["familyMemberName"] = member.name if member and member.name else None
@@ -181,7 +189,11 @@ async def get_sessions_for_therapist(db: Prisma, therapist_id: str, skip=0, limi
         skip=skip,
         take=limit,
         order={"date": "asc"},
-        include={"therapist": True, "patient": True, "familyMember": True},
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+            "familyMember": True,
+        },
     )
     total = await db.session.count(where=where)
     return _enrich_sessions(sessions), total
@@ -203,7 +215,15 @@ async def get_session(db: Prisma, session_id: str):
 
 
 async def update_session(db: Prisma, session_id: str, data: dict):
-    session = await db.session.update(where={"id": session_id}, data=data, include={"therapist": True, "patient": True, "familyMember": True})
+    session = await db.session.update(
+        where={"id": session_id},
+        data=data,
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+            "familyMember": True,
+        },
+    )
     return _enrich_session(session)
 
 

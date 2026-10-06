@@ -17,6 +17,7 @@ dependencies = [
     "redis>=8.0.1",
     "google-auth>=2.37.0",
     "requests>=2.32.0",
+    "pillow>=11.0.0",
 ]
 
 [project.optional-dependencies]

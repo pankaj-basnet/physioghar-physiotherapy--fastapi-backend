@@ -1,5 +1,6 @@
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Query
 from prisma import Prisma
@@ -7,6 +8,14 @@ from prisma.enums import Role
 
 from app import get_current_user, get_db, settings
 from app.database import db
+from app.media import (
+    InvalidImage,
+    is_photo_url,
+    photo_token,
+    process_profile_photo,
+    thumb_token,
+    thumb_url,
+)
 from app.upload_utils import (
     serve_upload_response,
     validate_upload_file,
@@ -38,6 +47,63 @@ def _validate_photo_extension(filename: str) -> str:
     if ext not in ALLOWED_PHOTO_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Only image files are allowed for profile photo")
     return ext
+
+
+def _process_photo(content: bytes) -> tuple[bytes, bytes]:
+    """Re-encode an upload into ``(main, thumb)`` JPEGs, or answer 400."""
+    try:
+        return process_profile_photo(content)
+    except InvalidImage:
+        raise HTTPException(
+            status_code=400, detail="File content does not match its type"
+        )
+
+
+def _write_photo(directory: Path, main: bytes, thumb: bytes) -> str:
+    """Write a photo and its thumbnail under one fresh id; return the photo's
+    filename. The id is random, so a URL always means the same bytes -- which
+    is what lets clients cache it indefinitely."""
+    token = uuid.uuid4().hex
+    write_upload_file(directory / f"thumb-{token}.jpg", thumb)
+    write_upload_file(directory / f"photo-{token}.jpg", main)
+    return f"photo-{token}.jpg"
+
+
+def _delete_photo_files(directory: Path, root: Path, url: str) -> None:
+    """Delete the photo a stored URL points at, and its thumbnail."""
+    token = photo_token(url)
+    if token is None:
+        return
+    root_resolved = root.resolve()
+    candidates = list(directory.glob(f"photo-{token}.*")) + [
+        directory / f"thumb-{token}.jpg"
+    ]
+    for path in candidates:
+        resolved = path.resolve()
+        if str(resolved).startswith(str(root_resolved)) and resolved.is_file():
+            resolved.unlink(missing_ok=True)
+
+
+def _ensure_thumb(file_path: Path) -> None:
+    """Build a missing ``thumb-<id>.jpg`` from its ``photo-<id>.*``.
+
+    Photos uploaded before thumbnails existed have none. Making it the first
+    time it is asked for means they get one without a migration, and a photo
+    that is never shown in a list never costs a thumbnail.
+    """
+    if file_path.exists():
+        return
+    token = thumb_token(file_path.name)
+    if token is None:
+        return
+    sources = sorted(file_path.parent.glob(f"photo-{token}.*"))
+    if not sources:
+        return
+    try:
+        _, thumb = process_profile_photo(sources[0].read_bytes())
+        write_upload_file(file_path, thumb)
+    except (InvalidImage, OSError):
+        return
 
 
 async def _resolve_therapist(db: Prisma, key: str):
@@ -176,6 +242,8 @@ async def serve_therapist_file(
 
     if not str(file_path).startswith(str(THERAPISTS_ROOT.resolve())):
         raise HTTPException(status_code=403, detail="Access denied")
+
+    _ensure_thumb(file_path)
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
@@ -323,25 +391,31 @@ async def upload_therapist_photo(
     _validate_photo_extension(original)
 
     content = await file.read()
-    ext, content = validate_upload_file(original, content)
+    _, content = validate_upload_file(original, content)
+    main, thumb = _process_photo(content)
 
     therapist_dir = THERAPISTS_ROOT / therapist.id
     therapist_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    filename = f"photo-{uuid.uuid4().hex}{ext}"
-    dest = therapist_dir / filename
-    write_upload_file(dest, content)
-
-    url = f"/api/v1/uploads/therapists/{therapist.id}/{filename}?name={original}&size={len(content)}"
-
-    existing = [u.strip() for u in (therapist.mediaUrls or "").split(",") if u.strip()]
-    all_urls = [url] + [u for u in existing if u != url]
-    await db.therapist.update(
-        where={"id": therapist.id},
-        data={"mediaUrls": ",".join(all_urls)},
+    filename = _write_photo(therapist_dir, main, thumb)
+    url = (
+        f"/api/v1/uploads/therapists/{therapist.id}/{filename}"
+        f"?name={quote(original)}&size={len(main)}"
     )
 
-    return {"url": url}
+    # A new photo replaces the old one. The list used to grow by one entry per
+    # upload, each with its file left on disk, and only the first was ever shown.
+    existing = [u.strip() for u in (therapist.mediaUrls or "").split(",") if u.strip()]
+    stale = [u for u in existing if is_photo_url(u)]
+    kept = [u for u in existing if u not in stale]
+    for old in stale:
+        _delete_photo_files(therapist_dir, THERAPISTS_ROOT, old)
+    await db.therapist.update(
+        where={"id": therapist.id},
+        data={"mediaUrls": ",".join([url] + kept)},
+    )
+
+    return {"url": url, "thumbUrl": thumb_url(url)}
 
 
 @router.delete("/therapists/{therapist_id}/photo")
@@ -368,15 +442,12 @@ async def delete_therapist_photo(
         raise HTTPException(status_code=403, detail="Not authorized")
 
     existing = [u.strip() for u in (therapist.mediaUrls or "").split(",") if u.strip()]
-    removed = [u for u in existing if u.split("/")[-1].split("?")[0].startswith("photo-")]
+    removed = [u for u in existing if is_photo_url(u)]
     kept = [u for u in existing if u not in removed]
 
     therapist_dir = THERAPISTS_ROOT / therapist.id
     for url in removed:
-        filename = url.split("?")[0].split("/")[-1]
-        file_path = (therapist_dir / filename).resolve()
-        if str(file_path).startswith(str(THERAPISTS_ROOT.resolve())) and file_path.is_file():
-            file_path.unlink(missing_ok=True)
+        _delete_photo_files(therapist_dir, THERAPISTS_ROOT, url)
 
     await db.therapist.update(
         where={"id": therapist.id},
@@ -415,30 +486,27 @@ async def upload_patient_photo(
     _validate_photo_extension(original)
 
     content = await file.read()
-    ext, content = validate_upload_file(original, content)
+    _, content = validate_upload_file(original, content)
+    main, thumb = _process_photo(content)
 
     patient_dir = PATIENTS_ROOT / profile.id
     patient_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    # Remove old photo if exists
+    filename = _write_photo(patient_dir, main, thumb)
+    url = (
+        f"/api/v1/uploads/patients/{profile.id}/{filename}"
+        f"?name={quote(original)}&size={len(main)}"
+    )
+
     if profile.photo:
-        old_filename = profile.photo.split("?")[0].split("/")[-1]
-        old_path = (patient_dir / old_filename).resolve()
-        if str(old_path).startswith(str(PATIENTS_ROOT.resolve())) and old_path.is_file():
-            old_path.unlink(missing_ok=True)
-
-    filename = f"photo-{uuid.uuid4().hex}{ext}"
-    dest = patient_dir / filename
-    write_upload_file(dest, content)
-
-    url = f"/api/v1/uploads/patients/{profile.id}/{filename}?name={original}&size={len(content)}"
+        _delete_photo_files(patient_dir, PATIENTS_ROOT, profile.photo)
 
     await db.patientprofile.update(
         where={"id": profile.id},
         data={"photo": url},
     )
 
-    return {"url": url}
+    return {"url": url, "thumbUrl": thumb_url(url)}
 
 
 @router.delete("/patients/{patient_id}/photo")
@@ -462,10 +530,7 @@ async def delete_patient_photo(
         raise HTTPException(status_code=403, detail="Not authorized")
 
     if profile.photo:
-        filename = profile.photo.split("?")[0].split("/")[-1]
-        file_path = (PATIENTS_ROOT / profile.id / filename).resolve()
-        if str(file_path).startswith(str(PATIENTS_ROOT.resolve())) and file_path.is_file():
-            file_path.unlink(missing_ok=True)
+        _delete_photo_files(PATIENTS_ROOT / profile.id, PATIENTS_ROOT, profile.photo)
 
     await db.patientprofile.update(
         where={"id": profile.id},
@@ -475,18 +540,51 @@ async def delete_patient_photo(
     return {"success": True}
 
 
+async def _may_view_patient_photo(db: Prisma, user, profile_id: str) -> bool:
+    """Who may see a patient's photo: the patient, an admin, and a therapist who
+    has a session with them.
+
+    Any signed-in user could fetch it before, given the URL. A patient's face is
+    personal in a way a therapist's public profile photo is not, and the only
+    therapists with a reason to see it are the ones the patient has booked --
+    the same ones who are already shown their name and phone number.
+    """
+    if user.role == Role.ADMIN:
+        return True
+    profile = await db.patientprofile.find_unique(where={"id": profile_id})
+    if profile is None:
+        return False
+    if user.id == profile.userId:
+        return True
+    if user.role == Role.THERAPIST:
+        therapist = await db.therapist.find_unique(where={"userId": user.id})
+        if therapist is not None:
+            booked = await db.session.count(
+                where={"therapistId": therapist.id, "patientId": profile.userId}
+            )
+            return booked > 0
+    return False
+
+
 @router.get("/patients/{patient_id}/{filename}")
 async def serve_patient_file(
     patient_id: str,
     filename: str,
     current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
 ):
-    """Serve patient profile files (authenticated)."""
+    """Serve patient profile files to the patient, an admin, or a therapist who
+    has a session with them."""
     patient_id = _sanitize_id(patient_id)
     file_path = (PATIENTS_ROOT / patient_id / filename).resolve()
 
     if not str(file_path).startswith(str(PATIENTS_ROOT.resolve())):
         raise HTTPException(status_code=403, detail="Access denied")
+
+    if not await _may_view_patient_photo(db, current_user, patient_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    _ensure_thumb(file_path)
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
