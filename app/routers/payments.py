@@ -35,6 +35,7 @@ from app import (
     update_payment,
     update_session,
 )
+from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
 from app.services.payments import CANCELLED as PAYMENT_CANCELLED
 from app.services.payments import FAILED as PAYMENT_FAILED
@@ -113,13 +114,31 @@ async def process_booking_payment(
             "walletMobile": data.walletMobile,
             "billingCountry": data.billingCountry,
             # Gateway payments start as PENDING; manual methods are immediately final.
-            "status": PAYMENT_PENDING if is_gateway else PAYMENT_COMPLETED,
+            # Cash is PENDING too: it is collected at the visit, and becomes
+            # COMPLETED when the visit is marked complete. Other manual methods
+            # keep settling at once.
+            "status": (
+                PAYMENT_PENDING
+                if is_gateway or is_cash(method)
+                else PAYMENT_COMPLETED
+            ),
         },
     )
 
     from app.services.notification import log_admin_notification
 
-    if not is_gateway:
+    if is_cash(method):
+        await log_admin_notification(
+            db,
+            category="payment",
+            message=(
+                f"Cash on visit booked — Rs {data.fee + data.platformFee:,.0f} "
+                "to collect at the visit"
+            ),
+            action_type="payment",
+            action_id=payment.id,
+        )
+    elif not is_gateway:
         # Only log the notification for immediately confirmed (manual) payments.
         # Gateway payments will get notified via the confirm endpoint.
         await log_admin_notification(
@@ -180,7 +199,11 @@ async def process_booking_payment(
         # A gateway booking is only "booked" once the payment is confirmed;
         # the session notification fires from confirm_payment at that point.
         background_tasks.add_task(notify_session_booked, db, session["id"])
-    background_tasks.add_task(notify_payment_received, db, payment.id)
+    # Only money that has actually moved. This used to fire for every booking,
+    # so a cash booking -- and a gateway hold not yet paid -- told the patient
+    # "payment received".
+    if payment.status == PAYMENT_COMPLETED:
+        background_tasks.add_task(notify_payment_received, db, payment.id)
 
     return BookingPaymentResponse(
         session=SessionPaymentResponse.model_validate(session),
@@ -253,6 +276,15 @@ async def confirm_payment(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Payment not found",
+        )
+
+    # Cash is settled by the visit being completed, not by the payer saying so:
+    # the manual "gateway" verifies anything, so this route would otherwise let
+    # a patient mark their own unpaid cash as received.
+    if is_cash(payment.method) and current_user.role != Role.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cash is marked received when the visit is completed.",
         )
 
     # Already settled — confirm is idempotent.

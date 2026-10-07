@@ -291,13 +291,13 @@ class TestGatewaySelection:
 
 
 class TestConfirmPayment:
-    def test_confirm_cash_already_completed(self, patient_client, mock_db):
-        """Cash payments are immediately COMPLETED; confirm is idempotent."""
+    def test_a_patient_cannot_confirm_their_own_cash(self, patient_client, mock_db):
+        """Cash is settled by the visit being completed, not by the payer."""
         cash_payment = SimpleNamespace(
             id="pymt-cash-1",
             userId="patient-1",
             amount=1500.0,
-            status="COMPLETED",
+            status="PENDING",
             method="CASH",
             sessionId=None,
             currency="NPR",
@@ -318,8 +318,8 @@ class TestConfirmPayment:
             json={"params": {}},
         )
 
-        assert response.status_code == 200
-        assert response.json()["result"] == "already_completed"
+        assert response.status_code == 409
+        mock_db.payment.update.assert_not_awaited()
 
     def test_confirm_gateway_not_found(self, patient_client, mock_db):
         mock_db.payment.find_unique.return_value = None

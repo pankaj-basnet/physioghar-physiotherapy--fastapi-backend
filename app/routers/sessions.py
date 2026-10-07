@@ -4,6 +4,7 @@ from prisma.enums import Role
 
 from app import (
     reverse_for_session,
+    notify_payment_received,
     notify_referral_rewarded,
     notify_session_booked,
     notify_session_cancelled,
@@ -30,6 +31,8 @@ from app import (
     reschedule_session,
     update_session,
 )
+
+from app.services.cash_payments import settle_on_session_status
 
 router = APIRouter(prefix="/sessions", tags=["Sessions"])
 
@@ -217,6 +220,12 @@ async def update_session_by_id(
         previous_status=previous_status,
         actor_user_id=current_user.id,
     )
+
+    # Cash collected at the visit, or an unpaid booking that will never be
+    # paid: the session's pending payments follow its status.
+    if effective_status in ("COMPLETED", "CANCELLED") and previous_status != effective_status:
+        for payment_id in await settle_on_session_status(db, session_id, effective_status):
+            background_tasks.add_task(notify_payment_received, db, payment_id)
 
     if effective_status == "COMPLETED" and previous_status != "COMPLETED":
         awarded = await award_referral_for_session(db, session)
