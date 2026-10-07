@@ -117,44 +117,28 @@ class TestBooking:
         assert data["platformFee"] == 195.0
         assert data["amount"] == 1300.0 + 195.0
 
-    def test_a_session_fee_that_is_not_the_therapists_price_is_refused(
+    def test_the_session_fee_is_the_therapists_price_whatever_is_sent(
         self, patient_client, mock_db
     ):
         response = self._book(patient_client, mock_db, price=1300.0, fee=1.0)
 
-        assert response.status_code == 400
-        assert "price" in response.json()["detail"]
-        mock_db.session.create.assert_not_awaited()
+        assert response.status_code in (200, 201), response.text
+        assert mock_db.session.create.call_args.kwargs["data"]["fee"] == 1300.0
+        data = mock_db.payment.create.call_args.kwargs["data"]
+        assert data["amount"] == 1300.0 + 65.0
 
-    def test_another_currency_is_checked_at_its_rate(
+    def test_money_is_rupees_even_when_another_currency_is_shown(
         self, patient_client, mock_db
     ):
-        rates = [{"code": "USD", "name": "Dollar", "flag": "", "symbol": "$", "rate": 0.0075}]
-
-        def setting(where):
-            if where["key"] == "currencies":
-                return _setting(rates)
-            return _setting({"percent": 5})
-
-        mock_db.setting.find_unique.side_effect = setting
-        mock_db.familymember.find_unique.return_value = None
-        mock_db.session.count.return_value = 0
-        mock_db.session.find_many.return_value = []
-        mock_db.session.create.return_value = MOCK_SESSION
-        mock_db.therapist.find_unique.return_value = SimpleNamespace(
-            id="therapist-1", price=1300.0, listingType="BOOKABLE"
+        # The web shows prices in other currencies; it used to send the
+        # converted figure, which was then charged as rupees (Rs 12 for a
+        # Rs 1,500 visit through eSewa).
+        response = self._book(
+            patient_client, mock_db, price=1500.0, fee=11.43, currency="USD",
+            paymentMethod="CASH",
         )
-        mock_db.payment.create.return_value = MOCK_PAYMENT
-        mock_db.payment.find_unique.return_value = MOCK_PAYMENT
 
-        ok = patient_client.post(
-            "/api/v1/payments/process",
-            json={**BOOKING, "fee": 9.75, "currency": "USD"},
-        )
-        assert ok.status_code in (200, 201), ok.text
-
-        wrong = patient_client.post(
-            "/api/v1/payments/process",
-            json={**BOOKING, "fee": 1300.0, "currency": "USD"},
-        )
-        assert wrong.status_code == 400
+        assert response.status_code in (200, 201), response.text
+        data = mock_db.payment.create.call_args.kwargs["data"]
+        assert data["currency"] == "NPR"
+        assert data["amount"] == 1500.0 + 75.0

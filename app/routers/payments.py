@@ -36,6 +36,9 @@ from app import (
     update_session,
 )
 from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
+from app.services.points import get_config as get_points_config, redeem
+from app.services.session_lifecycle import after_status_change
+from app.services.payments.gateway import CANCELLED as _CANCELLED, FAILED as _FAILED, REFUNDED as _REFUNDED
 from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
 from app.services.payments import CANCELLED as PAYMENT_CANCELLED
@@ -45,47 +48,29 @@ from app.services.session import get_session, is_slot_booked
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
 
+#: The only values Payment.status may hold. Every revenue figure sums
+#: "COMPLETED"; an admin tool writing "Paid" made a settled payment vanish
+#: from all of them.
+VALID_PAYMENT_STATUSES = {"PENDING", "COMPLETED", _FAILED, _CANCELLED, _REFUNDED}
+
 
 # ── Booking flow ─────────────────────────────────────────────────────────────
 
 
-async def _check_session_price(db: Prisma, data) -> None:
-    """Refuses a booking whose session fee is not the therapist's price.
+async def _session_price_npr(db: Prisma, therapist_id: str, fallback: float) -> float:
+    """The session fee in rupees: the therapist's own price.
 
-    The fee arrives in the request's currency; it is compared with the
-    therapist's NPR price at the rate the admin configured for that currency,
-    to the nearest unit so rounding on the client cannot trip it.
+    Every amount the server stores and charges is NPR -- eSewa and Khalti take
+    rupees, and every report reads Session.fee and Payment.amount as rupees.
+    The client's fee (which the web sent in the patient's display currency)
+    is no longer used for money at all: a converted USD figure stored as
+    rupees let a Rs 1,500 visit be paid with Rs 12.
     """
-    import json
-
-    therapist = await db.therapist.find_unique(where={"id": data.therapistId})
+    therapist = await db.therapist.find_unique(where={"id": therapist_id})
     price = getattr(therapist, "price", None) if therapist else None
-    if not isinstance(price, (int, float)) or price <= 0:
-        return  # no price to check against; create_session vets the therapist
-    rate = 1.0
-    code = (data.currency or "NPR").upper()
-    if code != "NPR":
-        row = await db.setting.find_unique(where={"key": "currencies"})
-        rates = {}
-        if row:
-            try:
-                rates = {
-                    str(c.get("code", "")).upper(): float(c.get("rate", 0))
-                    for c in json.loads(row.jsonValue)
-                }
-            except (ValueError, TypeError, AttributeError):
-                rates = {}
-        if code not in rates or rates[code] <= 0:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported currency: {code}",
-            )
-        rate = rates[code]
-    if abs(float(data.fee) - price * rate) > 1:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The session price has changed — please review it and try again.",
-        )
+    if isinstance(price, (int, float)) and price > 0:
+        return float(price)
+    return float(fallback)
 
 
 @router.post(
@@ -108,14 +93,10 @@ async def process_booking_payment(
     # Opportunistic sweep of abandoned gateway holds.
     await expire_stale_pending_holds(db)
 
-    # The price is the therapist's, and the platform fee is the admin's
-    # setting: neither is taken on the client's word. The web sends the fee in
-    # the patient's chosen currency, so the check converts at the configured
-    # rate; the platform fee is a percentage of whatever that fee is.
-    await _check_session_price(db, data)
-    platform_fee = platform_fee_for(
-        data.fee, await get_platform_fee_percent(db), data.currency
-    )
+    # The price is the therapist's and the platform fee the admin's setting:
+    # neither is taken on the client's word, and both are rupees.
+    session_fee = await _session_price_npr(db, data.therapistId, data.fee)
+    platform_fee = platform_fee_for(session_fee, await get_platform_fee_percent(db))
 
     session_data = {
         "therapistId": data.therapistId,
@@ -127,7 +108,7 @@ async def process_booking_payment(
         "latitude": data.latitude,
         "longitude": data.longitude,
         "landmark": data.landmark,
-        "fee": data.fee,
+        "fee": session_fee,
         "familyMemberId": data.familyMemberId,
         "notes": data.notes,
     }
@@ -148,14 +129,30 @@ async def process_booking_payment(
             )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
+    # Points come off the session fee, before anything is charged. A refusal
+    # (not enough points, over the cap) undoes the booking it was part of.
+    discount = 0.0
+    if data.pointsToUse > 0:
+        row, error = await redeem(
+            db, current_user.id, data.pointsToUse, session_id=session["id"], fee=session_fee
+        )
+        if error:
+            await update_session(db, session["id"], {"status": "CANCELLED"})
+            await after_status_change(db, session["id"], "CANCELLED")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
+        config = await get_points_config(db)
+        discount = min(data.pointsToUse * float(config["pointToNpr"]), session_fee)
+
+    amount = max(session_fee - discount, 0.0) + platform_fee
+
     payment = await create_payment(
         db,
         {
             "userId": current_user.id,
-            "amount": data.fee + platform_fee,
+            "amount": amount,
             "method": method.upper(),
             "sessionId": session["id"],
-            "currency": data.currency,
+            "currency": "NPR",
             "platformFee": platform_fee,
             "paymentType": data.paymentType,
             "transactionRef": data.transactionRef,
@@ -181,7 +178,7 @@ async def process_booking_payment(
             db,
             category="payment",
             message=(
-                f"Cash on visit booked — Rs {data.fee + platform_fee:,.0f} "
+                f"Cash on visit booked — Rs {amount:,.0f} "
                 "to collect at the visit"
             ),
             action_type="payment",
@@ -194,7 +191,7 @@ async def process_booking_payment(
             db,
             category="payment",
             message=(
-                f"Payment of Rs {data.fee + platform_fee:,.0f} "
+                f"Payment of Rs {amount:,.0f} "
                 f"processed via {data.paymentMethod}"
             ),
             action_type="payment",
@@ -230,12 +227,14 @@ async def process_booking_payment(
             # silently marking the booking as paid. The tentative hold session
             # is cancelled, so the slot is never leaked as booked.
             await update_session(db, session["id"], {"status": "CANCELLED"})
+            await after_status_change(db, session["id"], "CANCELLED")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(exc),
             )
         except GatewayError as exc:
             await update_session(db, session["id"], {"status": "CANCELLED"})
+            await after_status_change(db, session["id"], "CANCELLED")
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Payment gateway error: {exc}",
@@ -274,8 +273,28 @@ async def _promote_hold_after_payment(db, payment, background_tasks):
     if not payment.sessionId:
         return None
     held = await get_session(db, payment.sessionId)
-    if not held or held.get("status") != "PENDING_HOLD":
+    if not held or not held.get("id"):
         return None
+    if held.get("status") == "SCHEDULED":
+        return None  # already promoted -- a repeated confirm
+    if held.get("status") != "PENDING_HOLD":
+        # The money arrived for a booking that no longer exists (the hold
+        # expired, or the patient cancelled it before paying). The payment is
+        # real and stays COMPLETED; what is owed is a refund, and it used to
+        # be reported as a plain success with no booking behind it.
+        from app.services.notification import log_admin_notification
+
+        await log_admin_notification(
+            db,
+            category="refund",
+            message=(
+                f"Payment {payment.id} settled for session {held['id']}, "
+                f"which is {held.get('status')}; refund required."
+            ),
+            action_type="refund",
+            action_id=payment.id,
+        )
+        return "REFUND_REQUIRED"
     if await is_slot_booked(
         db,
         held["therapistId"],
@@ -284,6 +303,7 @@ async def _promote_hold_after_payment(db, payment, background_tasks):
         exclude_session_id=held["id"],
     ):
         await update_session(db, held["id"], {"status": "CANCELLED"})
+        await after_status_change(db, held["id"], "CANCELLED")
         from app.services.notification import log_admin_notification
 
         await log_admin_notification(
@@ -384,10 +404,10 @@ async def confirm_payment(
         promote_result = await _promote_hold_after_payment(
             db, payment, background_tasks
         )
-        if promote_result == "CONFLICT":
+        if promote_result in ("CONFLICT", "REFUND_REQUIRED"):
             return PaymentConfirmResponse(
                 payment=PaymentResponse.model_validate(payment),
-                result="CONFLICT",
+                result=promote_result,
             )
 
     return PaymentConfirmResponse(
@@ -429,6 +449,12 @@ async def make_payment(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
+    # A payment can only be attached to the caller's own booking. Any session
+    # id used to be accepted, and settling that session then counted it.
+    if data.sessionId and current_user.role != Role.ADMIN:
+        owned = await db.session.find_unique(where={"id": data.sessionId})
+        if not owned or owned.patientId != current_user.id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     payment = await create_payment(
         db,
         {
@@ -497,6 +523,12 @@ async def update_payment_status(
     db: Prisma = Depends(get_db),
 ):
     existing = await get_or_404(db, "payment", payment_id)
+    new_status = (new_status or "").upper()
+    if new_status not in VALID_PAYMENT_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="status must be one of " + ", ".join(sorted(VALID_PAYMENT_STATUSES)),
+        )
     updated = await update_payment(db, payment_id, {"status": new_status})
     if new_status == PAYMENT_COMPLETED:
         await _promote_hold_after_payment(db, updated, background_tasks)

@@ -2,6 +2,8 @@ from datetime import date, datetime, timedelta, timezone
 
 from prisma import Prisma
 
+from app.media import first_photo_url, thumb_url
+
 
 STATUS_MAP = {
     "APPROVED": "Verified",
@@ -107,6 +109,10 @@ async def get_admin_therapists(
             "experience": t.experience if t else None,
             "bio": t.bio if t else None,
             "mediaUrls": t.mediaUrls if t else None,
+            # The profile photo itself, so the list does not guess one out of
+            # mediaUrls (where a licence scan can come first).
+            "photo": first_photo_url(t.mediaUrls) if t and isinstance(t.mediaUrls, str) else None,
+            "photoThumb": thumb_url(first_photo_url(t.mediaUrls)) if t and isinstance(t.mediaUrls, str) else None,
             "documents": [
                 _document_payload(v) for v in (t.verifications if t else [])
             ],
@@ -553,7 +559,10 @@ async def get_admin_earnings(db: Prisma) -> dict:
             "createdAt": {"gte": month_start.replace(tzinfo=None)},
         }
     )
-    total = sum(p.amount for p in payments)
+    # The platform's own money is the platform fee on each payment. Summing
+    # the whole amount reported therapists' session fees (and, before amounts
+    # were held in rupees, other currencies) as platform earnings.
+    total = sum((getattr(p, "platformFee", None) or 0) for p in payments)
 
     return {
         "platform_earnings": total,

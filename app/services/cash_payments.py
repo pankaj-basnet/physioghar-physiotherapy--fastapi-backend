@@ -25,7 +25,9 @@ def is_cash(method) -> bool:
     return str(method or "").strip().upper() == CASH
 
 
-async def settle_on_session_status(db: Prisma, session_id: str, new_status) -> list[str]:
+async def settle_on_session_status(
+    db: Prisma, session_id: str, new_status, *, payer_id: str | None = None
+) -> list[str]:
     """Moves a session's pending payments along with the session.
 
     COMPLETED: pending *cash* payments become COMPLETED (collected at the visit).
@@ -38,10 +40,14 @@ async def settle_on_session_status(db: Prisma, session_id: str, new_status) -> l
     status change the therapist or patient just made.
     """
     status = str(getattr(new_status, "value", new_status) or "")
+    # Only the booking's own payment -- the patient's. Anyone could attach a
+    # payment row to a session id, and completing the visit used to settle
+    # those too (a forged Rs 999,999 "cash" row became revenue).
+    where: dict = {"sessionId": session_id, "status": PENDING}
+    if payer_id:
+        where["userId"] = payer_id
     try:
-        pending = await db.payment.find_many(
-            where={"sessionId": session_id, "status": PENDING}
-        )
+        pending = await db.payment.find_many(where=where)
     except Exception:
         logger.exception("Pending payment lookup failed for session %s", session_id)
         return []

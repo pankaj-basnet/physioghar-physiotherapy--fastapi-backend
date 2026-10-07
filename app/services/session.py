@@ -115,10 +115,18 @@ async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
 
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=hold_minutes)
     try:
+        stale = await db.session.find_many(
+            where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}}
+        )
         await db.session.update_many(
             where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}},
             data={"status": "CANCELLED"},
         )
+        # Their pending payments and any points spent go with them.
+        from app.services.session_lifecycle import after_status_change
+
+        for held in stale or []:
+            await after_status_change(db, held.id, "CANCELLED")
     except Exception as e:
         logger.warning(
             "Could not sweep expired PENDING_HOLD sessions: %s: %s",
@@ -154,7 +162,7 @@ async def create_session(db: Prisma, data: dict):
 
     # The slot list no longer offers a time that has gone, but a stale screen
     # or a direct call can still send one.
-    if _starts_in_past(data["date"], data["time"]) and not data.get("status"):
+    if _starts_in_past(data["date"], data["time"]):
         raise ValueError("That time has already passed — please choose a later one.")
 
     family_member = await validate_family_member(
@@ -287,6 +295,8 @@ async def reschedule_session(
     old_date_str = session.date.strftime("%Y-%m-%d")
     if old_date_str == new_date and session.time == new_time:
         return None, "New slot must be different from the current one"
+    if slot_is_past(new_date, new_time):
+        return None, "That time has already passed — please choose a later one."
 
     conflict = await db.session.find_first(
         where={

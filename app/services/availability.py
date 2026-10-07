@@ -194,13 +194,17 @@ async def get_monthly_availability(
 async def set_slot_status(db: Prisma, therapist_id: str, data: dict) -> None:
     if data["status"] == "booked":
         return
+    # A time that has gone cannot be opened or closed; the write used to
+    # "succeed" while the slot kept reading past.
+    if _is_past(data["date"], data["time"]):
+        return
     await _upsert_slot(db, therapist_id, data["date"], data["time"], data["status"])
 
 
 async def bulk_update_slots(db: Prisma, therapist_id: str, slots: list[dict]) -> int:
     count = 0
     for s in slots:
-        if s["status"] == "booked":
+        if s["status"] == "booked" or _is_past(s["date"], s["time"]):
             continue
         await _upsert_slot(db, therapist_id, s["date"], s["time"], s["status"])
         count += 1

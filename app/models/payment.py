@@ -46,7 +46,7 @@ class PaymentListResponse(BaseModel):
 class BookingPaymentRequest(VisitLocation):
     therapistId: str = Field(min_length=1, max_length=64)
     date: datetime
-    time: str = Field(min_length=1, max_length=10)
+    time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     type: str = Field(default="HOME_VISIT", max_length=32)
     address: str = Field(min_length=1, max_length=500)
     fee: float = Field(ge=0, le=1000000)
@@ -60,6 +60,10 @@ class BookingPaymentRequest(VisitLocation):
     cardLast4: str | None = Field(default=None, max_length=4)
     walletMobile: str | None = Field(default=None, max_length=20)
     billingCountry: str | None = Field(default=None, max_length=8)
+    #: Points to spend on this booking. Applied by the server, so the amount
+    #: charged already has them taken off (they used to be applied after the
+    #: payment was created, which left the patient charged in full).
+    pointsToUse: int = Field(default=0, ge=0, le=1_000_000)
 
 
 class SessionPaymentResponse(BaseModel):

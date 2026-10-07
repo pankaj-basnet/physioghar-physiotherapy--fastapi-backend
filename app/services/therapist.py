@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 
 from prisma import Prisma
 
+from app.clock import nepal_now
+
 from app.media import first_photo_url, thumb_url
 from app.services.names import short_name
 from app.services.photo_policy import patient_photo_links, profile_photos
@@ -173,7 +175,9 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
     if not therapist:
         return None
 
-    now = datetime.now()
+    # Nepal's today, not the container's (UTC): from 00:00 to 05:45 NPT the
+    # schedule showed yesterday.
+    now = nepal_now()
     week_start = (now - timedelta(days=now.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )

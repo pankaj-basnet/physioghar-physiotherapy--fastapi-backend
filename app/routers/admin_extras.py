@@ -114,6 +114,18 @@ async def update_admin_payment(
     for key in ("status", "method", "amount"):
         if key in data and data[key] is not None:
             update_fields[key] = data[key]
+    if "status" in update_fields:
+        # The web's "Paid"/"Refunded" used to be stored verbatim, and a payment
+        # whose status is not "COMPLETED" drops out of every revenue sum.
+        aliases = {"PAID": "COMPLETED", "REFUND": "REFUNDED"}
+        value = str(update_fields["status"]).upper()
+        value = aliases.get(value, value)
+        if value not in {"PENDING", "COMPLETED", "FAILED", "CANCELLED", "REFUNDED"}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="status must be PENDING, COMPLETED, FAILED, CANCELLED or REFUNDED",
+            )
+        update_fields["status"] = value
     if not update_fields:
         return {"id": existing.id, "status": existing.status}
     updated = await db.payment.update(where={"id": payment_id}, data=update_fields)
