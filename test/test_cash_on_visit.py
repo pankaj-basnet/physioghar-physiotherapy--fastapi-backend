@@ -18,7 +18,7 @@ from .conftest import MOCK_PAYMENT, MOCK_SESSION, MOCK_THERAPIST_PROFILE
 
 BOOKING = {
     "therapistId": "therapist-1",
-    "date": "2024-07-01T10:00:00",
+    "date": "2099-07-01T10:00:00",
     "time": "10:00",
     "type": "HOME_VISIT",
     "address": "House 12, Baneshwor, Kathmandu",

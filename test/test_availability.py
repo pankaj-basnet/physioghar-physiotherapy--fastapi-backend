@@ -714,7 +714,8 @@ class TestBulkSlotsNextFree:
         self, patient_client, mock_db
     ):
         # Slots in the past are still reported (the caller may be rendering a
-        # past week) but they are not an answer to "when are they next free".
+        # past week), but as `past`: they are not open, and not an answer to
+        # "when are they next free".
         wire_bulk(
             mock_db,
             therapists=[make_therapist("therapist-1", "user-1")],
@@ -727,7 +728,7 @@ class TestBulkSlotsNextFree:
         ).json()
 
         entry = entries(body)["therapist-1"]
-        assert entry["openCount"] == 9
+        assert entry["openCount"] == 0
         assert entry["nextFree"] is None
 
 

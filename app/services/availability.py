@@ -4,6 +4,8 @@ from datetime import datetime, date, timedelta
 
 from prisma import Prisma
 
+from app.clock import slot_is_past
+
 DEFAULT_WORKING_HOURS = {
     "start": "09:00",
     "end": "18:00",
@@ -54,11 +56,8 @@ def _slot_key(date_str: str, time: str) -> str:
 
 
 def _is_past(date_str: str, time: str) -> bool:
-    try:
-        dt = datetime.strptime(f"{date_str} {time}", "%Y-%m-%d %H:%M")
-        return dt < datetime.now()
-    except ValueError:
-        return False
+    # Nepal time, not the server's: see app/clock.py.
+    return slot_is_past(date_str, time)
 
 
 async def _upsert_slot(db: Prisma, therapist_id: str, date_str: str, time: str, status: str):
@@ -540,6 +539,11 @@ def _synthesise_day(
             status = "off"
         else:
             status = row.status if row else "open"
+        # A time that has already started cannot be booked, so it is not
+        # offered as open. It used to be: this evening's list still showed
+        # this morning as free, and the booking went through.
+        if status == "open" and _is_past(date_str, t):
+            status = "past"
         if with_session_details:
             out.append({
                 "date": date_str,

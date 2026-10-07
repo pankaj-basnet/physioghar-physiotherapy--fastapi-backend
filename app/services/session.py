@@ -4,6 +4,7 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
 from app.media import first_photo_url, thumb_url
+from app.clock import slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,18 @@ async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
         )
 
 
+def _starts_in_past(date_value, time_str: str) -> bool:
+    from datetime import datetime as dt
+
+    if isinstance(date_value, str):
+        date_key = date_value[:10]
+    elif isinstance(date_value, dt):
+        date_key = date_value.strftime("%Y-%m-%d")
+    else:
+        return False
+    return slot_is_past(date_key, time_str)
+
+
 async def create_session(db: Prisma, data: dict):
     # An INFO_ONLY therapist is a directory entry visited at their workplace,
     # with no slots to book. Enforced here rather than only in the UI, so a
@@ -138,6 +151,11 @@ async def create_session(db: Prisma, data: dict):
             "This therapist is listed for information only and cannot be "
             "booked through the app."
         )
+
+    # The slot list no longer offers a time that has gone, but a stale screen
+    # or a direct call can still send one.
+    if _starts_in_past(data["date"], data["time"]) and not data.get("status"):
+        raise ValueError("That time has already passed — please choose a later one.")
 
     family_member = await validate_family_member(
         db, data.get("patientId"), data.get("familyMemberId")

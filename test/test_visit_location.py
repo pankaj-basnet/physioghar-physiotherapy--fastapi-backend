@@ -20,7 +20,7 @@ BANESHWOR = {"latitude": 27.6915, "longitude": 85.3420}
 
 BOOKING = {
     "therapistId": "therapist-1",
-    "date": "2024-07-01T10:00:00",
+    "date": "2099-07-01T10:00:00",
     "time": "10:00",
     "type": "HOME_VISIT",
     "address": "House 12, Baneshwor, Kathmandu",
@@ -177,3 +177,40 @@ class TestWhoSeesIt:
         row = response.json()["sessions"][0]
         assert row["latitude"] == 27.6915
         assert row["landmark"] == "Blue gate"
+
+
+class TestPastSlots:
+    """A time that has already started is neither offered nor bookable.
+
+    Checked against Nepal time whatever the server's zone: slots are stored
+    as Nepal wall-clock times, and the container runs in UTC.
+    """
+
+    def test_a_past_time_is_refused(self, patient_client, mock_db):
+        mock_db.session.count.return_value = 0
+        mock_db.session.create.return_value = MOCK_SESSION
+
+        response = patient_client.post(
+            "/api/v1/sessions",
+            json={**BOOKING, "date": "2020-01-01T00:00:00", "time": "09:00"},
+        )
+
+        assert response.status_code == 400
+        assert "already passed" in response.json()["detail"]
+        mock_db.session.create.assert_not_awaited()
+
+    def test_the_clock_is_nepal_time(self):
+        from datetime import datetime, timedelta, timezone
+
+        from app.clock import nepal_now
+
+        utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        offset = nepal_now() - utc
+        assert abs(offset - timedelta(hours=5, minutes=45)) < timedelta(seconds=5)
+
+    def test_past_and_future_slots(self):
+        from app.clock import slot_is_past
+
+        assert slot_is_past("2020-01-01", "09:00")
+        assert not slot_is_past("2099-01-01", "09:00")
+        assert not slot_is_past("not-a-date", "09:00")
