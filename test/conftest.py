@@ -23,6 +23,7 @@ from app.routers import (
     reports_router,
     reviews_router,
     sessions_router,
+    settings_router,
     therapists_router,
     uploads_router,
 )
@@ -56,6 +57,7 @@ _test_app.include_router(notifications_router, prefix="/api/v1")
 _test_app.include_router(availability_router, prefix="/api/v1")
 _test_app.include_router(coverage_router, prefix="/api/v1")
 _test_app.include_router(earnings_router, prefix="/api/v1")
+_test_app.include_router(settings_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")

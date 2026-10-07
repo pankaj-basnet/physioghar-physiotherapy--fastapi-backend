@@ -9,6 +9,11 @@ from app.models.settings import (
     CurrenciesPayload,
     DesignTokensPayload,
     PaymentMethodsPayload,
+    PlatformFeePayload,
+)
+from app.services.platform_fee import (
+    get_platform_fee_percent,
+    set_platform_fee_percent,
 )
 from app.services.settings import get_setting, upsert_setting
 
@@ -73,3 +78,21 @@ async def write_payment_methods(
     data = [m.model_dump() for m in body.methods]
     await upsert_setting(db, PAYMENT_METHODS_KEY, data)
     return {"ok": True}
+
+
+@router.get("/platform-fee")
+async def read_platform_fee(db: Prisma = Depends(get_db)):
+    """The fee every checkout shows and the booking route charges.
+
+    Public: a patient sees it before signing in, on the price of a session.
+    """
+    return {"percent": await get_platform_fee_percent(db)}
+
+
+@router.put("/platform-fee")
+async def write_platform_fee(
+    body: PlatformFeePayload,
+    _admin=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    return {"percent": await set_platform_fee_percent(db, body.percent)}

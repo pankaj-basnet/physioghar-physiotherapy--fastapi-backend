@@ -35,6 +35,7 @@ from app import (
     update_payment,
     update_session,
 )
+from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
 from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
 from app.services.payments import CANCELLED as PAYMENT_CANCELLED
@@ -46,6 +47,45 @@ router = APIRouter(prefix="/payments", tags=["Payments"])
 
 
 # ── Booking flow ─────────────────────────────────────────────────────────────
+
+
+async def _check_session_price(db: Prisma, data) -> None:
+    """Refuses a booking whose session fee is not the therapist's price.
+
+    The fee arrives in the request's currency; it is compared with the
+    therapist's NPR price at the rate the admin configured for that currency,
+    to the nearest unit so rounding on the client cannot trip it.
+    """
+    import json
+
+    therapist = await db.therapist.find_unique(where={"id": data.therapistId})
+    price = getattr(therapist, "price", None) if therapist else None
+    if not isinstance(price, (int, float)) or price <= 0:
+        return  # no price to check against; create_session vets the therapist
+    rate = 1.0
+    code = (data.currency or "NPR").upper()
+    if code != "NPR":
+        row = await db.setting.find_unique(where={"key": "currencies"})
+        rates = {}
+        if row:
+            try:
+                rates = {
+                    str(c.get("code", "")).upper(): float(c.get("rate", 0))
+                    for c in json.loads(row.jsonValue)
+                }
+            except (ValueError, TypeError, AttributeError):
+                rates = {}
+        if code not in rates or rates[code] <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported currency: {code}",
+            )
+        rate = rates[code]
+    if abs(float(data.fee) - price * rate) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The session price has changed — please review it and try again.",
+        )
 
 
 @router.post(
@@ -67,6 +107,13 @@ async def process_booking_payment(
 
     # Opportunistic sweep of abandoned gateway holds.
     await expire_stale_pending_holds(db)
+
+    # The price is the therapist's, and the platform fee is the admin's
+    # setting: neither is taken on the client's word. The web sends the fee in
+    # the patient's chosen currency, so the check converts at the configured
+    # rate; the platform fee is a percentage of whatever that fee is.
+    await _check_session_price(db, data)
+    platform_fee = platform_fee_for(data.fee, await get_platform_fee_percent(db))
 
     session_data = {
         "therapistId": data.therapistId,
@@ -103,11 +150,11 @@ async def process_booking_payment(
         db,
         {
             "userId": current_user.id,
-            "amount": data.fee + data.platformFee,
+            "amount": data.fee + platform_fee,
             "method": method.upper(),
             "sessionId": session["id"],
             "currency": data.currency,
-            "platformFee": data.platformFee,
+            "platformFee": platform_fee,
             "paymentType": data.paymentType,
             "transactionRef": data.transactionRef,
             "cardLast4": data.cardLast4,
@@ -132,7 +179,7 @@ async def process_booking_payment(
             db,
             category="payment",
             message=(
-                f"Cash on visit booked — Rs {data.fee + data.platformFee:,.0f} "
+                f"Cash on visit booked — Rs {data.fee + platform_fee:,.0f} "
                 "to collect at the visit"
             ),
             action_type="payment",
@@ -145,7 +192,7 @@ async def process_booking_payment(
             db,
             category="payment",
             message=(
-                f"Payment of Rs {data.fee + data.platformFee:,.0f} "
+                f"Payment of Rs {data.fee + platform_fee:,.0f} "
                 f"processed via {data.paymentMethod}"
             ),
             action_type="payment",
