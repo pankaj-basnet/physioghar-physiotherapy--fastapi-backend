@@ -27,6 +27,7 @@ from app.models.therapist import (
     TherapistProfileResponse,
     TherapistProfileUpdate,
     TherapistResponse,
+    TherapistReviewsResponse,
     TherapistUpdate,
 )
 from app.models.session import (

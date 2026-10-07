@@ -4,6 +4,9 @@ from datetime import datetime, timezone
 
 from prisma import Prisma
 
+from app.media import first_photo_url, thumb_url
+from app.services.photo_policy import is_real_booking, patient_photo_links
+
 
 def generate_referral_code() -> str:
     chars = string.ascii_uppercase + string.digits
@@ -94,6 +97,8 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
         therapist = await db.therapist.find_unique(
             where={"id": session.therapistId}
         )
+        media = getattr(therapist, "mediaUrls", None) if therapist else None
+        photo = first_photo_url(media) if isinstance(media, str) else None
         next_session = {
             "id": session.id,
             "therapistName": therapist.name if therapist else "Unknown",
@@ -102,6 +107,8 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
             "time": session.time,
             "type": session.type,
             "status": session.status,
+            "therapistPhoto": photo,
+            "therapistPhotoThumb": thumb_url(photo),
         }
         break
 
@@ -141,6 +148,12 @@ async def get_patient_referral(db: Prisma, user_id: str):
     return {"code": code, "link": link}
 
 
+def _photo_of(user) -> str | None:
+    profile = getattr(user, "patientProfile", None)
+    photo = getattr(profile, "photo", None) if profile else None
+    return photo if isinstance(photo, str) and photo else None
+
+
 async def get_my_patients(
     db: Prisma,
     therapist_user_id: str,
@@ -170,8 +183,13 @@ async def get_my_patients(
                 "sessions": 0,
                 "last": s.date.isoformat(),
                 "notes": s.notes or "",
+                "booked": False,
             }
         patient_map[pid]["sessions"] += 1
+        # One row per patient, so the photo shows if any of their sessions with
+        # this therapist is a real booking.
+        if is_real_booking(getattr(s, "status", None)):
+            patient_map[pid]["booked"] = True
         if not patient_map[pid]["notes"] and s.notes:
             patient_map[pid]["notes"] = s.notes
 
@@ -196,11 +214,15 @@ async def get_my_patients(
         order={"name": "asc"},
         skip=skip,
         take=limit,
+        include={"patientProfile": True},
     )
 
     result = []
     for u in users:
         meta = patient_map.get(u.id, {})
+        photo, photo_thumb = patient_photo_links(
+            _photo_of(u), None if meta.get("booked") else "CANCELLED"
+        )
         last_val = meta.get("last", "")
         if hasattr(last_val, "isoformat"):
             if last_val.tzinfo is None:
@@ -214,6 +236,11 @@ async def get_my_patients(
             "sessions": meta.get("sessions", 0),
             "last": last_val,
             "notes": meta.get("notes", ""),
+            # These are the therapist's own patients -- the same people whose
+            # name and number are in this response -- so their photo is too,
+            # once there is a real booking behind it.
+            "photo": photo,
+            "photoThumb": photo_thumb,
         })
 
     return {"patients": result, "total": total}

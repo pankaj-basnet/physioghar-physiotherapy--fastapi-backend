@@ -105,6 +105,17 @@ class EsewaGateway(PaymentGateway):
 
         form_fields = {
             "amount": str(amount),
+            # eSewa rebuilds the signed message from the *posted* fields named
+            # in `signed_field_names`, and that list starts with total_amount.
+            # It was signed but never sent, so eSewa had nothing to rebuild
+            # from and answered ES104 "Invalid payload signature" to every
+            # single checkout — the integration had never completed a payment.
+            #
+            # total_amount = amount + tax + service charge + delivery charge.
+            # The three extras are zero here, so it equals amount; it is still
+            # computed rather than aliased, because the day one of them stops
+            # being zero the signature has to follow.
+            "total_amount": str(amount),
             "tax_amount": "0",
             "product_service_charge": "0",
             "product_delivery_charge": "0",

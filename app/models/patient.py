@@ -1,4 +1,6 @@
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, computed_field, field_validator
+
+from app.media import thumb_url
 
 
 CITIES = ["Kathmandu", "Lalitpur", "Bhaktapur", "Pokhara", "Chitwan", "Biratnagar"]
@@ -57,6 +59,12 @@ class PatientProfileResponse(BaseModel):
     createdAt: str
     updatedAt: str
 
+    @computed_field
+    @property
+    def photoThumb(self) -> str | None:
+        """A 256px square of the photo, for avatars."""
+        return thumb_url(self.photo)
+
     class Config:
         from_attributes = True
 
@@ -104,6 +112,9 @@ class NextSessionInfo(BaseModel):
     time: str
     type: str
     status: str
+    # The therapist's public photo, for the card. Null when they have none.
+    therapistPhoto: str | None = None
+    therapistPhotoThumb: str | None = None
 
 
 class PatientDashboardResponse(BaseModel):

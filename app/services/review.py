@@ -37,6 +37,25 @@ async def create_review(db: Prisma, data: dict):
     return await db.review.create(data=data)
 
 
+async def recompute_therapist_rating(db: Prisma, therapist_id: str):
+    """Sets a therapist's average rating and review count from their reviews.
+
+    `Therapist.rating` and `.reviews` are denormalised so the list endpoints
+    do not aggregate per row, which means something has to keep them true;
+    nothing did, so a new review never moved the average patients see. The
+    reviews themselves are the source of truth, so this recounts them rather
+    than nudging the old average -- a nudge drifts the first time two reviews
+    land together or a value was set by hand.
+    """
+    rows = await db.review.find_many(where={"therapistId": therapist_id})
+    count = len(rows)
+    average = round(sum(r.rating for r in rows) / count, 1) if count else 0.0
+    return await db.therapist.update(
+        where={"id": therapist_id},
+        data={"rating": average, "reviews": count},
+    )
+
+
 async def get_review_by_session(db: Prisma, session_id: str):
     return await db.review.find_unique(where={"sessionId": session_id})
 

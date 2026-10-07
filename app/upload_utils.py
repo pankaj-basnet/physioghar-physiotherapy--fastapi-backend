@@ -4,6 +4,8 @@ from pathlib import Path
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 
+from app.media import is_immutable_photo_file
+
 MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024
 
 EXTENSION_TO_MIME: dict[str, str] = {
@@ -96,6 +98,11 @@ def serve_upload_response(file_path: Path, filename_display: str) -> FileRespons
     ext = file_path.suffix.lower()
     media_type = EXTENSION_TO_MIME.get(ext, "application/octet-stream")
     headers: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
+    if is_immutable_photo_file(file_path.name):
+        # A photo's filename is random and changes with every upload, so these
+        # bytes never change under a given URL. `private`: the file sits behind
+        # a login, and a shared cache must not keep it for somebody else.
+        headers["Cache-Control"] = "private, max-age=31536000, immutable"
 
     if ext not in INLINE_SAFE_EXTENSIONS:
         media_type = "application/octet-stream"

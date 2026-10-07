@@ -126,6 +126,9 @@ class TestBookingNotifications:
         self, patient_client, mock_db
     ):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         session_feed_ready(mock_db)
 
@@ -143,6 +146,9 @@ class TestBookingNotifications:
         self, patient_client, mock_db
     ):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         session_feed_ready(mock_db)
 
@@ -154,6 +160,9 @@ class TestBookingNotifications:
 
     def test_booking_points_at_the_session(self, patient_client, mock_db):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         session_feed_ready(mock_db)
 
@@ -167,6 +176,9 @@ class TestBookingNotifications:
         self, patient_client, mock_db
     ):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         session_feed_ready(mock_db)
         explode(mock_db)
@@ -182,6 +194,9 @@ class TestBookingNotifications:
         # The dedupe key is (user, type, refId): a row already there means the
         # event was already announced.
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         session_feed_ready(mock_db)
         mock_db.notification.find_first.return_value = SimpleNamespace(id="n1")
@@ -192,10 +207,15 @@ class TestBookingNotifications:
 
 
 class TestPaidBookingNotifications:
+    # CASH, not a wallet. When these were written every method settled
+    # immediately, so "khalti" just meant "a paid booking". Gateways changed
+    # that: a wallet method now starts a PENDING_HOLD and redirects, and
+    # without gateway credentials the request is a 503 by design. CASH is the
+    # path that still completes in one call, which is what these assert about.
     PAYLOAD = {
         **SESSION_CREATE_DATA,
         "platformFee": 100.0,
-        "paymentMethod": "khalti",
+        "paymentMethod": "CASH",
         "currency": "NPR",
         "paymentType": "FULL",
     }
@@ -216,6 +236,9 @@ class TestPaidBookingNotifications:
         self, patient_client, mock_db
     ):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         mock_db.payment.create.return_value = self._payment()
         mock_db.payment.find_unique.return_value = self._payment()
@@ -235,6 +258,9 @@ class TestPaidBookingNotifications:
         self, patient_client, mock_db
     ):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         mock_db.payment.create.return_value = self._payment()
         mock_db.payment.find_unique.return_value = self._payment()
@@ -243,6 +269,8 @@ class TestPaidBookingNotifications:
         patient_client.post("/api/v1/payments/process", json=self.PAYLOAD)
 
         body = by_type(mock_db, NotificationType.PAYMENT_RECEIVED)[0]["body"]
+        # The receipt names the method on the *payment record*, which the
+        # fixture sets to Khalti -- not the request's method.
         assert "Khalti" in body
         assert "Rs 1,600" in body
 
@@ -250,6 +278,9 @@ class TestPaidBookingNotifications:
         self, patient_client, mock_db
     ):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         mock_db.payment.create.return_value = self._payment()
         mock_db.payment.find_unique.return_value = self._payment()
@@ -265,6 +296,9 @@ class TestPaidBookingNotifications:
         self, patient_client, mock_db
     ):
         mock_db.session.find_many.return_value = []
+        # is_slot_booked moved from find_many() to count() when gateway
+        # holds landed; without this the comparison gets an AsyncMock.
+        mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
         mock_db.payment.create.return_value = self._payment()
         mock_db.payment.find_unique.return_value = self._payment()
