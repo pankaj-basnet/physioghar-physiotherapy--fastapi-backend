@@ -294,3 +294,20 @@ class TestDelete:
         response = patient_client.delete("/api/v1/sessions/session-1")
         assert response.status_code == 204
         assert mock_db.payment.update.await_args.kwargs["data"] == {"status": "CANCELLED"}
+
+
+class TestSlotGrids:
+    async def test_a_cancelled_or_unpaid_session_does_not_hold_its_slot(self, mock_db):
+        from app.services.availability import get_slots_for_range
+
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(id="t1", userId="u1")
+        mock_db.availabilityslot.find_many.return_value = []
+        mock_db.session.find_many.return_value = []
+        mock_db.availabilityblock.find_many.return_value = []
+        with patch(
+            "app.services.availability._get_wh",
+            new=AsyncMock(return_value={"start": "09:00", "end": "17:00", "sessionDuration": 60, "breakDuration": 0}),
+        ):
+            await get_slots_for_range(mock_db, "t1", "2099-07-01", "2099-07-01")
+        where = mock_db.session.find_many.await_args.kwargs["where"]
+        assert where["status"] == {"notIn": ["CANCELLED", "PENDING_HOLD"]}

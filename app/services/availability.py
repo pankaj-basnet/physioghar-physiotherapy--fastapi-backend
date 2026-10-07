@@ -51,6 +51,13 @@ def _parse_str_list(raw) -> list[str]:
     return []
 
 
+#: Sessions that do not occupy their time: a cancelled visit, and a gateway
+#: hold not yet paid for (holds never lock a slot -- see is_slot_booked).
+#: The calendars used to show these as "booked", so a cancelled visit's time
+#: stayed unbookable on every screen though the server would accept it.
+NOT_HOLDING_A_SLOT = ["CANCELLED", "PENDING_HOLD"]
+
+
 def _slot_key(date_str: str, time: str) -> str:
     return f"{date_str}_{time}"
 
@@ -160,6 +167,7 @@ async def get_monthly_availability(
         where={
             "therapistId": therapist_id,
             "date": {"gte": datetime(year, month, 1), "lt": month_end},
+            "status": {"notIn": NOT_HOLDING_A_SLOT},
         },
         include={"patient": True},
     )
@@ -735,6 +743,7 @@ async def get_slots_for_range(db: Prisma, therapist_id: str, date_from: str, dat
                 "gte": datetime.combine(d_from, datetime.min.time()),
                 "lte": datetime.combine(d_to, datetime.max.time()),
             },
+            "status": {"notIn": NOT_HOLDING_A_SLOT},
         },
         include={"patient": True},
     )
@@ -913,6 +922,7 @@ async def get_bulk_slots_for_range(
                 "gte": datetime.combine(d_from, datetime.min.time()),
                 "lte": datetime.combine(d_to, datetime.max.time()),
             },
+            "status": {"notIn": NOT_HOLDING_A_SLOT},
         }
     )
     sessions_by_therapist: dict[str, dict] = {}
