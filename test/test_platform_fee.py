@@ -54,6 +54,10 @@ class TestTheSetting:
         assert platform_fee_for(1010, 5) == 51.0  # 50.5 -> 51
         assert platform_fee_for(1500, 0) == 0.0
 
+    def test_cents_for_another_currency(self):
+        assert platform_fee_for(9.75, 5, "USD") == 0.49  # 0.4875
+        assert platform_fee_for(10, 15, "usd") == 1.5
+
 
 class TestEndpoints:
     def test_anyone_can_read_it(self, client, mock_db):

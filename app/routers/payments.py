@@ -113,7 +113,9 @@ async def process_booking_payment(
     # the patient's chosen currency, so the check converts at the configured
     # rate; the platform fee is a percentage of whatever that fee is.
     await _check_session_price(db, data)
-    platform_fee = platform_fee_for(data.fee, await get_platform_fee_percent(db))
+    platform_fee = platform_fee_for(
+        data.fee, await get_platform_fee_percent(db), data.currency
+    )
 
     session_data = {
         "therapistId": data.therapistId,

@@ -42,6 +42,13 @@ async def set_platform_fee_percent(db: Prisma, percent: float) -> float:
     return percent
 
 
-def platform_fee_for(session_fee: float, percent: float) -> float:
-    """The fee in whole rupees, rounded half up -- what every screen shows."""
-    return float(int(session_fee * percent / 100 + 0.5))
+def platform_fee_for(session_fee: float, percent: float, currency: str = "NPR") -> float:
+    """The fee as every screen shows it, rounded half up.
+
+    Whole rupees for NPR; cents for any other currency, where a whole unit
+    (a dollar) would round most fees away.
+    """
+    raw = session_fee * percent / 100
+    if (currency or "NPR").upper() == "NPR":
+        return float(int(raw + 0.5))
+    return int(raw * 100 + 0.5) / 100
