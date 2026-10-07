@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends
 from prisma import Prisma
 
+from app.media import first_photo_url, thumb_url
+
 from app import (
     ClinicBrief,
     CoverageClinic,
@@ -51,6 +53,8 @@ async def coverage_for_area(
             distanceKm=round(distance, 1) if distance is not None else None,
             covers=covers,
             clinic=ClinicBrief.model_validate(t.clinic) if t.clinic else None,
+            photo=first_photo_url(getattr(t, "mediaUrls", None)),
+            photoThumb=thumb_url(first_photo_url(getattr(t, "mediaUrls", None))),
         )
         for t, covers, distance in rows
     ]

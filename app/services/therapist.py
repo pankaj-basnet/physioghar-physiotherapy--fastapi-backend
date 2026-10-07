@@ -2,6 +2,9 @@ from datetime import datetime, timedelta
 
 from prisma import Prisma
 
+from app.media import first_photo_url, thumb_url
+from app.services.names import short_name
+from app.services.photo_policy import patient_photo_links, profile_photos
 from app.services.patient import generate_referral_code
 
 
@@ -104,7 +107,8 @@ async def get_therapist_profile(db: Prisma, user_id: str):
         "experience": therapist.experience or 0,
         "bio": therapist.bio or "",
         "mediaUrls": therapist.mediaUrls,
-        "photo": (therapist.mediaUrls or "").split(",")[0].strip() or None,
+        "photo": first_photo_url(therapist.mediaUrls),
+        "photoThumb": thumb_url(first_photo_url(therapist.mediaUrls)),
         "documents": documents,
         "listingType": therapist.listingType or "BOOKABLE",
         "latitude": therapist.latitude,
@@ -206,18 +210,23 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
         order={"time": "asc"},
     )
 
-    today_sessions = [
-        {
-            "id": s.id,
-            "time": s.time,
-            "patient": s.patient.name if s.patient else "Unknown",
-            "patientId": s.patientId,
-            "address": s.address or "",
-            "type": s.type,
-            "status": "Confirmed" if s.status == "SCHEDULED" else "Pending",
-        }
-        for s in today_sessions_raw
-    ]
+    today_photos = await profile_photos(db, [s.patientId for s in today_sessions_raw])
+    today_sessions = []
+    for s in today_sessions_raw:
+        photo, photo_thumb = patient_photo_links(today_photos.get(s.patientId), s.status)
+        today_sessions.append(
+            {
+                "id": s.id,
+                "time": s.time,
+                "patient": s.patient.name if s.patient else "Unknown",
+                "patientId": s.patientId,
+                "address": s.address or "",
+                "type": s.type,
+                "status": "Confirmed" if s.status == "SCHEDULED" else "Pending",
+                "patientPhoto": photo,
+                "patientPhotoThumb": photo_thumb,
+            }
+        )
 
     recent_reports_raw = await db.report.find_many(
         where={"therapistId": therapist.id},
@@ -240,19 +249,30 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
 
     recent_reviews_raw = await db.review.find_many(
         where={"therapistId": therapist.id},
-        include={"patient": True},
+        include={"patient": True, "session": True},
         order={"createdAt": "desc"},
         take=5,
     )
-    recent_ratings = [
-        {
-            "id": rv.id,
-            "name": rv.patient.name if rv.patient else "Unknown",
-            "stars": rv.rating,
-            "text": rv.comment or "",
-        }
-        for rv in recent_reviews_raw
-    ]
+    review_photos = await profile_photos(db, [rv.patientId for rv in recent_reviews_raw])
+    recent_ratings = []
+    for rv in recent_reviews_raw:
+        # Only on the therapist's own screen, and only when the review sits on a
+        # real booking with them. A public reviews list, if one is ever added,
+        # must not carry this.
+        photo, photo_thumb = patient_photo_links(
+            review_photos.get(rv.patientId),
+            getattr(getattr(rv, "session", None), "status", None),
+        )
+        recent_ratings.append(
+            {
+                "id": rv.id,
+                "name": rv.patient.name if rv.patient else "Unknown",
+                "stars": rv.rating,
+                "text": rv.comment or "",
+                "photo": photo,
+                "photoThumb": photo_thumb,
+            }
+        )
 
     code = user.referralCode
     if not code:
@@ -278,6 +298,53 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
         "recentRatings": recent_ratings,
         "referralCode": code,
         "referralLink": link,
+    }
+
+
+async def get_therapist_reviews(db: Prisma, user_id: str, skip: int = 0, limit: int = 20):
+    """The reviews left for this therapist, newest first.
+
+    ``None`` when the user has no therapist profile.
+    """
+    therapist = await db.therapist.find_unique(where={"userId": user_id})
+    if not therapist:
+        return None
+
+    where = {"therapistId": therapist.id}
+    rows = await db.review.find_many(
+        where=where,
+        include={"patient": True, "session": True},
+        order={"createdAt": "desc"},
+        skip=skip,
+        take=limit,
+    )
+    total = await db.review.count(where=where)
+    photos = await profile_photos(db, [rv.patientId for rv in rows])
+
+    items = []
+    for rv in rows:
+        # A review sits on a booking with this therapist, so its author is
+        # someone they know -- but the same rule as everywhere else decides
+        # whether the photo goes with it.
+        photo, photo_thumb = patient_photo_links(
+            photos.get(rv.patientId),
+            getattr(getattr(rv, "session", None), "status", None),
+        )
+        items.append(
+            {
+                "id": rv.id,
+                "name": short_name(rv.patient.name if rv.patient else None),
+                "stars": rv.rating,
+                "text": rv.comment or "",
+                "createdAt": rv.createdAt,
+                "photo": photo,
+                "photoThumb": photo_thumb,
+            }
+        )
+    return {
+        "reviews": items,
+        "total": total,
+        "averageRating": therapist.rating or 0.0,
     }
 
 

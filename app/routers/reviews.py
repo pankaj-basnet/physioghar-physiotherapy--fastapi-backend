@@ -16,6 +16,7 @@ from app import (
     get_review_by_session,
     get_reviews_for_patient,
     pagination_params,
+    recompute_therapist_rating,
 )
 
 router = APIRouter(prefix="/reviews", tags=["Reviews"])
@@ -71,6 +72,16 @@ async def submit_review(
     if not session or session.patientId != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
 
+    # Only a visit that happened can be reviewed. The list of sessions to rate
+    # already filters on this, but the endpoint took any session id, so a
+    # booked-but-future or cancelled session could be rated by calling it
+    # directly -- and the rating would count toward the therapist's average.
+    if session.status != "COMPLETED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only a completed session can be reviewed",
+        )
+
     already = await get_review_by_patient_and_therapist(db, current_user.id, session.therapistId)
     if already:
         raise HTTPException(
@@ -88,6 +99,7 @@ async def submit_review(
             "comment": data.comment,
         },
     )
+    await recompute_therapist_rating(db, session.therapistId)
     return ReviewResponse.model_validate(review)
 
 

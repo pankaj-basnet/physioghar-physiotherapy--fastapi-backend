@@ -296,7 +296,17 @@ model Session {
   @@index([patientId, status])
   @@index([therapistId, status])
   @@index([therapistId, date])
-  @@unique([therapistId, date, time])
+  // No `@@unique([therapistId, date, time])` here on purpose.
+  //
+  // The rule is "at most one *active* session per therapist/date/time", which
+  // is a partial unique index Prisma cannot express. It lives in
+  // `migrations/20260917180000_active_only_slot_uniqueness` as
+  // `Session_therapistId_date_time_active_key`.
+  //
+  // The unconditional version that used to be here covered cancelled and
+  // held sessions too, so a single cancellation made its slot unbookable
+  // forever. `prisma migrate dev` will report the partial index as drift and
+  // offer to drop it — do not accept that.
 }
 
 model Review {

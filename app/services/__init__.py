@@ -17,6 +17,7 @@ from app.services.therapist import (
     get_therapist_by_user,
     get_therapist_dashboard,
     get_therapist_profile,
+    get_therapist_reviews,
     get_therapists,
     update_therapist,
     update_therapist_profile,
@@ -129,6 +130,7 @@ from app.services.patient import (
 from app.services.review import (
     create_review,
     get_completed_sessions_without_review,
+    recompute_therapist_rating,
     get_review_by_patient_and_therapist,
     get_review_by_session,
     get_reviews_for_patient,

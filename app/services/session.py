@@ -1,4 +1,12 @@
+import logging
+
 from prisma import Prisma
+from prisma.errors import UniqueViolationError
+
+from app.media import first_photo_url, thumb_url
+from app.services.photo_policy import patient_photo_links
+
+logger = logging.getLogger(__name__)
 
 
 def _enrich_session(s):
@@ -11,9 +19,20 @@ def _enrich_session(s):
             d["therapistName"] = s.therapist.name if s.therapist.name else ""
             d["therapistSpecialty"] = getattr(s.therapist, "specialty", "") or ""
             d["therapistLicenseNumber"] = getattr(s.therapist, "licenseNumber", "") or ""
+            media = getattr(s.therapist, "mediaUrls", None)
+            photo = first_photo_url(media) if isinstance(media, str) else None
+            d["therapistPhoto"] = photo
+            d["therapistPhotoThumb"] = thumb_url(photo)
         patient = getattr(s, "patient", None)
         d["patientName"] = patient.name if patient and patient.name else ""
         d["patientPhone"] = patient.phone if patient and patient.phone else ""
+        # Needs the patient's profile loaded (`patient.patientProfile`); only the
+        # therapist-facing queries do that, so a patient's own list stays null.
+        profile = getattr(patient, "patientProfile", None) if patient else None
+        photo = getattr(profile, "photo", None) if profile else None
+        d["patientPhoto"], d["patientPhotoThumb"] = patient_photo_links(
+            photo, d.get("status")
+        )
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         d["familyMemberName"] = member.name if member and member.name else None
@@ -73,14 +92,32 @@ async def is_slot_booked(
 async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
     """Cancel sessions created as PENDING_HOLD that were never upgraded to
     SCHEDULED by a confirmed payment. They never lock the slot, but sweeping
-    them keeps the bookkeeping honest for the patient's own session list."""
+    them keeps the bookkeeping honest for the patient's own session list.
+
+    Best effort, and deliberately so. This runs opportunistically at the top of
+    the booking handler, where it is housekeeping and not part of what the
+    patient asked for -- so a failure here must never cost them the booking.
+
+    That is not hypothetical: a client generated before the PENDING_HOLD
+    migration rejects the enum value, this sweep raises, and every booking
+    returns 500 "A database error occurred" while the actual booking code is
+    fine. Whoever deploys still has to run `prisma generate`; this makes the
+    failure loud in the log and harmless to the caller.
+    """
     from datetime import datetime, timedelta, timezone
 
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=hold_minutes)
-    await db.session.update_many(
-        where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}},
-        data={"status": "CANCELLED"},
-    )
+    try:
+        await db.session.update_many(
+            where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}},
+            data={"status": "CANCELLED"},
+        )
+    except Exception as e:
+        logger.warning(
+            "Could not sweep expired PENDING_HOLD sessions: %s: %s",
+            type(e).__name__,
+            e,
+        )
 
 
 async def create_session(db: Prisma, data: dict):
@@ -119,9 +156,22 @@ async def create_session(db: Prisma, data: dict):
         create_data["familyMemberId"] = family_member.id
     if data.get("clinicId"):
         create_data["clinicId"] = data["clinicId"]
-    session = await db.session.create(
-        data=create_data, include={"therapist": True, "familyMember": True}
-    )
+    try:
+        session = await db.session.create(
+            data=create_data, include={"therapist": True, "familyMember": True}
+        )
+    except UniqueViolationError:
+        # `Session_therapistId_date_time_active_key` is partial: it covers only
+        # SCHEDULED and IN_PROGRESS, matching `is_slot_booked` above. Landing
+        # here means somebody took the slot between that check and this insert,
+        # which is exactly the race the index exists to lose safely.
+        #
+        # The guard is also the backstop for the index itself. It used to be a
+        # plain unique over every status, so a single CANCELLED row made its
+        # slot unbookable forever and the caller got a 500. If that shape ever
+        # comes back — a `db push` against an older schema, a reverted
+        # migration — this at least reports it as a conflict instead.
+        raise ValueError("CONFLICT")
     return _enrich_session(session)
 
 
@@ -145,7 +195,11 @@ async def get_sessions_for_therapist(db: Prisma, therapist_id: str, skip=0, limi
         skip=skip,
         take=limit,
         order={"date": "asc"},
-        include={"therapist": True, "patient": True, "familyMember": True},
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+            "familyMember": True,
+        },
     )
     total = await db.session.count(where=where)
     return _enrich_sessions(sessions), total
@@ -167,7 +221,15 @@ async def get_session(db: Prisma, session_id: str):
 
 
 async def update_session(db: Prisma, session_id: str, data: dict):
-    session = await db.session.update(where={"id": session_id}, data=data, include={"therapist": True, "patient": True, "familyMember": True})
+    session = await db.session.update(
+        where={"id": session_id},
+        data=data,
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+            "familyMember": True,
+        },
+    )
     return _enrich_session(session)
 
 

@@ -3,6 +3,7 @@ from prisma import Prisma
 from prisma.enums import Role
 
 from app import get_current_user, get_db, get_therapist_by_user
+from app.services.photo_policy import patient_photo_links, profile_photos
 
 router = APIRouter(prefix="/therapist", tags=["Therapist Earnings"])
 
@@ -33,6 +34,7 @@ async def get_therapist_transactions(
     patient_ids = list({s.patientId for s in sessions if s.patientId})
     patients = await db.user.find_many(where={"id": {"in": patient_ids}}) if patient_ids else []
     patient_map = {p.id: p for p in patients}
+    photos = await profile_photos(db, patient_ids)
 
     session_ids = [s.id for s in sessions]
     payments = await db.payment.find_many(where={"sessionId": {"in": session_ids}}) if session_ids else []
@@ -42,10 +44,13 @@ async def get_therapist_transactions(
     for s in sessions:
         payment = payment_map.get(s.id)
         patient = patient_map.get(s.patientId)
+        photo, photo_thumb = patient_photo_links(photos.get(s.patientId), s.status)
         transactions.append({
             "id": s.id,
             "patientName": patient.name if patient else "Unknown",
             "patientPhone": patient.phone if patient else "",
+            "patientPhoto": photo,
+            "patientPhotoThumb": photo_thumb,
             "date": s.date.strftime("%Y-%m-%d") if s.date else "",
             "time": s.time or "",
             "type": s.type,

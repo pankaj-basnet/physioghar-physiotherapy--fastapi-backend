@@ -234,6 +234,13 @@ async def _promote_hold_after_payment(db, payment, background_tasks):
 async def confirm_payment(
     payment_id: str,
     data: PaymentConfirmRequest,
+    # Required: `_promote_hold_after_payment` backgrounds the "your therapist
+    # is coming" notification through this. It was missing, so the single
+    # branch that matters -- a gateway payment settling -- raised NameError.
+    # The money was already taken and marked COMPLETED by then, the patient
+    # got a 500, and the PENDING_HOLD was left for the sweep to cancel twenty
+    # minutes later. Paid, and no booking.
+    background_tasks: BackgroundTasks,
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):

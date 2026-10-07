@@ -338,3 +338,239 @@ class TestConfirmPayment:
             json={"params": {}},
         )
         assert response.status_code == 404
+
+
+# ─── confirm: the success path ───────────────────────────────────────────────
+
+
+class TestConfirmPromotesTheHold:
+    """The one moment a gateway booking becomes a real booking.
+
+    A gateway session is created as PENDING_HOLD and the slot is deliberately
+    left unlocked until the money settles; `confirm` is what lifts it to
+    SCHEDULED. Every existing confirm test covers a path that returns early —
+    already completed, not found, wrong owner — so the only branch that
+    actually matters had no coverage at all, and it raised `NameError` on
+    `background_tasks` (the promote helper takes it; `confirm_payment` never
+    declared it).
+
+    The consequence is the worst shape a payment bug can take: the money is
+    taken and marked COMPLETED, the patient sees a 500, and the hold is left
+    to be swept to CANCELLED twenty minutes later. Paid, and no booking.
+    """
+
+    @staticmethod
+    def _pending_gateway_payment(**over):
+        base = dict(
+            id="pymt-hold-1",
+            userId="patient-1",
+            amount=1575.0,
+            status="PENDING",
+            method="ESEWA",
+            sessionId="sess-hold-1",
+            currency="NPR",
+            platformFee=75.0,
+            paymentType=None,
+            transactionRef=None,
+            cardLast4=None,
+            walletMobile=None,
+            billingCountry=None,
+            createdAt=MOCK_PAYMENT.createdAt,
+            updatedAt=MOCK_PAYMENT.updatedAt,
+        )
+        base.update(over)
+        return SimpleNamespace(**base)
+
+    @staticmethod
+    def _held_session(status="PENDING_HOLD"):
+        return SimpleNamespace(
+            id="sess-hold-1",
+            therapistId="therapist-1",
+            patientId="patient-1",
+            date=MOCK_SESSION.date,
+            time="10:00",
+            status=status,
+            type="HOME_VISIT",
+            address="Test Address",
+            fee=1500.0,
+            notes=None,
+            familyMemberId=None,
+            createdAt=MOCK_SESSION.createdAt,
+            updatedAt=MOCK_SESSION.updatedAt,
+            therapist=None,
+            patient=None,
+            review=None,
+        )
+
+    def _arrange(self, mock_db, *, slot_taken=False):
+        pending = self._pending_gateway_payment()
+        settled = self._pending_gateway_payment(status="COMPLETED", transactionRef="TXN1")
+        mock_db.payment.find_unique.return_value = pending
+        mock_db.payment.update.return_value = settled
+        mock_db.session.find_unique.return_value = self._held_session()
+        mock_db.session.update.return_value = self._held_session(status="SCHEDULED")
+        # is_slot_booked counts rows; 0 means the slot is still free.
+        mock_db.session.count.return_value = 1 if slot_taken else 0
+        mock_db.session.find_many.return_value = []
+        return settled
+
+    def test_a_settled_payment_promotes_the_hold_to_scheduled(
+        self, patient_client, mock_db
+    ):
+        self._arrange(mock_db)
+
+        with patch(
+            "app.routers.payments.get_gateway"
+        ) as get_gw:
+            gw = MagicMock()
+            gw.verify = AsyncMock(
+                return_value=SimpleNamespace(status="COMPLETED", ref="TXN1", detail=None)
+            )
+            get_gw.return_value = gw
+
+            response = patient_client.post(
+                "/api/v1/payments/pymt-hold-1/confirm",
+                json={"params": {"data": "signed-callback"}},
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["result"] == "COMPLETED"
+
+        promoted = [
+            c for c in mock_db.session.update.call_args_list
+            if c.kwargs.get("data", {}).get("status") == "SCHEDULED"
+        ]
+        assert promoted, (
+            "the hold must become a real booking — the slot was never locked "
+            "while the payment was pending"
+        )
+
+    def test_a_slot_taken_during_the_hold_cancels_and_flags_a_refund(
+        self, patient_client, mock_db
+    ):
+        self._arrange(mock_db, slot_taken=True)
+
+        with patch("app.routers.payments.get_gateway") as get_gw:
+            gw = MagicMock()
+            gw.verify = AsyncMock(
+                return_value=SimpleNamespace(status="COMPLETED", ref="TXN1", detail=None)
+            )
+            get_gw.return_value = gw
+
+            response = patient_client.post(
+                "/api/v1/payments/pymt-hold-1/confirm",
+                json={"params": {"data": "signed-callback"}},
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["result"] == "CONFLICT"
+
+        cancelled = [
+            c for c in mock_db.session.update.call_args_list
+            if c.kwargs.get("data", {}).get("status") == "CANCELLED"
+        ]
+        assert cancelled, "the losing hold must not stay open"
+
+        refund_flags = [
+            c for c in mock_db.adminnotification.create.call_args_list
+            if c.kwargs.get("data", {}).get("category") == "refund"
+        ]
+        assert refund_flags, "somebody paid for a slot they did not get"
+
+    def test_a_failed_verification_leaves_the_hold_alone(
+        self, patient_client, mock_db
+    ):
+        self._arrange(mock_db)
+        mock_db.payment.update.return_value = self._pending_gateway_payment(
+            status="FAILED"
+        )
+
+        with patch("app.routers.payments.get_gateway") as get_gw:
+            gw = MagicMock()
+            gw.verify = AsyncMock(
+                return_value=SimpleNamespace(status="FAILED", ref=None, detail="nope")
+            )
+            get_gw.return_value = gw
+
+            response = patient_client.post(
+                "/api/v1/payments/pymt-hold-1/confirm",
+                json={"params": {"data": "bad"}},
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["result"] == "FAILED"
+        promoted = [
+            c for c in mock_db.session.update.call_args_list
+            if c.kwargs.get("data", {}).get("status") == "SCHEDULED"
+        ]
+        assert not promoted, "an unpaid booking must never become SCHEDULED"
+
+
+class TestEsewaFormCarriesWhatItSigns:
+    """eSewa rebuilds the signed message from the fields the form posts.
+
+    `signed_field_names` is `total_amount,transaction_uuid,product_code`, and
+    the signature is computed over exactly those. `total_amount` was signed but
+    never put in the form, so eSewa had nothing to rebuild the message from and
+    answered ES104 "Invalid payload signature" to every checkout. Confirmed
+    against eSewa's UAT endpoint from a real device: the form posted, and that
+    was the response.
+
+    Nothing caught it because the existing test asserts the form *exists*, not
+    that it carries its own signed fields.
+    """
+
+    def test_every_signed_field_is_posted(self, patient_client, mock_db):
+        from app.services.payments.esewa import SIGNED_FIELD_NAMES
+
+        mock_db.familymember.find_unique.return_value = None
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        mock_db.session.create.return_value = MOCK_SESSION
+        mock_db.payment.create.return_value = MOCK_PAYMENT
+        mock_db.payment.find_unique.return_value = MOCK_PAYMENT
+
+        with patch("app.config.settings.esewa_secret_key", "test-secret"):
+            response = patient_client.post(
+                "/api/v1/payments/process", json=ESEWA_BOOKING_DATA
+            )
+
+        assert response.status_code == 201, response.text
+        fields = response.json()["initiation"]["formFields"]
+
+        for name in SIGNED_FIELD_NAMES.split(","):
+            assert name in fields, (
+                f"'{name}' is signed but not posted — eSewa cannot rebuild the "
+                f"message and rejects the payment with ES104"
+            )
+
+    def test_total_amount_matches_what_was_signed(self, patient_client, mock_db):
+        import base64
+        import hashlib
+        import hmac
+
+        mock_db.familymember.find_unique.return_value = None
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        mock_db.session.create.return_value = MOCK_SESSION
+        mock_db.payment.create.return_value = MOCK_PAYMENT
+        mock_db.payment.find_unique.return_value = MOCK_PAYMENT
+
+        secret = "test-secret"
+        with patch("app.config.settings.esewa_secret_key", secret):
+            response = patient_client.post(
+                "/api/v1/payments/process", json=ESEWA_BOOKING_DATA
+            )
+
+        fields = response.json()["initiation"]["formFields"]
+        message = ",".join(
+            f"{name}={fields[name]}" for name in fields["signed_field_names"].split(",")
+        )
+        expected = base64.b64encode(
+            hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
+        ).decode()
+
+        assert fields["signature"] == expected, (
+            "the signature must verify against the posted fields, which is the "
+            "exact check eSewa performs"
+        )

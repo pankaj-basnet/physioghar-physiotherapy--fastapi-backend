@@ -565,6 +565,24 @@ async def list_complaints(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
+    """The complaint list. Admins see everything; everyone else sees their own.
+
+    This sits under /admin but is deliberately not admin-only: the patient and
+    therapist dashboards both have a "my complaints" page, and both read it
+    with `complainantId=<their id>`. That was the whole enforcement -- a query
+    parameter the caller chooses -- so dropping it, or passing somebody else's
+    id, returned every complaint in the system: who filed it, who it names, and
+    what it says. A therapist could read the complaint filed against them along
+    with the patient's name.
+
+    So the scope is decided here from the token rather than taken from the
+    request. A non-admin's `complainantId` is overwritten, not validated and
+    rejected: the two dashboards already send their own id, so honouring the
+    intent keeps them working while making a forged one impossible.
+    """
+    if current_user.role != "ADMIN":
+        complainantId = current_user.id
+
     items, total = await get_complaints(
         db,
         skip=skip,
@@ -590,12 +608,27 @@ async def submit_complaint(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    complaint = await create_complaint(db, data.model_dump())
+    """Files a complaint. The complainant is the caller, not whoever they say.
+
+    `complainantId` and `complainantName` arrived from the request body and
+    were written straight through, so anyone with an account could file a
+    fabricated safety complaint under a real patient's name and it would look
+    genuine in the admin queue and in the notification it fires.
+
+    Admins keep the ability to set them: support records complaints that come
+    in by phone, and those are not filed by the admin personally.
+    """
+    payload = data.model_dump()
+    if current_user.role != "ADMIN":
+        payload["complainantId"] = current_user.id
+        payload["complainantName"] = current_user.name
+
+    complaint = await create_complaint(db, payload)
     from app.services.notification import log_admin_notification
     await log_admin_notification(
         db,
         category="complaint",
-        message=f"New complaint filed by {data.complainantName} against {data.againstName}",
+        message=f"New complaint filed by {payload['complainantName']} against {data.againstName}",
         action_type="complaint",
         action_id=complaint.id,
     )
