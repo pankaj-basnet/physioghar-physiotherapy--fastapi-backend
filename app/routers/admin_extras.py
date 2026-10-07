@@ -48,9 +48,21 @@ async def list_admin_payments(
         skip=skip,
         take=limit,
     )
+    # The therapist each payment was for, in one query, so the admin page's
+    # Therapist column is not blank.
+    session_ids = [p.sessionId for p in payments if p.sessionId]
+    therapist_of: dict = {}
+    if session_ids:
+        sessions = await db.session.find_many(
+            where={"id": {"in": session_ids}}, include={"therapist": True}
+        )
+        for s in sessions or []:
+            t = getattr(s, "therapist", None)
+            therapist_of[s.id] = (s.therapistId, getattr(t, "name", "") if t else "")
     items = []
     for p in payments:
         user = p.user if hasattr(p, "user") and p.user else None
+        therapist_id, therapist_name = therapist_of.get(p.sessionId, (None, ""))
         items.append({
             "id": p.id,
             "userId": p.userId,
@@ -64,6 +76,8 @@ async def list_admin_payments(
             "platformFee": p.platformFee or 0,
             "paymentType": p.paymentType or "",
             "createdAt": p.createdAt.isoformat() if p.createdAt else "",
+            "therapistId": therapist_id,
+            "therapistName": therapist_name,
         })
     return {"items": items, "total": total}
 
