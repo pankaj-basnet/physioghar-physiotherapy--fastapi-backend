@@ -46,6 +46,8 @@ async def _therapist_price(db: Prisma, therapist_id: str, fallback: float) -> fl
 
 
 PATIENT_SETTABLE = {"CANCELLED", "RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"}
+# Only admin moves a visit out of these.
+FINAL_STATUSES = {"COMPLETED", "CANCELLED"}
 
 
 def _status_text(value) -> str:
@@ -59,6 +61,20 @@ def _check_status_change(role, session, new_status) -> None:
     current = _status_text(getattr(session, "status", ""))
     if role == Role.ADMIN:
         return
+    # A finished visit stays finished. Cancelling a completed one used to work
+    # for the patient as well as the therapist: the therapist lost the earning,
+    # the patient got their points back, and the cash already handed over
+    # stayed "received". Undoing either outcome is a support case, for admin.
+    if current in FINAL_STATUSES and new != current:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This visit is already completed."
+                if current == "COMPLETED"
+                else "This visit is already cancelled."
+            )
+            + " Please contact support to change it.",
+        )
     # A hold becomes a booking only by being paid for (confirm_payment).
     if current == "PENDING_HOLD" and new != "CANCELLED":
         raise HTTPException(

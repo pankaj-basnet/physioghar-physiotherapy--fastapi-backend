@@ -4,7 +4,7 @@ from datetime import datetime, date, timedelta
 
 from prisma import Prisma
 
-from app.clock import slot_is_past
+from app.clock import nepal_now, slot_is_past
 
 DEFAULT_WORKING_HOURS = {
     "start": "09:00",
@@ -225,7 +225,7 @@ async def apply_recurring_pattern(db: Prisma, therapist_id: str, data: dict) -> 
     therapist = await db.therapist.find_unique(where={"id": therapist_id})
     user_id = therapist.userId if therapist and hasattr(therapist, "userId") else therapist_id
     wh = await _get_wh(db, user_id)
-    now = datetime.now()
+    now = nepal_now()
     year, month = now.year, now.month
     days_in_month = calendar.monthrange(year, month)[1]
     times = _generate_slots(wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0))
@@ -297,7 +297,7 @@ async def apply_schedule(db: Prisma, user_id: str, data: dict) -> dict:
         return {"opened": 0, "skippedBooked": 0, "skippedPast": 0, "from": "", "to": ""}
     therapist_id = therapist.id
 
-    now = datetime.now()
+    now = nepal_now()
 
     if recurrence == "weekly":
         start_d = now.date()
