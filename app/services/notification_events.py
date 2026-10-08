@@ -539,6 +539,10 @@ async def notify_payment_received(db: Prisma, payment_id: str) -> None:
         return
     if not payment:
         return
+    # Belt and braces: whatever the caller, "payment received" is only ever
+    # said about money that has actually been received.
+    if str(getattr(payment, "status", "")) != "COMPLETED":
+        return
 
     body = "{} payment of {} confirmed.".format(
         _method_label(getattr(payment, "method", None)),

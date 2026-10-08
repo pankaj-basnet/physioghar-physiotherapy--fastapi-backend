@@ -4,7 +4,8 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
 from app.media import first_photo_url, thumb_url
-from app.services.photo_policy import patient_photo_links
+from app.clock import slot_is_past
+from app.services.photo_policy import is_real_booking, patient_photo_links
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,12 @@ def _enrich_session(s):
         d["patientPhoto"], d["patientPhotoThumb"] = patient_photo_links(
             photo, d.get("status")
         )
+        # The pinned point follows the same rule as the patient's photo: only
+        # while the session is a real booking. The typed address stays, as it
+        # always has; the point is the more precise of the two.
+        if not is_real_booking(d.get("status")):
+            d["latitude"] = None
+            d["longitude"] = None
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         d["familyMemberName"] = member.name if member and member.name else None
@@ -108,16 +115,36 @@ async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
 
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=hold_minutes)
     try:
+        stale = await db.session.find_many(
+            where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}}
+        )
         await db.session.update_many(
             where={"status": "PENDING_HOLD", "createdAt": {"lt": cutoff}},
             data={"status": "CANCELLED"},
         )
+        # Their pending payments and any points spent go with them.
+        from app.services.session_lifecycle import after_status_change
+
+        for held in stale or []:
+            await after_status_change(db, held.id, "CANCELLED")
     except Exception as e:
         logger.warning(
             "Could not sweep expired PENDING_HOLD sessions: %s: %s",
             type(e).__name__,
             e,
         )
+
+
+def _starts_in_past(date_value, time_str: str) -> bool:
+    from datetime import datetime as dt
+
+    if isinstance(date_value, str):
+        date_key = date_value[:10]
+    elif isinstance(date_value, dt):
+        date_key = date_value.strftime("%Y-%m-%d")
+    else:
+        return False
+    return slot_is_past(date_key, time_str)
 
 
 async def create_session(db: Prisma, data: dict):
@@ -132,6 +159,11 @@ async def create_session(db: Prisma, data: dict):
             "This therapist is listed for information only and cannot be "
             "booked through the app."
         )
+
+    # The slot list no longer offers a time that has gone, but a stale screen
+    # or a direct call can still send one.
+    if _starts_in_past(data["date"], data["time"]):
+        raise ValueError("That time has already passed — please choose a later one.")
 
     family_member = await validate_family_member(
         db, data.get("patientId"), data.get("familyMemberId")
@@ -150,6 +182,14 @@ async def create_session(db: Prisma, data: dict):
         "fee": data["fee"],
         "notes": data.get("notes"),
     }
+    # A clinic visit happens at the clinic, so a pinned home point on one would
+    # only send the therapist to the wrong place.
+    if create_data["type"] == "HOME_VISIT":
+        if data.get("latitude") is not None and data.get("longitude") is not None:
+            create_data["latitude"] = data["latitude"]
+            create_data["longitude"] = data["longitude"]
+        if data.get("landmark"):
+            create_data["landmark"] = data["landmark"]
     if data.get("status"):
         create_data["status"] = data["status"]
     if family_member:
@@ -255,6 +295,8 @@ async def reschedule_session(
     old_date_str = session.date.strftime("%Y-%m-%d")
     if old_date_str == new_date and session.time == new_time:
         return None, "New slot must be different from the current one"
+    if slot_is_past(new_date, new_time):
+        return None, "That time has already passed — please choose a later one."
 
     conflict = await db.session.find_first(
         where={

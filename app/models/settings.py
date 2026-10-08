@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class DesignTokensPayload(BaseModel):
@@ -32,3 +32,9 @@ class PaymentMethod(BaseModel):
 
 class PaymentMethodsPayload(BaseModel):
     methods: list[PaymentMethod]
+
+
+class PlatformFeePayload(BaseModel):
+    """The patient-facing fee, as a percentage of the session fee."""
+
+    percent: float = Field(ge=0, le=50)

@@ -2,6 +2,9 @@ from datetime import date, datetime, timedelta, timezone
 
 from prisma import Prisma
 
+from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
+from app.media import first_photo_url, thumb_url
+
 
 STATUS_MAP = {
     "APPROVED": "Verified",
@@ -107,6 +110,10 @@ async def get_admin_therapists(
             "experience": t.experience if t else None,
             "bio": t.bio if t else None,
             "mediaUrls": t.mediaUrls if t else None,
+            # The profile photo itself, so the list does not guess one out of
+            # mediaUrls (where a licence scan can come first).
+            "photo": first_photo_url(t.mediaUrls) if t and isinstance(t.mediaUrls, str) else None,
+            "photoThumb": thumb_url(first_photo_url(t.mediaUrls)) if t and isinstance(t.mediaUrls, str) else None,
             "documents": [
                 _document_payload(v) for v in (t.verifications if t else [])
             ],
@@ -431,7 +438,7 @@ async def get_admin_patient(db: Prisma, patient_id: str):
     age = None
     if profile and profile.dob:
         dob_iso = profile.dob.strftime("%Y-%m-%d")
-        today = date.today()
+        today = nepal_today()
         age = today.year - profile.dob.year - (
             (today.month, today.day) < (profile.dob.month, profile.dob.day)
         )
@@ -523,8 +530,10 @@ async def delete_admin_patient(db: Prisma, patient_id: str):
 
 
 async def get_admin_dashboard_stats(db: Prisma) -> dict:
-    now = datetime.now(timezone.utc)
-    week_start = now - timedelta(days=now.weekday())
+    today = nepal_today()
+    monday = today - timedelta(days=today.weekday())
+    # Visit dates are stored as the day itself, at midnight.
+    week_start = datetime(monday.year, monday.month, monday.day)
 
     total_therapists = await db.user.count(where={"role": "THERAPIST"})
     total_patients = await db.user.count(where={"role": "PATIENT"})
@@ -544,8 +553,7 @@ async def get_admin_dashboard_stats(db: Prisma) -> dict:
 
 
 async def get_admin_earnings(db: Prisma) -> dict:
-    now = datetime.now(timezone.utc)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month_start = nepal_midnight_utc(nepal_today().replace(day=1))
 
     payments = await db.payment.find_many(
         where={
@@ -553,7 +561,10 @@ async def get_admin_earnings(db: Prisma) -> dict:
             "createdAt": {"gte": month_start.replace(tzinfo=None)},
         }
     )
-    total = sum(p.amount for p in payments)
+    # The platform's own money is the platform fee on each payment. Summing
+    # the whole amount reported therapists' session fees (and, before amounts
+    # were held in rupees, other currencies) as platform earnings.
+    total = sum((getattr(p, "platformFee", None) or 0) for p in payments)
 
     return {
         "platform_earnings": total,
@@ -565,7 +576,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     """Daily (14d), weekly (8w) and monthly (6m) earnings buckets from completed payments."""
     from collections import defaultdict
 
-    now = datetime.now(timezone.utc)
+    now = nepal_now()
     payments = await db.payment.find_many(
         where={"status": "COMPLETED"},
         order={"createdAt": "asc"},
@@ -577,7 +588,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     daily = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            daily[p.createdAt.date().isoformat()] += p.amount
+            daily[to_nepal(p.createdAt).date().isoformat()] += p.amount
     daily_points = []
     for i in range(13, -1, -1):
         day = (now - timedelta(days=i)).date()
@@ -596,7 +607,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
         total = sum(
             p.amount
             for p in payments
-            if p.createdAt and start <= p.createdAt.date() < end
+            if p.createdAt and start <= to_nepal(p.createdAt).date() < end
         )
         weekly_points.append({"label": start.strftime("%d %b"), "amount": round(total, 2)})
 
@@ -604,7 +615,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     monthly = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            monthly[p.createdAt.strftime("%Y-%m")] += p.amount
+            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += p.amount
     monthly_points = []
     for i in range(5, -1, -1):
         d = now.replace(day=1) - timedelta(days=i * 31)

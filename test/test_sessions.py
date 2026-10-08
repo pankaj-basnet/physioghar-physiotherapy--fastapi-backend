@@ -7,7 +7,7 @@ from .conftest import MOCK_SESSION, MOCK_THERAPIST_PROFILE
 
 SESSION_CREATE_DATA = {
     "therapistId": "therapist-1",
-    "date": "2024-07-01T10:00:00",
+    "date": "2099-07-01T10:00:00",
     "time": "10:00",
     "type": "HOME_VISIT",
     "address": "Test Address",
@@ -238,7 +238,8 @@ class TestASlotSurvivesItsDeadSessions:
                 {
                     "therapistId": "therapist-1",
                     "patientId": "patient-1",
-                    "date": MOCK_SESSION.date,
+                    # In the future: a past time is refused before the insert.
+                    "date": datetime(2099, 7, 1),
                     "time": "10:00",
                     "address": "Test Address",
                     "fee": 1500.0,

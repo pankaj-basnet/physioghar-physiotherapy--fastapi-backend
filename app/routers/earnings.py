@@ -3,6 +3,7 @@ from prisma import Prisma
 from prisma.enums import Role
 
 from app import get_current_user, get_db, get_therapist_by_user
+from app.clock import nepal_today
 from app.services.photo_policy import patient_photo_links, profile_photos
 
 router = APIRouter(prefix="/therapist", tags=["Therapist Earnings"])
@@ -95,7 +96,7 @@ async def get_therapist_payouts(
             "month": month,
             "earnings": round(data["earnings"], 2),
             "sessions": data["sessions"],
-            "status": "Completed" if month < __import__("datetime").date.today().strftime("%Y-%m") else "Pending",
+            "status": "Completed" if month < nepal_today().strftime("%Y-%m") else "Pending",
             "paidAt": f"{month}-28",
         }
         for month, data in sorted(monthly.items(), reverse=True)

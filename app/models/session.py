@@ -1,11 +1,13 @@
 from datetime import datetime
 from pydantic import BaseModel, Field
 
+from app.models.visit_location import VisitLocation
 
-class SessionCreate(BaseModel):
+
+class SessionCreate(VisitLocation):
     therapistId: str = Field(min_length=1, max_length=64)
     date: datetime
-    time: str = Field(min_length=1, max_length=10)
+    time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     type: str = Field(default="HOME_VISIT", max_length=32)
     address: str = Field(min_length=1, max_length=500)
     fee: float = Field(ge=0, le=1000000)
@@ -45,6 +47,11 @@ class SessionResponse(BaseModel):
     type: str
     status: str
     address: str
+    # The pinned point and landmark for a home visit; null when the patient only
+    # typed an address, and the point is null on a cancelled or unpaid session.
+    latitude: float | None = None
+    longitude: float | None = None
+    landmark: str | None = None
     fee: float
     notes: str | None = None
     createdAt: datetime
@@ -60,5 +67,5 @@ class SessionListResponse(BaseModel):
 
 
 class RescheduleRequest(BaseModel):
-    newDate: str = Field(min_length=1, max_length=20)
-    newTime: str = Field(min_length=1, max_length=10)
+    newDate: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    newTime: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")

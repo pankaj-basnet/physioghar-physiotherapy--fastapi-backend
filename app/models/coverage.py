@@ -51,6 +51,12 @@ class CoverageClinic(BaseModel):
     hours: str = ""
     distanceKm: float | None = None
 
+    # Where the clinic is, for its pin on the coverage map. A clinic is a
+    # public place; a therapist's own point (often a home) is never sent.
+    # Null until the clinic is geocoded.
+    latitude: float | None = None
+    longitude: float | None = None
+
 
 class CoverageResponse(BaseModel):
     area: ServiceAreaBrief | None = None

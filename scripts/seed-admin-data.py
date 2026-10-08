@@ -24,21 +24,29 @@ _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 SERVICE_AREAS = [
     {
         "name": "Kathmandu Central",
+        "latitude": 27.7,
+        "longitude": 85.333,
         "localities": ["Baneshwor", "New Baneshwor", "Koteshwor", "Baluwatar"],
         "therapists": ["Dr. Jane Smith", "Dr. Bibek Thapa", "Dr. Sushmita Rai"],
     },
     {
         "name": "Lalitpur / Patan",
+        "latitude": 27.671,
+        "longitude": 85.315,
         "localities": ["Patan", "Jawalakhel", "Sanepa", "Kupondole"],
         "therapists": ["Dr. Aarati Shrestha", "Dr. Sabina Gurung"],
     },
     {
         "name": "Gongabu & Boudha",
+        "latitude": 27.733,
+        "longitude": 85.34,
         "localities": ["Gongabu", "Boudha", "Jorpati", "Tokha"],
         "therapists": ["Dr. Nirajan Karki"],
     },
     {
         "name": "Bhaktapur",
+        "latitude": 27.671,
+        "longitude": 85.4298,
         "localities": ["Bhaktapur Durbar Area", "Suryabinayak", "Kamalbinayak"],
         "therapists": [],
     },
@@ -152,12 +160,22 @@ async def main():
         existing = await db.servicearea.find_first(where={"name": area["name"]})
         if existing:
             skipped_areas += 1
-            print(f"SKIP service area — {area['name']} exists")
+            # Areas seeded before they had a point get one, for the map.
+            if existing.latitude is None:
+                await db.servicearea.update(
+                    where={"id": existing.id},
+                    data={"latitude": area["latitude"], "longitude": area["longitude"]},
+                )
+                print(f"PINNED service area — {area['name']} on the map")
+            else:
+                print(f"SKIP service area — {area['name']} exists")
             continue
 
         obj = await db.servicearea.create(
             data={
                 "name": area["name"],
+                "latitude": area["latitude"],
+                "longitude": area["longitude"],
                 "localities": Json(area["localities"]),
                 "status": "Active" if area["therapists"] else "Low coverage",
             }

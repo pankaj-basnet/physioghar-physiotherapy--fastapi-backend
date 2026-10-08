@@ -4,8 +4,12 @@ from datetime import datetime, timezone
 
 from prisma import Prisma
 
+from app.clock import nepal_now
 from app.media import first_photo_url, thumb_url
 from app.services.photo_policy import is_real_booking, patient_photo_links
+
+#: A booking that is still on: confirmed, under way, or with a change pending.
+ACTIVE_STATUSES = ["SCHEDULED", "IN_PROGRESS", "RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"]
 
 
 def generate_referral_code() -> str:
@@ -67,18 +71,31 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
     if not user:
         return None
 
-    total_sessions = await db.session.count(where={"patientId": user_id})
+    # One definition of each count, shared by the app's Account and Recovery
+    # screens and the web overview (QA DATA-01 found 20 vs 10 completed and
+    # 0 vs 9 upcoming between them):
+    #   total     -- real bookings: not cancelled, not an unpaid hold;
+    #   completed -- marked complete;
+    #   upcoming  -- still on, and dated today or later in Nepal. A visit from
+    #                July still marked SCHEDULED is overdue, not upcoming.
+    now = nepal_now()
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    total_sessions = await db.session.count(
+        where={"patientId": user_id, "status": {"notIn": ["CANCELLED", "PENDING_HOLD"]}}
+    )
     completed_sessions = await db.session.count(
         where={"patientId": user_id, "status": "COMPLETED"}
     )
     upcoming_sessions = await db.session.count(
-        where={"patientId": user_id, "status": "SCHEDULED"}
+        where={
+            "patientId": user_id,
+            "status": {"in": ACTIVE_STATUSES},
+            "date": {"gte": today},
+        }
     )
 
-    now = datetime.now(timezone.utc)
-
     sessions = await db.session.find_many(
-        where={"patientId": user_id, "status": "SCHEDULED"},
+        where={"patientId": user_id, "status": "SCHEDULED", "date": {"gte": today}},
         order={"date": "asc"},
     )
 
@@ -88,10 +105,10 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
             hours, minutes = (int(part) for part in session.time.split(":")[:2])
         except (ValueError, AttributeError):
             continue
-        session_dt = session.date
-        if session_dt.tzinfo is None:
-            session_dt = session_dt.replace(tzinfo=timezone.utc)
-        session_dt = session_dt.replace(hour=hours, minute=minutes, second=0, microsecond=0)
+        # Slot times are Nepal wall-clock; compare them with Nepal's now, not
+        # UTC's, or the "next" visit is off by 5h45m.
+        d = session.date
+        session_dt = datetime(d.year, d.month, d.day, hours, minutes)
         if session_dt <= now:
             continue
         therapist = await db.therapist.find_unique(
