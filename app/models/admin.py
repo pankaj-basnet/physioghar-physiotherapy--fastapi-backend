@@ -68,6 +68,8 @@ class AdminTherapistData(BaseModel):
     experience: int | None = None
     bio: str | None = None
     mediaUrls: str | None = None
+    photo: str | None = None
+    photoThumb: str | None = None
     documents: list[AdminTherapistDocument] | None = None
 
     # Listing and coverage. clinicName is denormalised so the table can show

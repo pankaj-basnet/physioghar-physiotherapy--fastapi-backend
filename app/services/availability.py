@@ -4,6 +4,8 @@ from datetime import datetime, date, timedelta
 
 from prisma import Prisma
 
+from app.clock import nepal_now, slot_is_past
+
 DEFAULT_WORKING_HOURS = {
     "start": "09:00",
     "end": "18:00",
@@ -49,16 +51,20 @@ def _parse_str_list(raw) -> list[str]:
     return []
 
 
+#: Sessions that do not occupy their time: a cancelled visit, and a gateway
+#: hold not yet paid for (holds never lock a slot -- see is_slot_booked).
+#: The calendars used to show these as "booked", so a cancelled visit's time
+#: stayed unbookable on every screen though the server would accept it.
+NOT_HOLDING_A_SLOT = ["CANCELLED", "PENDING_HOLD"]
+
+
 def _slot_key(date_str: str, time: str) -> str:
     return f"{date_str}_{time}"
 
 
 def _is_past(date_str: str, time: str) -> bool:
-    try:
-        dt = datetime.strptime(f"{date_str} {time}", "%Y-%m-%d %H:%M")
-        return dt < datetime.now()
-    except ValueError:
-        return False
+    # Nepal time, not the server's: see app/clock.py.
+    return slot_is_past(date_str, time)
 
 
 async def _upsert_slot(db: Prisma, therapist_id: str, date_str: str, time: str, status: str):
@@ -161,6 +167,7 @@ async def get_monthly_availability(
         where={
             "therapistId": therapist_id,
             "date": {"gte": datetime(year, month, 1), "lt": month_end},
+            "status": {"notIn": NOT_HOLDING_A_SLOT},
         },
         include={"patient": True},
     )
@@ -195,13 +202,17 @@ async def get_monthly_availability(
 async def set_slot_status(db: Prisma, therapist_id: str, data: dict) -> None:
     if data["status"] == "booked":
         return
+    # A time that has gone cannot be opened or closed; the write used to
+    # "succeed" while the slot kept reading past.
+    if _is_past(data["date"], data["time"]):
+        return
     await _upsert_slot(db, therapist_id, data["date"], data["time"], data["status"])
 
 
 async def bulk_update_slots(db: Prisma, therapist_id: str, slots: list[dict]) -> int:
     count = 0
     for s in slots:
-        if s["status"] == "booked":
+        if s["status"] == "booked" or _is_past(s["date"], s["time"]):
             continue
         await _upsert_slot(db, therapist_id, s["date"], s["time"], s["status"])
         count += 1
@@ -214,7 +225,7 @@ async def apply_recurring_pattern(db: Prisma, therapist_id: str, data: dict) -> 
     therapist = await db.therapist.find_unique(where={"id": therapist_id})
     user_id = therapist.userId if therapist and hasattr(therapist, "userId") else therapist_id
     wh = await _get_wh(db, user_id)
-    now = datetime.now()
+    now = nepal_now()
     year, month = now.year, now.month
     days_in_month = calendar.monthrange(year, month)[1]
     times = _generate_slots(wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0))
@@ -286,7 +297,7 @@ async def apply_schedule(db: Prisma, user_id: str, data: dict) -> dict:
         return {"opened": 0, "skippedBooked": 0, "skippedPast": 0, "from": "", "to": ""}
     therapist_id = therapist.id
 
-    now = datetime.now()
+    now = nepal_now()
 
     if recurrence == "weekly":
         start_d = now.date()
@@ -540,6 +551,11 @@ def _synthesise_day(
             status = "off"
         else:
             status = row.status if row else "open"
+        # A time that has already started cannot be booked, so it is not
+        # offered as open. It used to be: this evening's list still showed
+        # this morning as free, and the booking went through.
+        if status == "open" and _is_past(date_str, t):
+            status = "past"
         if with_session_details:
             out.append({
                 "date": date_str,
@@ -727,6 +743,7 @@ async def get_slots_for_range(db: Prisma, therapist_id: str, date_from: str, dat
                 "gte": datetime.combine(d_from, datetime.min.time()),
                 "lte": datetime.combine(d_to, datetime.max.time()),
             },
+            "status": {"notIn": NOT_HOLDING_A_SLOT},
         },
         include={"patient": True},
     )
@@ -905,6 +922,7 @@ async def get_bulk_slots_for_range(
                 "gte": datetime.combine(d_from, datetime.min.time()),
                 "lte": datetime.combine(d_to, datetime.max.time()),
             },
+            "status": {"notIn": NOT_HOLDING_A_SLOT},
         }
     )
     sessions_by_therapist: dict[str, dict] = {}

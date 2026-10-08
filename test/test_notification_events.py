@@ -45,7 +45,7 @@ THERAPIST_USER_ID = "therapist-user-1"
 
 SESSION_CREATE_DATA = {
     "therapistId": "therapist-1",
-    "date": "2024-06-15T09:00:00",
+    "date": "2099-06-15T09:00:00",
     "time": "09:00",
     "type": "HOME_VISIT",
     "address": "Test Address",

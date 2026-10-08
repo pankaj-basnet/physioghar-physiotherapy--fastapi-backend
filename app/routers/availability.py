@@ -245,7 +245,18 @@ async def get_slots_range(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Therapist not found")
     else:
         target = await _resolve_therapist(current_user, db)
-    return await get_slots_for_range(db, target.id, from_date, to_date)
+    result = await get_slots_for_range(db, target.id, from_date, to_date)
+    # A booked slot names the patient, their phone and the session id. Only
+    # the therapist whose calendar it is, or an admin, may see those -- the
+    # same rule GET /therapists/{id}/slots already applied; any signed-in
+    # user could read them here.
+    is_owner = getattr(target, "userId", None) == current_user.id
+    if current_user.role != Role.ADMIN and not is_owner:
+        result["slots"] = [
+            {**s, "patientName": None, "patientPhone": None, "fee": None, "sessionId": None}
+            for s in result["slots"]
+        ]
+    return result
 
 
 @router.get("/slots/bulk", response_model=BulkSlotRangeResponse)

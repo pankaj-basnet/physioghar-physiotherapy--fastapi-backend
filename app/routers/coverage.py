@@ -68,6 +68,8 @@ async def coverage_for_area(
             address=c.address,
             hours=c.hours,
             distanceKm=round(d, 1) if d is not None else None,
+            latitude=c.latitude,
+            longitude=c.longitude,
         )
         for c, d in clinic_rows
     ]

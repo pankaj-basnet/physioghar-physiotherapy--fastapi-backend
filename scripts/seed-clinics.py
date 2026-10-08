@@ -10,6 +10,8 @@ SEED_DATA = [
     {
         "name": "Chhetrapati Clinic",
         "area": "Chhetrapati",
+        "latitude": 27.7105,
+        "longitude": 85.3075,
         "city": "Kathmandu",
         "address": "Chhetrapati, Kathmandu (near Indra Chowk)",
         "services": ["Orthopedic physio", "Post-surgery rehab", "Manual therapy"],
@@ -19,6 +21,8 @@ SEED_DATA = [
     {
         "name": "Hamro Physio Clinic",
         "area": "Maharajgunj",
+        "latitude": 27.7365,
+        "longitude": 85.3305,
         "city": "Kathmandu",
         "address": "Maharajgunj, Kathmandu (near TUTH)",
         "services": ["Neuro rehab", "Pediatric physiotherapy", "Geriatric care"],
@@ -28,6 +32,8 @@ SEED_DATA = [
     {
         "name": "Move Mobility Healthy Life",
         "area": "Kaladhara",
+        "latitude": 27.709,
+        "longitude": 85.3045,
         "city": "Kathmandu",
         "address": "Kaladhara, Kathmandu",
         "services": ["Sports injury rehab", "Strength & conditioning", "Chronic pain management"],
@@ -37,6 +43,8 @@ SEED_DATA = [
     {
         "name": "Patan Physiotherapy Centre",
         "area": "Lagankhel",
+        "latitude": 27.667,
+        "longitude": 85.3225,
         "city": "Lalitpur",
         "address": "Lagankhel, Lalitpur (near Patan Hospital)",
         "services": ["Post-op rehab", "Cardiac physiotherapy", "Respiratory care"],
@@ -46,6 +54,8 @@ SEED_DATA = [
     {
         "name": "Pokhara Rehabilitation Hub",
         "area": "Mahendrapul",
+        "latitude": 28.218,
+        "longitude": 83.988,
         "city": "Pokhara",
         "address": "Mahendrapul, Pokhara",
         "services": ["Sports injury rehab", "Neuro rehab", "Pediatric physiotherapy"],
@@ -62,6 +72,14 @@ async def main():
     for item in SEED_DATA:
         existing = await db.clinic.find_first(where={"name": item["name"]})
         if existing:
+            # Clinics seeded before they had a point get one, for the map.
+            if existing.latitude is None and item.get("latitude") is not None:
+                await db.clinic.update(
+                    where={"id": existing.id},
+                    data={"latitude": item["latitude"], "longitude": item["longitude"]},
+                )
+                print(f"PINNED {item['name']} on the map")
+                continue
             print(f"SKIP  {item['name']} -- already exists (id={existing.id})")
             continue
 

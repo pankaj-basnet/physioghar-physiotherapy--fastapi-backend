@@ -173,6 +173,9 @@ class TodaySessionData(BaseModel):
     patient: str
     patientId: str
     address: str
+    latitude: float | None = None
+    longitude: float | None = None
+    landmark: str | None = None
     type: str
     status: str
     # The patient's photo and its 256px square, for the schedule row. Null when

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from prisma import Prisma
 
 from app import get_admin_user, get_current_user, get_db
+from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.services.activity_log import log_admin_activity
 from app.services.notification import (
     list_admin_notifications,
@@ -48,9 +49,21 @@ async def list_admin_payments(
         skip=skip,
         take=limit,
     )
+    # The therapist each payment was for, in one query, so the admin page's
+    # Therapist column is not blank.
+    session_ids = [p.sessionId for p in payments if p.sessionId]
+    therapist_of: dict = {}
+    if session_ids:
+        sessions = await db.session.find_many(
+            where={"id": {"in": session_ids}}, include={"therapist": True}
+        )
+        for s in sessions or []:
+            t = getattr(s, "therapist", None)
+            therapist_of[s.id] = (s.therapistId, getattr(t, "name", "") if t else "")
     items = []
     for p in payments:
         user = p.user if hasattr(p, "user") and p.user else None
+        therapist_id, therapist_name = therapist_of.get(p.sessionId, (None, ""))
         items.append({
             "id": p.id,
             "userId": p.userId,
@@ -64,6 +77,8 @@ async def list_admin_payments(
             "platformFee": p.platformFee or 0,
             "paymentType": p.paymentType or "",
             "createdAt": p.createdAt.isoformat() if p.createdAt else "",
+            "therapistId": therapist_id,
+            "therapistName": therapist_name,
         })
     return {"items": items, "total": total}
 
@@ -73,9 +88,7 @@ async def admin_payment_stats(
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    from datetime import datetime, timedelta, timezone
-    now = datetime.now(timezone.utc)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month_start = nepal_midnight_utc(nepal_today().replace(day=1))
 
     total_payments = await db.payment.count()
     all_completed = await db.payment.find_many(where={"status": "COMPLETED"})
@@ -114,6 +127,18 @@ async def update_admin_payment(
     for key in ("status", "method", "amount"):
         if key in data and data[key] is not None:
             update_fields[key] = data[key]
+    if "status" in update_fields:
+        # The web's "Paid"/"Refunded" used to be stored verbatim, and a payment
+        # whose status is not "COMPLETED" drops out of every revenue sum.
+        aliases = {"PAID": "COMPLETED", "REFUND": "REFUNDED"}
+        value = str(update_fields["status"]).upper()
+        value = aliases.get(value, value)
+        if value not in {"PENDING", "COMPLETED", "FAILED", "CANCELLED", "REFUNDED"}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="status must be PENDING, COMPLETED, FAILED, CANCELLED or REFUNDED",
+            )
+        update_fields["status"] = value
     if not update_fields:
         return {"id": existing.id, "status": existing.status}
     updated = await db.payment.update(where={"id": payment_id}, data=update_fields)
@@ -165,7 +190,7 @@ async def list_admin_payouts(
             "month": month,
             "earnings": round(data["earnings"], 2),
             "sessions": data["sessions"],
-            "status": "Completed" if month < date.today().strftime("%Y-%m") else "Pending",
+            "status": "Completed" if month < nepal_today().strftime("%Y-%m") else "Pending",
             "paidAt": f"{month}-28",
         }
         for month, data in sorted(monthly.items(), reverse=True)
@@ -326,9 +351,9 @@ async def admin_leave_stats(
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    today = date.today().isoformat()
-    this_month_start = date.today().replace(day=1).isoformat()
-    next_month_start = date.today().replace(day=28) + timedelta(days=4)
+    today = nepal_today().isoformat()
+    this_month_start = nepal_today().replace(day=1).isoformat()
+    next_month_start = nepal_today().replace(day=28) + timedelta(days=4)
     this_month_end = (next_month_start.replace(day=1) - timedelta(days=1)).isoformat()
 
     pending = await db.scheduleblockrequest.count(where={"status": "PENDING"})
@@ -661,9 +686,9 @@ async def admin_analytics_stats(
 ):
     from datetime import datetime, timedelta, timezone
 
-    now = datetime.now(timezone.utc)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    last_month = (month_start - timedelta(days=1)).replace(day=1)
+    first = nepal_today().replace(day=1)
+    month_start = nepal_midnight_utc(first)
+    last_month = nepal_midnight_utc((first - timedelta(days=1)).replace(day=1))
     month_start_naive = month_start.replace(tzinfo=None)
     last_month_naive = last_month.replace(tzinfo=None)
 
@@ -801,7 +826,7 @@ async def revenue_trend(
     from datetime import datetime, timedelta, timezone
     from collections import defaultdict
 
-    now = datetime.now(timezone.utc)
+    now = nepal_now()
     payments = await db.payment.find_many(
         where={"status": "COMPLETED"},
         order={"createdAt": "asc"},
@@ -809,7 +834,7 @@ async def revenue_trend(
 
     monthly = defaultdict(float)
     for p in payments:
-        key = p.createdAt.strftime("%Y-%m") if p.createdAt else "unknown"
+        key = to_nepal(p.createdAt).strftime("%Y-%m") if p.createdAt else "unknown"
         monthly[key] += p.amount
 
     month_labels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

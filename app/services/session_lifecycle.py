@@ -1,0 +1,79 @@
+"""What has to follow a session's status, wherever the change is made.
+
+A session is cancelled from several places -- the patient, the therapist, an
+admin, a gateway that failed, the sweep of abandoned holds, a hard delete --
+and each used to do its own subset of the follow-up. A cancelled visit left
+its payment PENDING forever on some paths, and points spent on it were simply
+lost on all of them. Everything that must happen when a session ends goes
+through here.
+"""
+
+import logging
+
+from prisma import Prisma
+
+from app.services.cash_payments import settle_on_session_status
+
+logger = logging.getLogger(__name__)
+
+
+async def refund_redeemed_points(db: Prisma, session_id: str) -> int:
+    """Gives back points spent on a booking that will not happen.
+
+    Idempotent: the refund carries its own key, so a second cancellation (or a
+    retry) cannot pay the points back twice. Returns the points refunded.
+    """
+    from app.services.points import grant
+
+    try:
+        spent = await db.pointtransaction.find_many(
+            where={"refType": "SESSION", "refId": session_id, "type": "REDEMPTION"}
+        )
+    except Exception:
+        logger.exception("Could not look up points spent on session %s", session_id)
+        return 0
+    refunded = 0
+    for row in spent:
+        points = -int(row.delta)
+        if points <= 0:
+            continue
+        created = await grant(
+            db,
+            row.userId,
+            delta=points,
+            type="ADJUSTMENT",
+            status="AVAILABLE",
+            reason="Points returned: the booking was cancelled",
+            ref_type="SESSION",
+            ref_id=session_id,
+            idempotency_key="redeem-refund:{}".format(row.id),
+        )
+        if created is not None:
+            refunded += points
+    return refunded
+
+
+async def after_status_change(db: Prisma, session_id: str, new_status) -> list[str]:
+    """Moves the session's own payments along and, on cancellation, returns
+    the points spent on it. Returns ids of payments that became COMPLETED.
+
+    Never raises: the status change itself has already happened.
+    """
+    status = str(getattr(new_status, "value", new_status) or "")
+    if status not in ("COMPLETED", "CANCELLED"):
+        return []
+    try:
+        session = await db.session.find_unique(where={"id": session_id})
+    except Exception:
+        logger.exception("Session lookup failed for %s", session_id)
+        session = None
+    patient_id = getattr(session, "patientId", None) if session else None
+    settled = await settle_on_session_status(
+        db, session_id, status, payer_id=patient_id
+    )
+    if status == "CANCELLED":
+        try:
+            await refund_redeemed_points(db, session_id)
+        except Exception:
+            logger.exception("Could not refund points for session %s", session_id)
+    return settled

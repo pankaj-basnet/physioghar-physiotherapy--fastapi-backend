@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from datetime import date, datetime
 
+from app.clock import nepal_today
+
 from prisma import Prisma
 from prisma.enums import Role
 
@@ -32,7 +34,7 @@ def _profile_response(profile, user) -> PatientProfileResponse:
     dob_iso = profile.dob.isoformat() if profile.dob else None
     age = None
     if profile.dob:
-        today = date.today()
+        today = nepal_today()
         age = today.year - profile.dob.year - (
             (today.month, today.day) < (profile.dob.month, profile.dob.day)
         )
