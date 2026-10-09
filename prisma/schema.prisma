@@ -1,6 +1,6 @@
 generator client {
   provider             = "prisma-client-py"
-  recursive_type_depth = -1
+  recursive_type_depth = "-1"
 }
 
 datasource db {
@@ -8,16 +8,603 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum Role {
-  PATIENT
-  THERAPIST
-  ADMIN
+model ActivityLog {
+  id         String   @id
+  adminId    String
+  action     String
+  targetType String
+  targetId   String
+  metadata   Json?
+  createdAt  DateTime @default(now())
+  User       User     @relation(fields: [adminId], references: [id])
+
+  @@index([adminId])
+  @@index([createdAt])
+  @@index([targetType, targetId])
 }
 
-enum UserStatus {
-  PENDING
-  APPROVED
-  REJECTED
+model AdminNotification {
+  id                String    @id
+  category          String
+  message           String
+  read              Boolean   @default(false)
+  readAt            DateTime?
+  actionType        String?
+  actionId          String?
+  relatedEntityType String?
+  relatedEntityId   String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime
+
+  @@index([category])
+  @@index([createdAt])
+  @@index([read])
+}
+
+model AuditLogEntry {
+  id                String             @id
+  therapistId       String
+  date              String
+  time              String?
+  reason            String
+  scope             String
+  source            String
+  blockId           String?
+  createdAt         DateTime           @default(now())
+  AvailabilityBlock AvailabilityBlock? @relation(fields: [blockId], references: [id])
+  Therapist         Therapist          @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@index([date])
+  @@index([therapistId])
+}
+
+model AvailabilityBlock {
+  id            String          @id
+  therapistId   String
+  dateFrom      String
+  dateTo        String
+  daysOfWeek    Json
+  partsOfDay    Json
+  reason        String
+  notify        Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+  AuditLogEntry AuditLogEntry[]
+  Therapist     Therapist       @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+}
+
+model AvailabilitySlot {
+  id          String    @id
+  therapistId String
+  date        String
+  time        String
+  status      String    @default("open")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+  Therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@unique([therapistId, date, time])
+}
+
+model CartItem {
+  id         String       @id
+  userId     String
+  productId  String
+  type       CartItemType
+  quantity   Int          @default(1)
+  rentalDays Int          @default(7)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime
+  Product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  User       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Clinic {
+  id        String      @id
+  name      String
+  area      String
+  city      String
+  address   String
+  services  String[]
+  phone     String
+  hours     String
+  createdAt DateTime    @default(now())
+  updatedAt DateTime
+  latitude  Float?
+  longitude Float?
+  Session   Session[]
+  Therapist Therapist[]
+
+  @@index([city])
+}
+
+model Complaint {
+  id               String     @id
+  type             String
+  complainantId    String
+  complainantName  String
+  againstId        String
+  againstName      String
+  category         String
+  priority         String     @default("Normal")
+  status           String     @default("Open")
+  description      String
+  bookingId        String?
+  evidenceUrls     String?
+  preferredOutcome String?
+  assignee         String?
+  adminNotes       String?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime
+  refundId         String?    @unique
+  source           CaseSource @default(PATIENT_SUBMITTED)
+  Refund           Refund?
+
+  @@index([againstId])
+  @@index([complainantId])
+  @@index([status])
+  @@index([type])
+  @@index([type, status])
+}
+
+model EmailVerification {
+  id        String   @id
+  email     String
+  code      String
+  purpose   String   @default("signup")
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([email, purpose])
+  @@index([expiresAt])
+}
+
+model FamilyMember {
+  id             String         @id
+  patientId      String
+  name           String
+  relationship   String
+  dob            DateTime?
+  phone          String?
+  gender         String?
+  condition      String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime
+  PatientProfile PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  Session        Session[]
+
+  @@index([patientId])
+}
+
+model Notification {
+  id        String    @id
+  userId    String
+  type      String
+  title     String
+  body      String
+  readAt    DateTime?
+  refType   String?
+  refId     String?
+  createdAt DateTime  @default(now())
+  User      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+}
+
+model Package {
+  id        String   @id
+  name      String
+  tag       String
+  icon      String   @default("Brain")
+  price     Int
+  cadence   String
+  blurb     String
+  points    String[]
+  featured  Boolean  @default(false)
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime
+
+  @@index([isActive])
+}
+
+model PatientProfile {
+  id                  String         @id
+  userId              String         @unique
+  name                String
+  phone               String
+  city                String
+  address             String?
+  history             String?
+  gender              String         @default("Any")
+  notifEmail          Boolean        @default(true)
+  notifSms            Boolean        @default(false)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime
+  dob                 DateTime?
+  emergencyName       String?
+  emergencyPhone      String?
+  emergencyRelation   String?
+  onboardingCompleted Boolean        @default(false)
+  onboardingStep      String?
+  photo               String?
+  FamilyMember        FamilyMember[]
+  User                User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Payment {
+  id             String   @id
+  userId         String
+  amount         Float
+  status         String   @default("PENDING")
+  method         String   @default("CASH")
+  sessionId      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime
+  billingCountry String?
+  cardLast4      String?
+  currency       String   @default("NPR")
+  paymentType    String?
+  platformFee    Float    @default(0)
+  transactionRef String?
+  walletMobile   String?
+  User           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([status])
+  @@index([userId])
+  @@index([userId, status])
+}
+
+model PointTransaction {
+  id             String        @id
+  userId         String
+  delta          Int
+  type           PointTxType
+  status         PointTxStatus @default(PENDING)
+  reason         String?
+  refType        String?
+  refId          String?
+  idempotencyKey String?       @unique
+  expiresAt      DateTime?
+  createdAt      DateTime      @default(now())
+  User           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, status])
+}
+
+model Product {
+  id          String          @id
+  name        String
+  category    ProductCategory
+  price       Float
+  rentPerDay  Float           @default(0)
+  inStock     Int             @default(0)
+  emoji       String          @default("")
+  description String?
+  imageUrl    String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime
+  CartItem    CartItem[]
+}
+
+model RateChangeRequest {
+  id          String    @id
+  therapistId String
+  rateFrom    Float
+  rateTo      Float
+  reason      String
+  status      String    @default("PENDING")
+  adminNotes  String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+  Therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([therapistId])
+  @@index([therapistId, status])
+}
+
+model RecurringPattern {
+  id          String    @id
+  therapistId String
+  days        Json
+  sessions    Json
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+  Therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+}
+
+model Refund {
+  id          String       @id
+  patientId   String
+  bookingId   String
+  amount      Float
+  reason      RefundReason
+  status      RefundStatus @default(PENDING)
+  denyReason  String?
+  resolvedAt  DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime
+  assigneeId  String?
+  complaintId String?      @unique
+  notes       String?
+  source      CaseSource   @default(PATIENT_SUBMITTED)
+  Complaint   Complaint?   @relation(fields: [complaintId], references: [id])
+  User        User         @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([assigneeId])
+  @@index([bookingId])
+  @@index([patientId])
+  @@index([patientId, status])
+  @@index([status])
+}
+
+model Report {
+  id          String     @id
+  patientId   String
+  sessionId   String?
+  title       String
+  content     String
+  fileUrl     String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime
+  therapistId String?
+  User        User       @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  Therapist   Therapist? @relation(fields: [therapistId], references: [id])
+
+  @@index([patientId])
+  @@index([sessionId])
+  @@index([therapistId])
+}
+
+model Review {
+  id          String    @id
+  sessionId   String    @unique
+  patientId   String
+  therapistId String
+  rating      Int
+  comment     String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+  User        User      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  Session     Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  Therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@index([patientId])
+  @@index([patientId, therapistId])
+  @@index([therapistId])
+}
+
+model ScheduleBlockRequest {
+  id          String    @id
+  therapistId String
+  dateFrom    String
+  dateTo      String
+  daysOfWeek  Json
+  partsOfDay  Json
+  reason      String
+  notify      Boolean   @default(true)
+  status      String    @default("PENDING")
+  adminNotes  String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+  Therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([therapistId])
+  @@index([therapistId, status])
+}
+
+model Service {
+  id          String          @id
+  name        String
+  description String
+  category    ServiceCategory
+  iconName    String          @default("")
+  isActive    Boolean         @default(true)
+  sortOrder   Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime
+
+  @@index([category])
+  @@index([isActive])
+}
+
+model ServiceArea {
+  id                   String                 @id
+  name                 String
+  localities           Json
+  status               String                 @default("Active")
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime
+  latitude             Float?
+  longitude            Float?
+  TherapistServiceArea TherapistServiceArea[]
+
+  @@index([name])
+  @@index([status])
+}
+
+model Session {
+  id             String        @id
+  therapistId    String
+  patientId      String
+  date           DateTime
+  time           String
+  type           SessionType   @default(HOME_VISIT)
+  status         SessionStatus @default(SCHEDULED)
+  address        String
+  fee            Float
+  notes          String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime
+  familyMemberId String?
+  clinicId       String?
+  Review         Review?
+  Clinic         Clinic?       @relation(fields: [clinicId], references: [id])
+  FamilyMember   FamilyMember? @relation(fields: [familyMemberId], references: [id])
+  User           User          @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  Therapist      Therapist     @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@unique([therapistId, date, time])
+  @@index([date])
+  @@index([patientId])
+  @@index([patientId, status])
+  @@index([status])
+  @@index([therapistId, date])
+  @@index([therapistId])
+  @@index([therapistId, status])
+}
+
+model Setting {
+  key       String   @id
+  jsonValue String
+  updatedAt DateTime
+}
+
+model Therapist {
+  id                           String                         @id
+  userId                       String                         @unique
+  name                         String
+  specialty                    String
+  city                         String
+  gender                       String
+  rating                       Float                          @default(0)
+  reviews                      Int                            @default(0)
+  price                        Float
+  experience                   Int
+  bio                          String
+  createdAt                    DateTime                       @default(now())
+  updatedAt                    DateTime
+  mediaUrls                    String?
+  linkedComplaintsOverride     Int?
+  reviewsOverride              Int?
+  sessionsOverride             Int?
+  statusOverride               String?
+  trendOverride                Float?
+  licenseNumber                String?
+  applicationStatus            ApplicationStatus              @default(INCOMPLETE)
+  clinicId                     String?
+  latitude                     Float?
+  listingType                  ListingType                    @default(BOOKABLE)
+  longitude                    Float?
+  serviceRadiusKm              Int?
+  AuditLogEntry                AuditLogEntry[]
+  AvailabilityBlock            AvailabilityBlock[]
+  AvailabilitySlot             AvailabilitySlot[]
+  RateChangeRequest            RateChangeRequest[]
+  RecurringPattern             RecurringPattern[]
+  Report                       Report[]
+  Review                       Review[]
+  ScheduleBlockRequest         ScheduleBlockRequest[]
+  Session                      Session[]
+  Clinic                       Clinic?                        @relation(fields: [clinicId], references: [id])
+  User                         User                           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  TherapistApplicationFeedback TherapistApplicationFeedback[]
+  TherapistServiceArea         TherapistServiceArea[]
+  Verification                 Verification[]
+
+  @@index([city])
+  @@index([city, specialty])
+  @@index([specialty])
+}
+
+model TherapistApplicationFeedback {
+  id          String    @id
+  therapistId String
+  section     String
+  message     String
+  adminId     String?
+  createdAt   DateTime  @default(now())
+  Therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@index([therapistId])
+}
+
+model TherapistServiceArea {
+  id            String      @id
+  therapistId   String
+  serviceAreaId String
+  createdAt     DateTime    @default(now())
+  ServiceArea   ServiceArea @relation(fields: [serviceAreaId], references: [id], onDelete: Cascade)
+  Therapist     Therapist   @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@unique([therapistId, serviceAreaId])
+  @@index([serviceAreaId])
+  @@index([therapistId])
+}
+
+model User {
+  id                 String             @id
+  name               String
+  email              String             @unique
+  password           String
+  role               Role               @default(PATIENT)
+  city               String?
+  phone              String?
+  specialty          String?
+  status             UserStatus         @default(PENDING)
+  referralCode       String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime
+  condition          String?
+  mustChangePassword Boolean            @default(false)
+  tokenVersion       Int                @default(0)
+  referredByCode     String?
+  referredById       String?
+  ActivityLog        ActivityLog[]
+  CartItem           CartItem[]
+  Notification       Notification[]
+  PatientProfile     PatientProfile?
+  Payment            Payment[]
+  PointTransaction   PointTransaction[]
+  Refund             Refund[]
+  Report             Report[]
+  Review             Review[]
+  Session            Session[]
+  Therapist          Therapist?
+  User               User?              @relation("UserToUser", fields: [referredById], references: [id])
+  other_User         User[]             @relation("UserToUser")
+
+  @@index([city])
+  @@index([referralCode])
+  @@index([referredById])
+  @@index([role])
+  @@index([role, status])
+  @@index([status])
+}
+
+model Verification {
+  id           String    @id
+  therapistId  String
+  documentType String
+  uploaded     DateTime  @default(now())
+  expires      DateTime?
+  status       String    @default("Pending review")
+  severity     String?
+  reportedBy   String?
+  phone        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime
+  documentUrl  String?
+  fileName     String?
+  fileSize     Int?
+  note         String?
+  Therapist    Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([therapistId])
+  @@index([therapistId, status])
 }
 
 enum ApplicationStatus {
@@ -28,21 +615,29 @@ enum ApplicationStatus {
   REJECTED
 }
 
-enum SessionStatus {
-  SCHEDULED
-  IN_PROGRESS
-  COMPLETED
-  CANCELLED
-  RESCHEDULE_REQUESTED
-  DECLINE_REQUESTED
-  PENDING_HOLD
+enum CartItemType {
+  BUY
+  RENT
+  MEDICINE
+  NUTRITION
 }
 
-/// Whether a therapist can be booked through the app, or is listed for
-/// information only and visited at their workplace.
+enum CaseSource {
+  PATIENT_SUBMITTED
+  THERAPIST_SUBMITTED
+  ADMIN_MANUAL
+}
+
 enum ListingType {
   BOOKABLE
   INFO_ONLY
+}
+
+enum PointTxStatus {
+  PENDING
+  AVAILABLE
+  REVERSED
+  EXPIRED
 }
 
 enum PointTxType {
@@ -53,555 +648,10 @@ enum PointTxType {
   EXPIRY
 }
 
-enum PointTxStatus {
-  PENDING
-  AVAILABLE
-  REVERSED
-  EXPIRED
-}
-
-enum SessionType {
-  HOME_VISIT
-  CLINIC
-}
-
 enum ProductCategory {
   EQUIPMENT
   MEDICINE
   NUTRITION
-}
-
-enum CartItemType {
-  BUY
-  RENT
-  MEDICINE
-  NUTRITION
-}
-
-model User {
-  id            String     @id @default(cuid())
-  name          String
-  email         String     @unique
-  password      String
-  role          Role       @default(PATIENT)
-  city          String?
-  phone         String?
-  condition     String?
-  specialty     String?
-  status        UserStatus @default(PENDING)
-  mustChangePassword Boolean @default(false)
-  tokenVersion  Int       @default(0)
-  referralCode  String?
-
-  /// Raw code as typed at signup, kept even if the code is later reissued.
-  referredByCode String?
-  /// Resolved referrer. Set once at signup and never changed — retro
-  /// attribution is a farming vector.
-  referredById  String?
-  referredBy    User?    @relation("Referrals", fields: [referredById], references: [id], onDelete: SetNull)
-  referred      User[]   @relation("Referrals")
-
-  pointTransactions PointTransaction[]
-  createdAt     DateTime   @default(now())
-  updatedAt     DateTime   @updatedAt
-
-  therapist   Therapist?
-  patientProfile PatientProfile?
-  sessionsAsPatient Session[] @relation("PatientSessions")
-  reviews     Review[] @relation("PatientReviews")
-  reports     Report[]
-  cartItems   CartItem[]
-  payments    Payment[]
-  refunds     Refund[]     @relation("PatientRefunds")
-  activityLogs ActivityLog[]
-  notifications Notification[]
-
-  @@index([role])
-  @@index([status])
-  @@index([city])
-  @@index([referralCode])
-  @@index([referredById])
-  @@index([role, status])
-}
-
-model PatientProfile {
-  id          String   @id @default(cuid())
-  userId      String   @unique
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name        String
-  phone       String
-  city        String
-  photo       String?
-  address     String?
-  history     String?
-  dob         DateTime?
-  gender      String   @default("Any")
-  emergencyName     String?
-  emergencyRelation String?
-  emergencyPhone    String?
-  notifEmail  Boolean  @default(true)
-  notifSms    Boolean  @default(false)
-  onboardingCompleted Boolean @default(false)
-  onboardingStep     String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  familyMembers FamilyMember[]
-
-  @@index([userId])
-}
-
-model FamilyMember {
-  id            String   @id @default(cuid())
-  patientId     String
-  patient       PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  name          String
-  relationship  String
-  dob           DateTime?
-  phone         String?
-  gender        String?
-  condition     String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  sessions Session[]
-
-  @@index([patientId])
-}
-
-model Therapist {
-  id         String   @id @default(cuid())
-  userId     String   @unique
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name       String
-  specialty  String
-  city       String
-  gender     String
-  licenseNumber String?
-  rating     Float    @default(0)
-  reviews    Int      @default(0)
-  price      Float
-  experience Int
-  bio        String
-  mediaUrls  String?
-  applicationStatus ApplicationStatus @default(INCOMPLETE)
-
-  /// BOOKABLE therapists expose slots; INFO_ONLY ones are directory entries
-  /// visited at their clinic.
-  listingType ListingType @default(BOOKABLE)
-
-  /// Workplace. Hours, services, address and phone all resolve through the
-  /// clinic rather than being duplicated onto the therapist.
-  clinicId   String?
-  clinic     Clinic?  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
-
-  /// Home-visit coverage. Null until geocoded.
-  latitude        Float?
-  longitude       Float?
-  serviceRadiusKm Int?
-
-  sessionsOverride       Int?
-  reviewsOverride        Int?
-  trendOverride          Float?
-  linkedComplaintsOverride Int?
-  statusOverride         String?
-
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-
-  sessions Session[]
-  reviewedBy Review[]
-  createdReports Report[]
-  availabilitySlots AvailabilitySlot[]
-  recurringPatterns RecurringPattern[]
-  availabilityBlocks AvailabilityBlock[]
-  auditLogEntries  AuditLogEntry[]
-  blockRequests ScheduleBlockRequest[]
-  rateChangeRequests RateChangeRequest[]
-  serviceAreas TherapistServiceArea[]
-  verifications Verification[]
-  applicationFeedbacks TherapistApplicationFeedback[]
-
-  @@index([city])
-  @@index([specialty])
-  @@index([city, specialty])
-}
-
-model Verification {
-  id           String   @id @default(cuid())
-  therapistId  String
-  therapist    Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  documentType String
-  documentUrl  String?
-  fileName     String?
-  fileSize     Int?
-  uploaded     DateTime @default(now())
-  expires      DateTime?
-  status       String   @default("Pending review")
-  note         String?
-  severity     String?
-  reportedBy   String?
-  phone        String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  @@index([therapistId])
-  @@index([status])
-  @@index([therapistId, status])
-}
-
-model Product {
-  id         String           @id @default(cuid())
-  name       String
-  category   ProductCategory
-  price      Float
-  rentPerDay Float            @default(0)
-  inStock    Int              @default(0)
-  emoji      String           @default("")
-  description String?
-  imageUrl   String?
-  createdAt  DateTime         @default(now())
-  updatedAt  DateTime         @updatedAt
-
-  cartItems CartItem[]
-}
-
-model Session {
-  id              String        @id @default(cuid())
-  therapistId     String
-  therapist       Therapist     @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  patientId       String
-  patient         User          @relation("PatientSessions", fields: [patientId], references: [id], onDelete: Cascade)
-  familyMemberId  String?
-  /// Where a CLINIC-type visit happens. Null for a home visit.
-  clinicId        String?
-  clinic          Clinic?       @relation(fields: [clinicId], references: [id], onDelete: SetNull)
-  familyMember    FamilyMember? @relation(fields: [familyMemberId], references: [id], onDelete: SetNull)
-  date            DateTime
-  time            String
-  type            SessionType   @default(HOME_VISIT)
-  status          SessionStatus @default(SCHEDULED)
-  address         String
-  /// Where a home visit is, when the patient pinned it rather than only typing
-  /// it. Both or neither, inside Nepal; always null for a clinic visit. Shown
-  /// to the therapist only while the session is a real booking.
-  latitude        Float?
-  longitude       Float?
-  /// "Blue gate opposite the temple": the directions a street address in
-  /// Nepal often cannot give.
-  landmark        String?
-  fee             Float
-  notes           String?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
-
-  review Review?
-
-  @@index([patientId])
-  @@index([therapistId])
-  @@index([status])
-  @@index([date])
-  @@index([patientId, status])
-  @@index([therapistId, status])
-  @@index([therapistId, date])
-  // No `@@unique([therapistId, date, time])` here on purpose.
-  //
-  // The rule is "at most one *active* session per therapist/date/time", which
-  // is a partial unique index Prisma cannot express. It lives in
-  // `migrations/20260917180000_active_only_slot_uniqueness` as
-  // `Session_therapistId_date_time_active_key`.
-  //
-  // The unconditional version that used to be here covered cancelled and
-  // held sessions too, so a single cancellation made its slot unbookable
-  // forever. `prisma migrate dev` will report the partial index as drift and
-  // offer to drop it — do not accept that.
-}
-
-model Review {
-  id          String   @id @default(cuid())
-  sessionId   String   @unique
-  session     Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  patientId   String
-  patient     User     @relation("PatientReviews", fields: [patientId], references: [id], onDelete: Cascade)
-  therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  rating      Int
-  comment     String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@index([patientId])
-  @@index([therapistId])
-  @@index([patientId, therapistId])
-}
-
-model Report {
-  id          String    @id @default(cuid())
-  patientId   String
-  patient     User      @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  therapistId String?
-  therapist   Therapist? @relation(fields: [therapistId], references: [id], onDelete: SetNull)
-  sessionId   String?
-  title       String
-  content     String
-  fileUrl     String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-
-  @@index([patientId])
-  @@index([therapistId])
-  @@index([sessionId])
-}
-
-model Payment {
-  id             String   @id @default(cuid())
-  userId         String
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  amount         Float
-  status         String   @default("PENDING")
-  method         String   @default("CASH")
-  sessionId      String?
-  currency       String   @default("NPR")
-  platformFee    Float    @default(0)
-  paymentType    String?
-  transactionRef String?
-  cardLast4      String?
-  walletMobile   String?
-  billingCountry String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-
-  @@index([userId])
-  @@index([sessionId])
-  @@index([status])
-  @@index([userId, status])
-}
-
-model CartItem {
-  id         String       @id @default(cuid())
-  userId     String
-  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
-  type       CartItemType
-  quantity   Int          @default(1)
-  rentalDays Int          @default(7)
-  createdAt  DateTime     @default(now())
-  updatedAt  DateTime     @updatedAt
-
-  @@index([userId])
-}
-
-/// Append-only points ledger. Balance is derived, never stored as a mutable
-/// integer: the activity feed renders these rows directly, and earned / used
-/// totals are sums over them. A mutable counter would give no audit trail and
-/// would race on concurrent redemption.
-model PointTransaction {
-  id       String        @id @default(cuid())
-  userId   String
-  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  /// Positive to earn, negative to spend. Never zero.
-  delta    Int
-  type     PointTxType
-  status   PointTxStatus @default(PENDING)
-
-  /// Audit text, e.g. the admin's reason for a grant.
-  reason   String?
-
-  /// What produced this row, so the ledger can be traced back.
-  refType  String?
-  refId    String?
-
-  /// Guards against double-crediting when a request is retried — the most
-  /// common failure mode in a points system.
-  idempotencyKey String? @unique
-
-  /// Per-batch expiry. Null means the batch never expires.
-  expiresAt DateTime?
-
-  createdAt DateTime @default(now())
-
-  @@index([userId, status])
-  @@index([userId, createdAt])
-}
-
-model Notification {
-  id        String    @id @default(cuid())
-  userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  /// Machine key the client switches on, e.g. SESSION_BOOKED, REFERRAL_REWARDED.
-  type      String
-  title     String
-  body      String
-
-  /// Null until read. Nullable rather than a bool so "when" is recoverable.
-  readAt    DateTime?
-
-  /// What the notification points at, so the client can deep-link.
-  refType   String?
-  refId     String?
-
-  createdAt DateTime  @default(now())
-
-  @@index([userId, createdAt])
-  @@index([userId, readAt])
-}
-
-model Setting {
-  key       String   @id
-  jsonValue String
-  updatedAt DateTime @updatedAt
-}
-
-model AvailabilitySlot {
-  id          String   @id @default(cuid())
-  therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  date        String
-  time        String
-  status      String   @default("open")
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@unique([therapistId, date, time])
-}
-
-model RecurringPattern {
-  id          String   @id @default(cuid())
-  therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  days        Json
-  sessions    Json
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-}
-
-model AvailabilityBlock {
-  id          String   @id @default(cuid())
-  therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  dateFrom    String
-  dateTo      String
-  daysOfWeek  Json
-  partsOfDay  Json
-  reason      String
-  notify      Boolean  @default(true)
-  createdAt   DateTime @default(now())
-
-  auditEntry AuditLogEntry[]
-}
-
-model AuditLogEntry {
-  id        String   @id @default(cuid())
-  therapistId String
-  therapist Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  date      String
-  time      String?
-  reason    String
-  scope     String
-  source    String
-  blockId   String?
-  block     AvailabilityBlock? @relation(fields: [blockId], references: [id], onDelete: SetNull)
-  createdAt DateTime @default(now())
-
-  @@index([therapistId])
-  @@index([date])
-}
-
-model ScheduleBlockRequest {
-  id          String   @id @default(cuid())
-  therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  dateFrom    String
-  dateTo      String
-  daysOfWeek  Json
-  partsOfDay  Json
-  reason      String
-  notify      Boolean  @default(true)
-  status      String   @default("PENDING") // PENDING, APPROVED, REJECTED
-  adminNotes  String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@index([therapistId])
-  @@index([status])
-  @@index([therapistId, status])
-}
-
-model RateChangeRequest {
-  id          String   @id @default(cuid())
-  therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  rateFrom    Float
-  rateTo      Float
-  reason      String
-  status      String   @default("PENDING") // PENDING, APPROVED, REJECTED
-  adminNotes  String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@index([therapistId])
-  @@index([status])
-  @@index([therapistId, status])
-}
-
-enum CaseSource {
-  PATIENT_SUBMITTED
-  THERAPIST_SUBMITTED
-  ADMIN_MANUAL
-}
-
-model Complaint {
-  id              String   @id @default(cuid())
-  type            String
-  complainantId   String
-  complainantName String
-  againstId       String
-  againstName     String
-  category        String
-  priority        String   @default("Normal")
-  status          String   @default("Open")
-  description     String
-  bookingId       String?
-  evidenceUrls    String?
-  preferredOutcome String?
-  assignee        String?
-  adminNotes      String?
-  source          CaseSource @default(PATIENT_SUBMITTED)
-  refundId        String?    @unique
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-
-  refund Refund?
-
-  @@index([complainantId])
-  @@index([againstId])
-  @@index([status])
-  @@index([type])
-  @@index([type, status])
-}
-
-model ServiceArea {
-  id        String   @id @default(cuid())
-  name      String
-  localities Json
-  status    String   @default("Active")
-
-  /// Centre point, so the coverage map can measure distance instead of
-  /// matching a free-text city string. Null until the area is geocoded.
-  latitude  Float?
-  longitude Float?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  therapistServiceAreas TherapistServiceArea[]
-
-  @@index([name])
-  @@index([status])
 }
 
 enum RefundReason {
@@ -617,58 +667,10 @@ enum RefundStatus {
   DENIED
 }
 
-model Refund {
-  id          String       @id @default(cuid())
-  patientId   String
-  patient     User         @relation("PatientRefunds", fields: [patientId], references: [id], onDelete: Cascade)
-  bookingId   String
-  amount      Float
-  reason      RefundReason
-  status      RefundStatus @default(PENDING)
-  denyReason  String?
-  resolvedAt  DateTime?
-  assigneeId  String?
-  source      CaseSource   @default(PATIENT_SUBMITTED)
-  complaintId String?      @unique
-  complaint   Complaint?   @relation(fields: [complaintId], references: [id])
-  notes       String?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-
-  @@index([patientId])
-  @@index([status])
-  @@index([bookingId])
-  @@index([assigneeId])
-  @@index([patientId, status])
-}
-
-model TherapistServiceArea {
-  id            String      @id @default(cuid())
-  therapistId   String
-  therapist     Therapist   @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  serviceAreaId String
-  serviceArea   ServiceArea @relation(fields: [serviceAreaId], references: [id], onDelete: Cascade)
-  createdAt     DateTime    @default(now())
-
-  @@unique([therapistId, serviceAreaId])
-  @@index([therapistId])
-  @@index([serviceAreaId])
-}
-
-model ActivityLog {
-  id         String   @id @default(cuid())
-  adminId    String
-  action     String
-  targetType String
-  targetId   String
-  metadata   Json?
-  createdAt  DateTime @default(now())
-
-  admin User @relation(fields: [adminId], references: [id])
-
-  @@index([adminId])
-  @@index([targetType, targetId])
-  @@index([createdAt])
+enum Role {
+  PATIENT
+  THERAPIST
+  ADMIN
 }
 
 enum ServiceCategory {
@@ -676,101 +678,23 @@ enum ServiceCategory {
   SHOP
 }
 
-model Service {
-  id          String          @id @default(cuid())
-  name        String
-  description String
-  category    ServiceCategory
-  iconName    String          @default("")
-  isActive    Boolean         @default(true)
-  sortOrder   Int             @default(0)
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
-
-  @@index([category])
-  @@index([isActive])
+enum SessionStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  RESCHEDULE_REQUESTED
+  DECLINE_REQUESTED
+  PENDING_HOLD
 }
 
-model EmailVerification {
-  id        String   @id @default(cuid())
-  email     String
-  code      String
-  purpose   String   @default("signup")
-  expiresAt DateTime
-  used      Boolean  @default(false)
-  attempts  Int      @default(0)
-  createdAt DateTime @default(now())
-
-  @@index([email, purpose])
-  @@index([expiresAt])
+enum SessionType {
+  HOME_VISIT
+  CLINIC
 }
 
-model Clinic {
-  id        String   @id @default(cuid())
-  name      String
-  area      String
-  city      String
-  address   String
-  services  String[]
-  phone     String
-  hours     String
-
-  latitude  Float?
-  longitude Float?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  therapists Therapist[]
-  sessions   Session[]
-
-  @@index([city])
-}
-
-model Package {
-  id        String   @id @default(cuid())
-  name      String
-  tag       String
-  icon      String   @default("Brain")
-  price     Int
-  cadence   String
-  blurb     String
-  points    String[]
-  featured  Boolean  @default(false)
-  sortOrder Int      @default(0)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([isActive])
-}
-
-model TherapistApplicationFeedback {
-  id          String   @id @default(cuid())
-  therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
-  section     String
-  message     String
-  adminId     String?
-  createdAt   DateTime @default(now())
-
-  @@index([therapistId])
-}
-
-model AdminNotification {
-  id               String    @id @default(cuid())
-  category         String
-  message          String
-  read             Boolean   @default(false)
-  readAt           DateTime?
-  actionType       String?
-  actionId         String?
-  relatedEntityType String?
-  relatedEntityId  String?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-
-  @@index([category])
-  @@index([read])
-  @@index([createdAt])
+enum UserStatus {
+  PENDING
+  APPROVED
+  REJECTED
 }
