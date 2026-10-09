@@ -8,10 +8,12 @@ async def get_setting(db: Prisma, key: str):
 
 
 async def upsert_setting(db: Prisma, key: str, value: dict):
+    from datetime import datetime, timezone
+
     return await db.setting.upsert(
         where={"key": key},
         data={
-            "create": {"key": key, "jsonValue": json.dumps(value)},
-            "update": {"jsonValue": json.dumps(value)},
+            "create": {"key": key, "jsonValue": json.dumps(value), "updatedAt": datetime.now(timezone.utc)},
+            "update": {"jsonValue": json.dumps(value), "updatedAt": datetime.now(timezone.utc)},
         },
     )

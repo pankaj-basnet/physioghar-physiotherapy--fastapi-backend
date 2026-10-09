@@ -127,11 +127,13 @@ async def _get_wh(db: Prisma, user_id: str) -> dict:
 
 
 async def _save_wh(db: Prisma, user_id: str, data: dict) -> dict:
+    from datetime import datetime, timezone
+
     await db.setting.upsert(
         where={"key": f"wh_{user_id}"},
         data={
-            "create": {"key": f"wh_{user_id}", "jsonValue": json.dumps(data)},
-            "update": {"jsonValue": json.dumps(data)},
+            "create": {"key": f"wh_{user_id}", "jsonValue": json.dumps(data), "updatedAt": datetime.now(timezone.utc)},
+            "update": {"jsonValue": json.dumps(data), "updatedAt": datetime.now(timezone.utc)},
         },
     )
     return data
