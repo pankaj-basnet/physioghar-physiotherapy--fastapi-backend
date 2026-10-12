@@ -462,6 +462,7 @@ model AvailabilitySlot {
   date        String
   time        String
   status      String   @default("open")
+  manuallyOpened Boolean @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
