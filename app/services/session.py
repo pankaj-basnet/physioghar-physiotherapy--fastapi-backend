@@ -10,12 +10,14 @@ from app.services.photo_policy import is_real_booking, patient_photo_links
 logger = logging.getLogger(__name__)
 
 
-def _enrich_session(s):
+def _enrich_session(s, payment=None):
     if s is None:
         return {"id": "", "therapistName": "", "patientName": "", "patientPhone": ""}
     try:
         d = s.model_dump() if hasattr(s, "model_dump") else vars(s)
         d["therapistName"] = ""
+        d["paymentMethod"] = getattr(payment, "method", "") or "" if payment else ""
+        d["paymentStatus"] = getattr(payment, "status", "") or "" if payment else ""
         if hasattr(s, "therapist") and s.therapist:
             d["therapistName"] = s.therapist.name if s.therapist.name else ""
             d["therapistSpecialty"] = getattr(s.therapist, "specialty", "") or ""
@@ -48,8 +50,33 @@ def _enrich_session(s):
         return {"id": getattr(s, "id", ""), "therapistName": "", "patientName": "", "patientPhone": ""}
 
 
-def _enrich_sessions(sessions: list):
-    return [_enrich_session(s) for s in sessions]
+def _enrich_sessions(sessions: list, payment_map: dict | None = None):
+    payment_map = payment_map or {}
+    return [
+        _enrich_session(s, payment_map.get(getattr(s, "id", None)))
+        for s in sessions
+    ]
+
+
+async def _payments_for_sessions(db: Prisma, session_ids: list) -> dict:
+    """Map sessionId -> the Payment that tells its story, for a batch of
+    sessions. A settled (COMPLETED) payment wins; otherwise the newest. Empty
+    when nothing was ever paid, so the session reads as method-less."""
+    ids = [sid for sid in session_ids if sid]
+    if not ids:
+        return {}
+    payments = await db.payment.find_many(
+        where={"sessionId": {"in": ids}}, order={"createdAt": "asc"}
+    )
+    by_session: dict = {}
+    for p in payments:
+        sid = getattr(p, "sessionId", None)
+        if not sid:
+            continue
+        current = by_session.get(sid)
+        if current is None or str(getattr(p, "status", "") or "") == "COMPLETED":
+            by_session[sid] = p
+    return by_session
 
 
 async def validate_family_member(db: Prisma, user_id: str, family_member_id: str | None):
@@ -225,7 +252,8 @@ async def get_sessions_for_patient(db: Prisma, patient_id: str, skip=0, limit=10
         include={"therapist": True, "familyMember": True},
     )
     total = await db.session.count(where=where)
-    return _enrich_sessions(sessions), total
+    payments = await _payments_for_sessions(db, [s.id for s in sessions])
+    return _enrich_sessions(sessions, payments), total
 
 
 async def get_sessions_for_therapist(db: Prisma, therapist_id: str, skip=0, limit=100):
@@ -242,7 +270,8 @@ async def get_sessions_for_therapist(db: Prisma, therapist_id: str, skip=0, limi
         },
     )
     total = await db.session.count(where=where)
-    return _enrich_sessions(sessions), total
+    payments = await _payments_for_sessions(db, [s.id for s in sessions])
+    return _enrich_sessions(sessions, payments), total
 
 
 async def get_all_sessions(db: Prisma, skip=0, limit=100):
@@ -252,12 +281,16 @@ async def get_all_sessions(db: Prisma, skip=0, limit=100):
         include={"therapist": True, "familyMember": True},
     )
     total = await db.session.count(where={"status": {"not": "PENDING_HOLD"}})
-    return _enrich_sessions(sessions), total
+    payments = await _payments_for_sessions(db, [s.id for s in sessions])
+    return _enrich_sessions(sessions, payments), total
 
 
 async def get_session(db: Prisma, session_id: str):
     session = await db.session.find_unique(where={"id": session_id}, include={"therapist": True, "familyMember": True})
-    return _enrich_session(session) if session else None
+    if not session:
+        return None
+    payments = await _payments_for_sessions(db, [session_id])
+    return _enrich_session(session, payments.get(session_id))
 
 
 async def update_session(db: Prisma, session_id: str, data: dict):

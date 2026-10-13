@@ -322,6 +322,24 @@ async def _promote_hold_after_payment(db, payment, background_tasks):
     return "COMPLETED"
 
 
+async def _release_hold_after_failure(db, payment):
+    """Free a tentative slot the moment its gateway payment fails or cancels.
+
+    A PENDING_HOLD never locks the slot (see `is_slot_booked` and the partial
+    unique index), but leaving it until the 20-minute sweep means the patient's
+    session list keeps a ghost booking and any reader that does not know to
+    exclude holds could still treat the time as taken. Cancelling it now makes
+    the release immediate and unambiguous: the slot is booked on success only.
+    """
+    if not payment.sessionId:
+        return
+    held = await get_session(db, payment.sessionId)
+    if not held or held.get("status") != "PENDING_HOLD":
+        return
+    await update_session(db, held["id"], {"status": "CANCELLED"})
+    await after_status_change(db, held["id"], "CANCELLED")
+
+
 @router.post(
     "/{payment_id}/confirm",
     response_model=PaymentConfirmResponse,
@@ -381,6 +399,11 @@ async def confirm_payment(
 
     if updates:
         payment = await update_payment(db, payment.id, updates)
+
+    # A failed or cancelled gateway payment frees its tentative slot at once,
+    # so a failure never leaves the time looking booked.
+    if new_status in (PAYMENT_FAILED, PAYMENT_CANCELLED):
+        await _release_hold_after_failure(db, payment)
 
     # Log admin notification only on the first transition to COMPLETED.
     # payment.status reflects the just-applied update, so compare against the

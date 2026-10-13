@@ -21,16 +21,17 @@ CURRENCIES = [
     {"code": "AED", "name": "UAE Dirham",         "flag": "\U0001f1e6\U0001f1ea", "symbol": "\u062f.\u0625", "rate": 0.028},
 ]
 
+# Icons may be a local brand asset path (served by the frontend from
+# /public/payment-icons) or an emoji fallback. ConnectIPS + FonePay were retired
+# (no gateway rail); IME Pay merged into Khalti, shown as "Khalti/IME Pay".
 PAYMENT_METHODS = [
-    {"id": "esewa",      "label": "eSewa",        "icon": "\U0001f4b3", "type": "nepal",         "subtype": "Digital wallet"},
-    {"id": "khalti",     "label": "Khalti",        "icon": "\U0001f4b3", "type": "nepal",         "subtype": "Digital wallet"},
-    {"id": "connectips", "label": "ConnectIPS",    "icon": "\U0001f3e6", "type": "nepal",         "subtype": "Bank transfer"},
-    {"id": "fonepay",    "label": "FonePay",       "icon": "\U0001f4f1", "type": "nepal",         "subtype": "QR/mobile"},
-    {"id": "cash",       "label": "Cash",          "icon": "\U0001f4b5", "type": "nepal",         "subtype": "Pay on visit"},
-    {"id": "card",       "label": "Card",          "icon": "\U0001f4b3", "type": "international", "subtype": "Credit/Debit"},
-    {"id": "paypal",     "label": "PayPal",        "icon": "\U0001f3e7", "type": "international", "subtype": "Online wallet"},
-    {"id": "googlepay",  "label": "Google Pay",    "icon": "\U0001f4f1", "type": "international", "subtype": "Mobile wallet"},
-    {"id": "applepay",   "label": "Apple Pay",     "icon": "\U0001f34e", "type": "international", "subtype": "Mobile wallet"},
+    {"id": "esewa",  "label": "eSewa",          "icon": "/payment-icons/esewa.svg",  "type": "nepal",         "subtype": "Digital wallet"},
+    {"id": "khalti", "label": "Khalti/IME Pay", "icon": "/payment-icons/khalti.svg", "type": "nepal",         "subtype": "Digital wallet"},
+    {"id": "cash",   "label": "Cash",           "icon": "\U0001f4b5",                "type": "nepal",         "subtype": "Pay on visit"},
+    {"id": "card",       "label": "Card",       "icon": "\U0001f4b3", "type": "international", "subtype": "Credit/Debit"},
+    {"id": "paypal",     "label": "PayPal",     "icon": "\U0001f3e7", "type": "international", "subtype": "Online wallet"},
+    {"id": "googlepay",  "label": "Google Pay", "icon": "\U0001f4f1", "type": "international", "subtype": "Mobile wallet"},
+    {"id": "applepay",   "label": "Apple Pay",  "icon": "\U0001f34e", "type": "international", "subtype": "Mobile wallet"},
 ]
 
 
@@ -50,13 +51,18 @@ async def main():
         await upsert_setting(db, "payment-methods", PAYMENT_METHODS)
         print(f"CREATED payment-methods — {len(PAYMENT_METHODS)} entries")
     else:
-        # IME Pay merged into Khalti (Khalti by IME) — prune it idempotently.
-        pruned = [m for m in existing if m.get("id") != "imepay"]
-        if pruned != existing:
-            await upsert_setting(db, "payment-methods", pruned)
-            print(f"PRUNED imepay from payment-methods — {len(pruned)} entries")
+        # Reconcile to the canonical catalog: drop retired methods (imepay,
+        # connectips, fonepay) and refresh labels/icons (Khalti/IME Pay, brand
+        # icons), preserving any custom fields already stored on kept rows.
+        existing_by_id = {m.get("id"): m for m in existing}
+        reconciled = [
+            {**existing_by_id.get(m["id"], {}), **m} for m in PAYMENT_METHODS
+        ]
+        if reconciled != existing:
+            await upsert_setting(db, "payment-methods", reconciled)
+            print(f"UPDATED payment-methods — {len(reconciled)} entries")
         else:
-            print("SKIP  payment-methods — already exists")
+            print("SKIP  payment-methods — already up to date")
 
     await db.disconnect()
     print("\nSettings seeded.")

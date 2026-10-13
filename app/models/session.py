@@ -54,6 +54,11 @@ class SessionResponse(BaseModel):
     landmark: str | None = None
     fee: float
     notes: str | None = None
+    # How the visit was/will be paid for: the latest Payment row's method
+    # ("ESEWA", "KHALTI", "CASH", ...) and status ("COMPLETED", "PENDING", ...).
+    # Empty when no payment was ever recorded for the session.
+    paymentMethod: str = ""
+    paymentStatus: str = ""
     createdAt: datetime
     updatedAt: datetime
 
