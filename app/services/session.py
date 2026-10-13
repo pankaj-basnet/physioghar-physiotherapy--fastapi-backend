@@ -315,7 +315,7 @@ async def reschedule_session(
 
     wh = await _get_wh(db, therapist_user_id)
     step = wh.get("sessionDuration", 60) + wh.get("breakDuration", 0)
-    valid_times = set(_generate_slots(wh["start"], wh["end"], step))
+    valid_times = set(_generate_slots(wh["start"], wh["end"], step, wh.get("sessionDuration", 60)))
     if new_time not in valid_times:
         return None, "Invalid time slot for this therapist"
 

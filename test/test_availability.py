@@ -896,3 +896,347 @@ class TestSlotsDoNotLeakPatientDetails:
             "/api/v1/therapists/t1/slots?from_date=2026-03-10&to_date=2026-03-10"
         )
         assert res.json()["slots"][0]["patientName"] == "Sita Rai"
+
+
+# ─── WRITE-PATH FIXES ───
+#
+# `unblock_item` used to delete *every* AvailabilityBlock whose span covered the
+# date (a one-day reopen on a two-week leave wiped the whole leave), and could
+# not reopen a block that only ever existed as a rule (no stored rows to stamp),
+# because the read lays blocks over stored rows again. Reopen is now a manual
+# override that beats the rule, and only the audit log's "Undo" removes a block.
+
+
+class TestUnblockIsNonDestructiveAndSticks:
+    URL = "/api/v1/availability/unblock"
+
+    def _default_calendar(self, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.setting.find_unique.return_value = None
+        mock_db.availabilityslot.find_first.return_value = None
+
+    def test_unblocking_a_day_marks_every_grid_slot_manual_open(
+        self, therapist_client, mock_db
+    ):
+        self._default_calendar(mock_db)
+
+        resp = therapist_client.post(self.URL, json={"date": TUE})
+        assert resp.status_code == 204
+
+        created = [c.kwargs["data"] for c in mock_db.availabilityslot.create.call_args_list]
+        assert len(created) == len(DEFAULT_TIMES)
+        assert {c["status"] for c in created} == {"open"}
+        assert all(c["manuallyOpened"] is True for c in created)
+
+        # The block rule and its audit trail survive a calendar-level reopen.
+        mock_db.availabilityblock.delete_many.assert_not_awaited()
+        mock_db.auditlogentry.delete_many.assert_not_awaited()
+
+    def test_unblocking_a_day_updates_existing_off_rows_to_manual_open(
+        self, therapist_client, mock_db
+    ):
+        self._default_calendar(mock_db)
+        mock_db.availabilityslot.find_first.return_value = SimpleNamespace(id="row-1")
+
+        therapist_client.post(self.URL, json={"date": TUE})
+
+        updates = [c.kwargs["data"] for c in mock_db.availabilityslot.update.call_args_list]
+        assert len(updates) == len(DEFAULT_TIMES)
+        assert all(u["status"] == "open" and u["manuallyOpened"] is True for u in updates)
+
+    def test_unblocking_a_single_slot_creates_manual_open_row(
+        self, therapist_client, mock_db
+    ):
+        self._default_calendar(mock_db)
+
+        resp = therapist_client.post(self.URL, json={"date": TUE, "time": "10:00"})
+        assert resp.status_code == 204
+
+        data = mock_db.availabilityslot.create.call_args.kwargs["data"]
+        assert data == {
+            "therapistId": "therapist-1",
+            "date": TUE,
+            "time": "10:00",
+            "status": "open",
+            "manuallyOpened": True,
+        }
+
+    def test_unblocking_an_off_row_stays_open_under_a_whole_day_block(
+        self, patient_client, mock_db
+    ):
+        wire_slots(
+            mock_db,
+            rows=[
+                SimpleNamespace(
+                    id="sl-1", therapistId="therapist-1", date=MON, time="10:00",
+                    status="open", manuallyOpened=True,
+                )
+            ],
+            blocks=[make_block(MON, TUE)],
+        )
+
+        grid = by_date(
+            patient_client.get(
+                f"/api/v1/therapists/therapist-1/slots?from_date={MON}&to_date={TUE}"
+            ).json()
+        )
+
+        # The one reopened slot wins over the rule; the rest of the leave stays off.
+        assert grid[MON]["10:00"] == "open"
+        assert grid[MON]["09:00"] == "off"
+        assert set(grid[TUE].values()) == {"off"}
+
+    def test_a_schedule_write_clears_the_override(
+        self, therapist_client, mock_db
+    ):
+        # Re-running generate (or re-blocking) reasserts the rule: a manual
+        # override exists only until the next schedule-wide write.
+        from unittest.mock import AsyncMock
+
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.availabilityslot.create_many = AsyncMock()
+        mock_db.setting.upsert = AsyncMock()
+        mock_db.availabilityslot.find_many.return_value = [
+            SimpleNamespace(
+                id="row-1", therapistId="therapist-1", date=TUE, time="10:00",
+                status="open", manuallyOpened=True,
+            )
+        ]
+
+        therapist_client.post(
+            "/api/v1/availability/generate",
+            json={
+                "dateFrom": TUE,
+                "dateTo": TUE,
+                "daysOfWeek": [],
+                "startTime": "09:00",
+                "endTime": "18:00",
+                "sessionDuration": 60,
+                "breakDuration": 0,
+            },
+        )
+
+        update_data = [
+            c.kwargs["data"]
+            for c in mock_db.availabilityslot.update_many.call_args_list
+        ]
+        assert any(
+            u["status"] == "off" and u["manuallyOpened"] is False for u in update_data
+        )
+
+
+class TestDeleteAuditEntryUndoesABlock:
+    def test_deleting_the_entry_deletes_the_block_and_reopens_its_slots(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.auditlogentry.find_unique.return_value = SimpleNamespace(
+            id="audit-1", therapistId="therapist-1", blockId="block-1"
+        )
+        mock_db.availabilityblock.find_first.return_value = SimpleNamespace(
+            id="block-1",
+            therapistId="therapist-1",
+            dateFrom=MON,
+            dateTo=TUE,
+            daysOfWeek="[]",
+            partsOfDay="[]",
+        )
+        mock_db.availabilityslot.find_many.return_value = [
+            SimpleNamespace(
+                id="sl-1", therapistId="therapist-1", date=MON, time="10:00", status="off"
+            )
+        ]
+
+        resp = therapist_client.delete("/api/v1/availability/audit-log/audit-1")
+        assert resp.status_code == 204
+
+        mock_db.auditlogentry.delete.assert_awaited_once_with(where={"id": "audit-1"})
+        mock_db.auditlogentry.delete_many.assert_awaited_once_with(
+            where={"therapistId": "therapist-1", "blockId": "block-1"}
+        )
+        mock_db.availabilityblock.delete.assert_awaited_once_with(where={"id": "block-1"})
+        reopened = mock_db.availabilityslot.update_many.call_args.kwargs
+        assert reopened["data"] == {"status": "open", "manuallyOpened": False}
+
+    def test_deleting_an_entry_without_a_block_only_removes_the_entry(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.auditlogentry.find_unique.return_value = SimpleNamespace(
+            id="audit-2", therapistId="therapist-1", blockId=None
+        )
+
+        therapist_client.delete("/api/v1/availability/audit-log/audit-2")
+
+        mock_db.availabilityblock.delete.assert_not_awaited()
+
+
+class TestGenerateAvailabilityIsBatched:
+    def _call(self, therapist_client, mock_db, *, from_date, to_date, days):
+        from unittest.mock import AsyncMock
+
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.availabilityslot.create_many = AsyncMock()
+        mock_db.setting.upsert = AsyncMock()
+        return therapist_client.post(
+            "/api/v1/availability/generate",
+            json={
+                "dateFrom": from_date,
+                "dateTo": to_date,
+                "daysOfWeek": days,
+                "startTime": "09:00",
+                "endTime": "18:00",
+                "sessionDuration": 60,
+                "breakDuration": 0,
+            },
+        )
+
+    def test_generates_new_rows_in_a_single_batch(self, therapist_client, mock_db):
+        mock_db.availabilityslot.find_many.return_value = []
+
+        resp = self._call(therapist_client, mock_db, from_date=MON, to_date=MON, days=["Mon"])
+
+        assert resp.status_code == 200
+        assert resp.json()["updated"] == len(DEFAULT_TIMES)
+
+        rows = mock_db.availabilityslot.create_many.call_args.kwargs["data"]
+        assert len(rows) == len(DEFAULT_TIMES)
+        assert all(r["status"] == "open" for r in rows)
+        # one read + one batched create: no find_first per slot, no creates of "off"
+        mock_db.availabilityslot.find_first.assert_not_awaited()
+
+    def test_flips_stored_rows_in_a_batched_update(self, therapist_client, mock_db):
+        # MON stays selected (open), TUE becomes off; the pre-existing Tuesday
+        # row has to flip, the new Monday/Tuesday slots are created in batches.
+        mock_db.availabilityslot.find_many.return_value = [
+            SimpleNamespace(
+                id="row-tue", therapistId="therapist-1", date=TUE, time="10:00",
+                status="open", manuallyOpened=False,
+            )
+        ]
+
+        resp = self._call(
+            therapist_client, mock_db, from_date=MON, to_date=TUE, days=["Mon"]
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["updated"] == 2 * len(DEFAULT_TIMES)
+
+        created = mock_db.availabilityslot.create_many.call_args.kwargs["data"]
+        assert len(created) == 2 * len(DEFAULT_TIMES) - 1
+
+        flips = [c.kwargs["data"] for c in mock_db.availabilityslot.update_many.call_args_list]
+        assert flips == [{"status": "off", "manuallyOpened": False}]
+
+
+# ─── ONE TIME-GRID RULE ───
+#
+# The write path (`generate_availability`), the read paths (`get_slots_for_range`
+# and friends) and the frontend preview used to compute "which session times
+# exist" three different ways. The backend kept a trailing slot whose session
+# ran past the working day's end (`range(start, end, step)`); the frontend only
+# kept it if `start + duration <= end`. The result was a slot the API returned
+# but the calendar filtered out. There is now one rule: step = session + break,
+# and a session is only offered if it ends by the working day's end.
+
+
+class TestTimeGridRule:
+    def test_drops_a_trailing_session_that_would_overrun_the_end(self):
+        from app.services.availability import _generate_time_slots
+
+        # 2-hour sessions 09:00–18:00: 09/11/13/15 only — 17:00 would end 19:00.
+        assert _generate_time_slots("09:00", "18:00", 120, 0) == [
+            "09:00", "11:00", "13:00", "15:00",
+        ]
+
+    def test_a_trailing_break_may_overrun_but_the_session_must_not(self):
+        from app.services.availability import _generate_time_slots
+
+        # 90-min session + 30-min break, 09:00–18:00: last start 15:00 (ends
+        # 16:30, break to 17:00); 17:00 would end 18:30 and is dropped.
+        assert _generate_time_slots("09:00", "18:00", 90, 30) == [
+            "09:00", "11:00", "13:00", "15:00",
+        ]
+
+    def test_the_last_session_may_end_exactly_on_the_end(self):
+        from app.services.availability import _generate_time_slots
+
+        # 60+60 step from 09:00 to 18:00 lands a session 17:00–18:00 exactly.
+        assert _generate_time_slots("09:00", "18:00", 60, 60) == [
+            "09:00", "11:00", "13:00", "15:00", "17:00",
+        ]
+
+    def test_an_odd_end_leaves_only_full_sessions(self):
+        from app.services.availability import _generate_time_slots
+
+        # 09:00–17:30, 60+60: 17:00–18:00 overruns, so it stops at 15:00.
+        assert _generate_time_slots("09:00", "17:30", 60, 60) == [
+            "09:00", "11:00", "13:00", "15:00",
+        ]
+
+    def test_a_long_break_cannot_squeeze_an_extra_session_in(self):
+        from app.services.availability import _generate_time_slots
+
+        # 30-min sessions, 90-min break, 09:00–10:30. The old backend emitted
+        # 09:00/10:00; the old preview emitted 09:00/09:30/10:00. One rule now:
+        # 10:00's session ends 10:30 but its break step would be 11:30 — the
+        # next start is 10:30 which is the end, so only 09:00 qualifies.
+        assert _generate_time_slots("09:00", "10:30", 30, 90) == ["09:00"]
+
+    def test_the_read_grid_matches_the_write_grid(self):
+        from app.services.availability import _generate_slots, _generate_time_slots
+
+        assert _generate_slots("09:00", "18:00", 180, 60) == _generate_time_slots(
+            "09:00", "18:00", 120, 60
+        )
+        # 09:00/12:00/15:00 — 15:00+2h ends 17:00, 17:00 would end 19:00.
+        assert _generate_slots("09:00", "18:00", 180, 120) == ["09:00", "12:00", "15:00"]
+
+    def test_generate_only_creates_sessions_that_fit(self, therapist_client, mock_db):
+        from unittest.mock import AsyncMock
+
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.setting.upsert = AsyncMock()
+        mock_db.availabilityslot.create_many = AsyncMock()
+        mock_db.availabilityslot.find_many.return_value = []
+
+        resp = therapist_client.post(
+            "/api/v1/availability/generate",
+            json={
+                "dateFrom": MON,
+                "dateTo": MON,
+                "daysOfWeek": ["Mon"],
+                "startTime": "09:00",
+                "endTime": "18:00",
+                "sessionDuration": 120,
+                "breakDuration": 0,
+            },
+        )
+
+        assert resp.status_code == 200
+        created = mock_db.availabilityslot.create_many.call_args.kwargs["data"]
+        assert [c["time"] for c in created] == ["09:00", "11:00", "13:00", "15:00"]
+        assert resp.json()["updated"] == 4
+
+    def test_the_read_grid_does_not_offer_an_overrun_time(self, patient_client, mock_db):
+        # Working hours: 2-hour sessions, no break → the synthesised grid is
+        # 09/11/13/15. 17:00 must not appear as a phantom `open` row.
+        wire_slots(
+            mock_db,
+            rows=[],
+            blocks=[],
+            working_hours=SimpleNamespace(
+                jsonValue=(
+                    '{"start": "09:00", "end": "18:00", "slotInterval": 120,'
+                    ' "sessionDuration": 120, "breakDuration": 0,'
+                    ' "daysOfWeek": ["Mon"]}'
+                )
+            ),
+        )
+
+        grid = by_date(
+            patient_client.get(
+                f"/api/v1/therapists/therapist-1/slots?from_date={MON}&to_date={MON}"
+            ).json()
+        )
+        assert sorted(grid[MON].keys()) == ["09:00", "11:00", "13:00", "15:00"]
