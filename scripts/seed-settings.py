@@ -28,10 +28,10 @@ PAYMENT_METHODS = [
     {"id": "esewa",  "label": "eSewa",          "icon": "/payment-icons/esewa.svg",  "type": "nepal",         "subtype": "Digital wallet"},
     {"id": "khalti", "label": "Khalti/IME Pay", "icon": "/payment-icons/khalti.svg", "type": "nepal",         "subtype": "Digital wallet"},
     {"id": "cash",   "label": "Cash",           "icon": "\U0001f4b5",                "type": "nepal",         "subtype": "Pay on visit"},
-    {"id": "card",       "label": "Card",       "icon": "\U0001f4b3", "type": "international", "subtype": "Credit/Debit"},
-    {"id": "paypal",     "label": "PayPal",     "icon": "\U0001f3e7", "type": "international", "subtype": "Online wallet"},
-    {"id": "googlepay",  "label": "Google Pay", "icon": "\U0001f4f1", "type": "international", "subtype": "Mobile wallet"},
-    {"id": "applepay",   "label": "Apple Pay",  "icon": "\U0001f34e", "type": "international", "subtype": "Mobile wallet"},
+    {"id": "card",       "label": "Card",       "icon": "/payment-icons/card.svg",       "type": "international", "subtype": "Credit/Debit"},
+    {"id": "paypal",     "label": "PayPal",     "icon": "/payment-icons/paypal.svg",     "type": "international", "subtype": "Online wallet"},
+    {"id": "googlepay",  "label": "Google Pay", "icon": "/payment-icons/googlepay.svg",  "type": "international", "subtype": "Mobile wallet"},
+    {"id": "applepay",   "label": "Apple Pay",  "icon": "/payment-icons/applepay.svg",   "type": "international", "subtype": "Mobile wallet"},
 ]
 
 

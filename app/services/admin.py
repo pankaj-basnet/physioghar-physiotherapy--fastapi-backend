@@ -722,10 +722,10 @@ async def get_admin_bookings(
 
     needs_post_sort = sort_by in ("patient", "therapist", "sessionType", "paymentStatus")
 
-    order: dict = {"date": sort_order}
+    order: dict | list = [{"date": sort_order}, {"time": "asc"}]
     if not needs_post_sort:
         if sort_by == "date":
-            order = {"date": sort_order}
+            order = [{"date": sort_order}, {"time": "asc"}]
         elif sort_by == "originalTime":
             order = {"time": sort_order}
         elif sort_by == "status":
