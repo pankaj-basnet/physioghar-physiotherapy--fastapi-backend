@@ -93,7 +93,15 @@ class KhaltiGateway(PaymentGateway):
         headers = self._auth_headers()
         # Prefer the pidx from the callback; fall back to the one we stored at
         # initiate-time (supports silent status refreshes without a callback).
-        pidx = params.get("pidx") or (payment.transactionRef or "")
+        stored_pidx = payment.transactionRef or ""
+        callback_pidx = params.get("pidx") or ""
+        # The callback must not be able to settle this payment with a *different*
+        # pidx (e.g. a cheap payment the same user already completed).
+        if callback_pidx and stored_pidx and callback_pidx != stored_pidx:
+            return GatewayVerification(
+                FAILED, detail="Khalti pidx does not match this payment"
+            )
+        pidx = callback_pidx or stored_pidx
         if not pidx:
             return GatewayVerification(FAILED, detail="Missing Khalti pidx")
 
@@ -115,6 +123,23 @@ class KhaltiGateway(PaymentGateway):
         status = data.get("status", "")
 
         if status == "Completed":
+            # Bind the settled amount to this payment (Khalti reports paisa).
+            # Without this check a small completed payment could be replayed to
+            # confirm a much larger one.
+            total_amount = data.get("total_amount")
+            if total_amount is None:
+                return GatewayVerification(
+                    FAILED, detail="Khalti did not return a settled amount"
+                )
+            try:
+                paid_paisa = int(round(float(total_amount)))
+            except (TypeError, ValueError):
+                return GatewayVerification(FAILED, detail="Khalti returned an invalid amount")
+            expected_paisa = int(round(float(payment.amount) * 100))
+            if paid_paisa != expected_paisa:
+                return GatewayVerification(
+                    FAILED, detail="Khalti amount does not match the payment amount"
+                )
             return GatewayVerification(
                 COMPLETED, ref=data.get("transaction_id") or None
             )

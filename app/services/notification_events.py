@@ -47,7 +47,11 @@ class NotificationType(StrEnum):
     SESSION_NEW_BOOKING = "SESSION_NEW_BOOKING"
     SESSION_RESCHEDULED = "SESSION_RESCHEDULED"
     SESSION_RESCHEDULE_REQUESTED = "SESSION_RESCHEDULE_REQUESTED"
+    SESSION_RESCHEDULE_APPROVED = "SESSION_RESCHEDULE_APPROVED"
+    SESSION_RESCHEDULE_DECLINED = "SESSION_RESCHEDULE_DECLINED"
     SESSION_DECLINE_REQUESTED = "SESSION_DECLINE_REQUESTED"
+    SESSION_DECLINE_APPROVED = "SESSION_DECLINE_APPROVED"
+    SESSION_DECLINE_DECLINED = "SESSION_DECLINE_DECLINED"
     SESSION_CANCELLED = "SESSION_CANCELLED"
     SESSION_COMPLETED = "SESSION_COMPLETED"
     SESSION_RATE_REQUEST = "SESSION_RATE_REQUEST"
@@ -366,6 +370,103 @@ async def notify_decline_requested(db: Prisma, session_id: str) -> None:
         title="Decline request sent",
         body="We have your request to decline the {} session with {}. Our team "
         "will confirm before the patient is told.".format(ctx.when, ctx.patient_name),
+        ref_type=RefType.SESSION,
+        ref_id=session_id,
+    )
+
+
+async def notify_request_resolved(
+    db: Prisma,
+    session_id: str,
+    *,
+    request_type: str,
+    approved: bool,
+) -> None:
+    """A therapist's reschedule/decline request was decided by admin.
+
+    The body reads the *current* row, so `ctx.when` already reflects the
+    decision: a moved slot for an approved reschedule, the original one
+    otherwise. Distinct types keep the `notify_once` dedupe key clean (a
+    session can carry an earlier SESSION_RESCHEDULED from a direct move).
+    """
+    ctx = await _session_context(db, session_id)
+    if not ctx:
+        return
+
+    if request_type == "RESCHEDULE_REQUESTED":
+        if approved:
+            await notify_once(
+                db,
+                ctx.patient_user_id,
+                type=NotificationType.SESSION_RESCHEDULE_APPROVED,
+                title="Reschedule approved",
+                body="Your session with {} has been moved to {}.".format(
+                    ctx.therapist_name, ctx.when
+                ),
+                ref_type=RefType.SESSION,
+                ref_id=session_id,
+            )
+            await notify_once(
+                db,
+                ctx.therapist_user_id,
+                type=NotificationType.SESSION_RESCHEDULE_APPROVED,
+                title="Reschedule approved",
+                body="Your reschedule request was approved — {}'s session is "
+                "now {}.".format(ctx.patient_name, ctx.when),
+                ref_type=RefType.SESSION,
+                ref_id=session_id,
+            )
+        else:
+            await notify_once(
+                db,
+                ctx.patient_user_id,
+                type=NotificationType.SESSION_RESCHEDULE_DECLINED,
+                title="Reschedule declined",
+                body="Your session with {} stays at {}.".format(
+                    ctx.therapist_name, ctx.when
+                ),
+                ref_type=RefType.SESSION,
+                ref_id=session_id,
+            )
+            await notify_once(
+                db,
+                ctx.therapist_user_id,
+                type=NotificationType.SESSION_RESCHEDULE_DECLINED,
+                title="Reschedule declined",
+                body="Your reschedule request was declined — the session stays "
+                "at {}.".format(ctx.when),
+                ref_type=RefType.SESSION,
+                ref_id=session_id,
+            )
+        return
+
+    # DECLINE_REQUESTED: the patient never heard the request was in, so they
+    # are only told once it actually becomes a cancellation.
+    if approved:
+        await notify_once(
+            db,
+            ctx.patient_user_id,
+            type=NotificationType.SESSION_DECLINE_APPROVED,
+            title="Session cancelled",
+            body="{} cancelled your {} session. You can book another time from "
+            "the app.".format(ctx.therapist_name, ctx.when),
+            ref_type=RefType.SESSION,
+            ref_id=session_id,
+        )
+    await notify_once(
+        db,
+        ctx.therapist_user_id,
+        type=NotificationType.SESSION_DECLINE_APPROVED
+        if approved
+        else NotificationType.SESSION_DECLINE_DECLINED,
+        title="Decline request approved" if approved else "Decline request declined",
+        body=(
+            "Your decline request was approved — the {} session with {} is "
+            "cancelled."
+            if approved
+            else "Your decline request was declined — the {} session with {} "
+            "continues as scheduled."
+        ).format(ctx.when, ctx.patient_name),
         ref_type=RefType.SESSION,
         ref_id=session_id,
     )

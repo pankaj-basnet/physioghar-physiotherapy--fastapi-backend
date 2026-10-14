@@ -30,9 +30,30 @@ def _session_period(time: str) -> str:
     return "Evening"
 
 
-def _generate_slots(start: str, end: str, interval: int = 120) -> list[str]:
+def _generate_slots(
+    start: str, end: str, interval: int = 120, duration: int | None = None
+) -> list[str]:
+    """The canonical grid: `start`, then `+interval`, while the session fits.
+
+    `interval` is the session + break cadence; `duration` is the session length
+    that must end by `end`. They are separate so a trailing break that would
+    overrun the working day is fine — only the session has to fit. When
+    `duration` is omitted the full interval must fit (legacy callers).
+
+    The read paths and `_generate_time_slots` must all use this one rule: a
+    time that appears in the grid but has no stored row reads as `open`, so the
+    two drifting apart makes the calendar invent (or hide) slots.
+    """
     s, e = _time_to_minutes(start), _time_to_minutes(end)
-    return [f"{m // 60:02d}:{m % 60:02d}" for m in range(s, e, interval)]
+    if interval <= 0:
+        return []
+    span = interval if duration is None else duration
+    out: list[str] = []
+    m = s
+    while m + span <= e:
+        out.append(f"{m // 60:02d}:{m % 60:02d}")
+        m += interval
+    return out
 
 
 def _parse_int_list(raw) -> list[int]:
@@ -67,16 +88,41 @@ def _is_past(date_str: str, time: str) -> bool:
     return slot_is_past(date_str, time)
 
 
-async def _upsert_slot(db: Prisma, therapist_id: str, date_str: str, time: str, status: str):
+async def _upsert_slot(
+    db: Prisma,
+    therapist_id: str,
+    date_str: str,
+    time: str,
+    status: str,
+    *,
+    manually_opened: bool = False,
+):
     existing = await db.availabilityslot.find_first(
         where={"therapistId": therapist_id, "date": date_str, "time": time}
     )
     if existing:
-        await db.availabilityslot.update(where={"id": existing.id}, data={"status": status})
+        await db.availabilityslot.update(
+            where={"id": existing.id},
+            data={"status": status, "manuallyOpened": manually_opened},
+        )
     else:
         await db.availabilityslot.create(
-            data={"therapistId": therapist_id, "date": date_str, "time": time, "status": status}
+            data={
+                "therapistId": therapist_id,
+                "date": date_str,
+                "time": time,
+                "status": status,
+                "manuallyOpened": manually_opened,
+            }
         )
+
+
+async def _working_times(db: Prisma, therapist_id: str) -> list[str]:
+    """The therapist's synthesised grid times, from their working hours."""
+    therapist = await db.therapist.find_unique(where={"id": therapist_id})
+    user_id = therapist.userId if therapist and hasattr(therapist, "userId") else therapist_id
+    wh = await _get_wh(db, user_id)
+    return _slot_times(wh)
 
 
 async def _find_slot(db: Prisma, therapist_id: str, date_str: str, time: str):
@@ -109,8 +155,9 @@ def _wh_from_row(row) -> dict:
 
 def _slot_times(wh: dict) -> list[str]:
     """The synthesised grid's times for one therapist's working hours."""
+    session = wh.get("sessionDuration", 60)
     return _generate_slots(
-        wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0)
+        wh["start"], wh["end"], session + wh.get("breakDuration", 0), session
     )
 
 
@@ -127,11 +174,13 @@ async def _get_wh(db: Prisma, user_id: str) -> dict:
 
 
 async def _save_wh(db: Prisma, user_id: str, data: dict) -> dict:
+    from datetime import datetime, timezone
+
     await db.setting.upsert(
         where={"key": f"wh_{user_id}"},
         data={
-            "create": {"key": f"wh_{user_id}", "jsonValue": json.dumps(data)},
-            "update": {"jsonValue": json.dumps(data)},
+            "create": {"key": f"wh_{user_id}", "jsonValue": json.dumps(data), "updatedAt": datetime.now(timezone.utc)},
+            "update": {"jsonValue": json.dumps(data), "updatedAt": datetime.now(timezone.utc)},
         },
     )
     return data
@@ -154,7 +203,12 @@ async def get_monthly_availability(
     therapist = await db.therapist.find_unique(where={"id": therapist_id})
     user_id = therapist.userId if therapist and hasattr(therapist, "userId") else therapist_id
     wh = await _get_wh(db, user_id)
-    times = _generate_slots(wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0))
+    times = _generate_slots(
+        wh["start"],
+        wh["end"],
+        wh.get("sessionDuration", 60) + wh.get("breakDuration", 0),
+        wh.get("sessionDuration", 60),
+    )
     days_in_month = calendar.monthrange(year, month)[1]
 
     rows = await db.availabilityslot.find_many(
@@ -206,7 +260,16 @@ async def set_slot_status(db: Prisma, therapist_id: str, data: dict) -> None:
     # "succeed" while the slot kept reading past.
     if _is_past(data["date"], data["time"]):
         return
-    await _upsert_slot(db, therapist_id, data["date"], data["time"], data["status"])
+    # An explicit reopen is a manual override: it must win over a block rule
+    # that covers the same slot, otherwise the slot would read `off` again.
+    await _upsert_slot(
+        db,
+        therapist_id,
+        data["date"],
+        data["time"],
+        data["status"],
+        manually_opened=data["status"] == "open",
+    )
 
 
 async def bulk_update_slots(db: Prisma, therapist_id: str, slots: list[dict]) -> int:
@@ -214,7 +277,14 @@ async def bulk_update_slots(db: Prisma, therapist_id: str, slots: list[dict]) ->
     for s in slots:
         if s["status"] == "booked" or _is_past(s["date"], s["time"]):
             continue
-        await _upsert_slot(db, therapist_id, s["date"], s["time"], s["status"])
+        await _upsert_slot(
+            db,
+            therapist_id,
+            s["date"],
+            s["time"],
+            s["status"],
+            manually_opened=s["status"] == "open",
+        )
         count += 1
     return count
 
@@ -228,7 +298,12 @@ async def apply_recurring_pattern(db: Prisma, therapist_id: str, data: dict) -> 
     now = nepal_now()
     year, month = now.year, now.month
     days_in_month = calendar.monthrange(year, month)[1]
-    times = _generate_slots(wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0))
+    times = _generate_slots(
+        wh["start"],
+        wh["end"],
+        wh.get("sessionDuration", 60) + wh.get("breakDuration", 0),
+        wh.get("sessionDuration", 60),
+    )
 
     pattern = await db.recurringpattern.create(
         data={"therapistId": therapist_id, "days": json.dumps(days), "sessions": json.dumps(sessions_list)}
@@ -287,7 +362,12 @@ async def toggle_recurring_pattern(
 
 async def apply_schedule(db: Prisma, user_id: str, data: dict) -> dict:
     wh = await _get_wh(db, user_id)
-    times = _generate_slots(wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0))
+    times = _generate_slots(
+        wh["start"],
+        wh["end"],
+        wh.get("sessionDuration", 60) + wh.get("breakDuration", 0),
+        wh.get("sessionDuration", 60),
+    )
     recurrence = data.get("recurrence", "weekly")
     date_from = data.get("dateFrom")
     date_to = data.get("dateTo")
@@ -348,7 +428,12 @@ async def open_full_month(db: Prisma, therapist_id: str, data: dict) -> dict:
     therapist = await db.therapist.find_unique(where={"id": therapist_id})
     user_id = therapist.userId if therapist and hasattr(therapist, "userId") else therapist_id
     wh = await _get_wh(db, user_id)
-    times = _generate_slots(wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0))
+    times = _generate_slots(
+        wh["start"],
+        wh["end"],
+        wh.get("sessionDuration", 60) + wh.get("breakDuration", 0),
+        wh.get("sessionDuration", 60),
+    )
     days_in_month = calendar.monthrange(year, month)[1]
 
     opened = skipped_booked = skipped_past = 0
@@ -379,7 +464,12 @@ async def block_date(db: Prisma, therapist_id: str, data: dict) -> dict:
     therapist = await db.therapist.find_unique(where={"id": therapist_id})
     user_id = therapist.userId if therapist and hasattr(therapist, "userId") else therapist_id
     wh = await _get_wh(db, user_id)
-    times = _generate_slots(wh["start"], wh["end"], wh.get("sessionDuration", 60) + wh.get("breakDuration", 0))
+    times = _generate_slots(
+        wh["start"],
+        wh["end"],
+        wh.get("sessionDuration", 60) + wh.get("breakDuration", 0),
+        wh.get("sessionDuration", 60),
+    )
     blocked = 0
 
     for t in times:
@@ -408,10 +498,7 @@ _PARTS_HOURS = {
 
 
 def _generate_time_slots(start: str, end: str, session_dur: int, break_dur: int) -> list[str]:
-    s = _time_to_minutes(start)
-    e = _time_to_minutes(end)
-    step = session_dur + break_dur
-    return [f"{m // 60:02d}:{m % 60:02d}" for m in range(s, e, step)]
+    return _generate_slots(start, end, session_dur + break_dur, session_dur)
 
 
 def _slot_in_parts(time_str: str, parts: list[str]) -> bool:
@@ -520,9 +607,11 @@ def _synthesise_day(
 ) -> list[dict]:
     """One day of the grid: working hours, with rows, sessions and blocks laid over.
 
-    Precedence is booked > off > stored row > open. A booked slot is never
-    turned `off` by a block, matching `block_range`, which reports a clashing
-    session as a cancellation to confirm rather than silently closing it.
+    Precedence is booked > manually-opened > off > stored row > open. A booked
+    slot is never turned `off` by a block, matching `block_range`, which reports
+    a clashing session as a cancellation to confirm rather than silently closing
+    it. A row the therapist explicitly reopened (`manuallyOpened`) is the one
+    thing that beats a block rule, so unblocking survives the read-time overlay.
     """
     out: list[dict] = []
     for t in times:
@@ -545,8 +634,15 @@ def _synthesise_day(
             else:
                 out.append({"date": date_str, "time": t, "status": "booked"})
             continue
+        manually_opened = (
+            row is not None
+            and row.status == "open"
+            and getattr(row, "manuallyOpened", False)
+        )
         if row is not None and row.status == "booked":
             status = "booked"
+        elif manually_opened:
+            status = "open"
         elif t in blocked:
             status = "off"
         else:
@@ -577,27 +673,58 @@ async def generate_availability(db: Prisma, therapist_id: str, data: dict) -> di
     selected_dows = {_DOW_MAP[d] for d in data["daysOfWeek"] if d in _DOW_MAP}
     times = _generate_time_slots(data["startTime"], data["endTime"], data["sessionDuration"], data["breakDuration"])
 
-    opened = 0
-    offed = 0
+    # One read for the whole range, then a handful of batched writes. The old
+    # shape did a find + upsert per day-slot (~6,600 round-trips for a year of
+    # "ongoing"), which was slow enough to time the request out.
+    existing_rows = await db.availabilityslot.find_many(
+        where={
+            "therapistId": therapist_id,
+            "date": {"gte": date_from.isoformat(), "lte": date_to.isoformat()},
+        }
+    )
+    existing = {_slot_key(r.date, r.time): r for r in existing_rows}
+
+    to_create: list[dict] = []
+    open_ids: list[str] = []
+    off_ids: list[str] = []
+    opened = offed = 0
     current = date_from
     while current <= date_to:
         dk = current.strftime("%Y-%m-%d")
-        is_selected = current.isoweekday() % 7 in selected_dows
+        desired = "open" if current.isoweekday() % 7 in selected_dows else "off"
         for t in times:
             if _is_past(dk, t):
                 continue
-            existing = await _find_slot(db, therapist_id, dk, t)
-            if is_selected:
-                if existing and existing.status == "booked":
-                    continue
-                await _upsert_slot(db, therapist_id, dk, t, "open")
+            row = existing.get(_slot_key(dk, t))
+            if row is not None and row.status == "booked":
+                continue
+            if desired == "open":
                 opened += 1
             else:
-                if existing and existing.status == "booked":
-                    continue
-                await _upsert_slot(db, therapist_id, dk, t, "off")
                 offed += 1
+            if row is None:
+                to_create.append({
+                    "therapistId": therapist_id,
+                    "date": dk,
+                    "time": t,
+                    "status": desired,
+                })
+            elif row.status != desired or getattr(row, "manuallyOpened", False):
+                (open_ids if desired == "open" else off_ids).append(row.id)
         current += timedelta(days=1)
+
+    if to_create:
+        await db.availabilityslot.create_many(data=to_create)
+    if open_ids:
+        await db.availabilityslot.update_many(
+            where={"id": {"in": open_ids}},
+            data={"status": "open", "manuallyOpened": False},
+        )
+    if off_ids:
+        await db.availabilityslot.update_many(
+            where={"id": {"in": off_ids}},
+            data={"status": "off", "manuallyOpened": False},
+        )
 
     wh_data = {
         "start": data["startTime"],
@@ -611,7 +738,7 @@ async def generate_availability(db: Prisma, therapist_id: str, data: dict) -> di
     user_id = therapist.userId if therapist and hasattr(therapist, "userId") else therapist_id
     await _save_wh(db, user_id, wh_data)
 
-    return {"updated": opened}
+    return {"updated": opened + offed}
 
 
 async def block_range(db: Prisma, therapist_id: str, data: dict) -> dict:
@@ -691,32 +818,60 @@ async def block_range(db: Prisma, therapist_id: str, data: dict) -> dict:
 
 
 async def unblock_item(db: Prisma, therapist_id: str, date_str: str, time: str | None = None) -> dict:
+    """Reopen a slot, or a whole day, *without* touching the block rules.
+
+    A block is a rule, not rows: it is re-applied on every read, so reopening a
+    stored row is not enough — the row is laid over by the block again. Each
+    reopened slot is instead stamped `manuallyOpened`, which the read lets win
+    over the rule. That keeps the rest of a multi-day block intact and works
+    for a rule that only ever existed as a rule (no stored rows to stamp).
+
+    Deleting a block outright is `delete_audit_entry`, i.e. the audit log's
+    "Undo" — a different intent from reopening one day in the calendar.
+    """
     if time:
-        slot = await _find_slot(db, therapist_id, date_str, time)
-        if slot and slot.status == "off" and not _is_past(date_str, time):
-            await _upsert_slot(db, therapist_id, date_str, time, "open")
+        if not _is_past(date_str, time):
+            await _upsert_slot(
+                db, therapist_id, date_str, time, "open", manually_opened=True
+            )
         return {"success": True}
 
+    for t in await _working_times(db, therapist_id):
+        if _is_past(date_str, t):
+            continue
+        await _upsert_slot(db, therapist_id, date_str, t, "open", manually_opened=True)
+    return {"success": True}
+
+
+async def _reopen_block_slots(db: Prisma, therapist_id: str, block) -> None:
+    """Open back the slots a block rule turned off, in a fixed number of queries."""
+    date_from = block.dateFrom
+    date_to = block.dateTo or block.dateFrom
+    dows = _parse_json_list(block.daysOfWeek)
+    parts = _parse_json_list(block.partsOfDay)
+
     rows = await db.availabilityslot.find_many(
-        where={"therapistId": therapist_id, "date": date_str, "status": "off"}
-    )
-    for row in rows:
-        if not _is_past(date_str, row.time):
-            await _upsert_slot(db, therapist_id, date_str, row.time, "open")
-
-    await db.auditlogentry.delete_many(
-        where={"therapistId": therapist_id, "date": date_str}
-    )
-
-    await db.availabilityblock.delete_many(
         where={
             "therapistId": therapist_id,
-            "dateFrom": {"lte": date_str},
-            "dateTo": {"gte": date_str},
+            "date": {"gte": date_from, "lte": date_to},
+            "status": "off",
         }
     )
-
-    return {"success": True}
+    reopen_ids: list[str] = []
+    for row in rows:
+        if _is_past(row.date, row.time):
+            continue
+        d = date.fromisoformat(row.date)
+        if dows and _DOW_NAMES[d.isoweekday() % 7] not in dows:
+            continue
+        if parts and not _slot_in_parts(row.time, parts):
+            continue
+        reopen_ids.append(row.id)
+    if reopen_ids:
+        await db.availabilityslot.update_many(
+            where={"id": {"in": reopen_ids}},
+            data={"status": "open", "manuallyOpened": False},
+        )
 
 
 async def get_slots_for_range(db: Prisma, therapist_id: str, date_from: str, date_to: str) -> dict:
@@ -987,8 +1142,11 @@ async def get_bulk_slots_for_range(
 
 
 async def get_working_days(db: Prisma, therapist_id: str) -> list[str]:
+    # Only days the therapist keeps an `open` slot count. Non-selected days are
+    # stamped `off` by `generate_availability`, so without the filter every day
+    # of the generated range read as a working day.
     rows = await db.availabilityslot.find_many(
-        where={"therapistId": therapist_id},
+        where={"therapistId": therapist_id, "status": "open"},
         distinct=["date"],
     )
     dow_names = {0: "Sun", 1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat"}
@@ -1054,10 +1212,30 @@ async def create_audit_entry(db: Prisma, therapist_id: str, data: dict) -> dict:
 
 
 async def delete_audit_entry(db: Prisma, therapist_id: str, entry_id: str) -> None:
+    """Remove a block's audit trail — the audit log's "Undo".
+
+    Deleting the entry of a rule-backed block also removes the block itself and
+    reopens the slots it closed, because "undo this block" is the only reason
+    the UI deletes an entry it just listed as a block.
+    """
     row = await db.auditlogentry.find_unique(where={"id": entry_id})
     if not row or row.therapistId != therapist_id:
         return
+    block_id = getattr(row, "blockId", None)
     await db.auditlogentry.delete(where={"id": entry_id})
+    if not block_id:
+        return
+
+    block = await db.availabilityblock.find_first(
+        where={"id": block_id, "therapistId": therapist_id}
+    )
+    if not block:
+        return
+    await db.auditlogentry.delete_many(
+        where={"therapistId": therapist_id, "blockId": block_id}
+    )
+    await _reopen_block_slots(db, therapist_id, block)
+    await db.availabilityblock.delete(where={"id": block_id})
 
 
 # ─── BLOCK REQUEST SERVICE FUNCTIONS ───

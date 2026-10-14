@@ -1,4 +1,5 @@
-import random
+import hmac
+import secrets
 import string
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +13,8 @@ OTP_TEMPLATE_PATH = "app/templates/otp_email.html"
 
 
 def _generate_code() -> str:
-    return "".join(random.choices(string.digits, k=settings.otp_length))
+    # secrets (not random) — an OTP is a credential and must be unpredictable.
+    return "".join(secrets.choice(string.digits) for _ in range(settings.otp_length))
 
 
 def _render_otp_email(name: str, code: str, purpose: str = "signup") -> str:
@@ -128,7 +130,7 @@ async def verify_otp(db: Prisma, email: str, code: str, purpose: str = "signup")
     if record.attempts >= settings.otp_max_attempts:
         return False
 
-    if record.code != code:
+    if not hmac.compare_digest(record.code, code):
         await db.emailverification.update(
             where={"id": record.id},
             data={"attempts": record.attempts + 1},

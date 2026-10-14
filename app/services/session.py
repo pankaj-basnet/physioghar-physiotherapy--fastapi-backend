@@ -10,12 +10,14 @@ from app.services.photo_policy import is_real_booking, patient_photo_links
 logger = logging.getLogger(__name__)
 
 
-def _enrich_session(s):
+def _enrich_session(s, payment=None):
     if s is None:
         return {"id": "", "therapistName": "", "patientName": "", "patientPhone": ""}
     try:
         d = s.model_dump() if hasattr(s, "model_dump") else vars(s)
         d["therapistName"] = ""
+        d["paymentMethod"] = getattr(payment, "method", "") or "" if payment else ""
+        d["paymentStatus"] = getattr(payment, "status", "") or "" if payment else ""
         if hasattr(s, "therapist") and s.therapist:
             d["therapistName"] = s.therapist.name if s.therapist.name else ""
             d["therapistSpecialty"] = getattr(s.therapist, "specialty", "") or ""
@@ -48,8 +50,33 @@ def _enrich_session(s):
         return {"id": getattr(s, "id", ""), "therapistName": "", "patientName": "", "patientPhone": ""}
 
 
-def _enrich_sessions(sessions: list):
-    return [_enrich_session(s) for s in sessions]
+def _enrich_sessions(sessions: list, payment_map: dict | None = None):
+    payment_map = payment_map or {}
+    return [
+        _enrich_session(s, payment_map.get(getattr(s, "id", None)))
+        for s in sessions
+    ]
+
+
+async def _payments_for_sessions(db: Prisma, session_ids: list) -> dict:
+    """Map sessionId -> the Payment that tells its story, for a batch of
+    sessions. A settled (COMPLETED) payment wins; otherwise the newest. Empty
+    when nothing was ever paid, so the session reads as method-less."""
+    ids = [sid for sid in session_ids if sid]
+    if not ids:
+        return {}
+    payments = await db.payment.find_many(
+        where={"sessionId": {"in": ids}}, order={"createdAt": "asc"}
+    )
+    by_session: dict = {}
+    for p in payments:
+        sid = getattr(p, "sessionId", None)
+        if not sid:
+            continue
+        current = by_session.get(sid)
+        if current is None or str(getattr(p, "status", "") or "") == "COMPLETED":
+            by_session[sid] = p
+    return by_session
 
 
 async def validate_family_member(db: Prisma, user_id: str, family_member_id: str | None):
@@ -225,7 +252,8 @@ async def get_sessions_for_patient(db: Prisma, patient_id: str, skip=0, limit=10
         include={"therapist": True, "familyMember": True},
     )
     total = await db.session.count(where=where)
-    return _enrich_sessions(sessions), total
+    payments = await _payments_for_sessions(db, [s.id for s in sessions])
+    return _enrich_sessions(sessions, payments), total
 
 
 async def get_sessions_for_therapist(db: Prisma, therapist_id: str, skip=0, limit=100):
@@ -242,7 +270,8 @@ async def get_sessions_for_therapist(db: Prisma, therapist_id: str, skip=0, limi
         },
     )
     total = await db.session.count(where=where)
-    return _enrich_sessions(sessions), total
+    payments = await _payments_for_sessions(db, [s.id for s in sessions])
+    return _enrich_sessions(sessions, payments), total
 
 
 async def get_all_sessions(db: Prisma, skip=0, limit=100):
@@ -252,12 +281,16 @@ async def get_all_sessions(db: Prisma, skip=0, limit=100):
         include={"therapist": True, "familyMember": True},
     )
     total = await db.session.count(where={"status": {"not": "PENDING_HOLD"}})
-    return _enrich_sessions(sessions), total
+    payments = await _payments_for_sessions(db, [s.id for s in sessions])
+    return _enrich_sessions(sessions, payments), total
 
 
 async def get_session(db: Prisma, session_id: str):
     session = await db.session.find_unique(where={"id": session_id}, include={"therapist": True, "familyMember": True})
-    return _enrich_session(session) if session else None
+    if not session:
+        return None
+    payments = await _payments_for_sessions(db, [session_id])
+    return _enrich_session(session, payments.get(session_id))
 
 
 async def update_session(db: Prisma, session_id: str, data: dict):
@@ -277,11 +310,54 @@ async def delete_session(db: Prisma, session_id: str):
     await db.session.delete(where={"id": session_id})
 
 
+async def _validate_slot_change(db: Prisma, session, new_date: str, new_time: str):
+    """Shared slot checks for any move of an existing session.
+
+    Returns an error string (``"CONFLICT"`` for a taken slot) or ``None`` when
+    the slot is usable. Used by both the patient's self-service reschedule and
+    the admin's approval of a therapist's reschedule request.
+    """
+    from datetime import datetime as dt
+
+    old_date_str = session.date.strftime("%Y-%m-%d")
+    if old_date_str == new_date and session.time == new_time:
+        return "New slot must be different from the current one"
+    if slot_is_past(new_date, new_time):
+        return "That time has already passed — please choose a later one."
+
+    conflict = await db.session.find_first(
+        where={
+            "therapistId": session.therapistId,
+            "date": dt.strptime(new_date, "%Y-%m-%d"),
+            "time": new_time,
+            "status": {"in": ["SCHEDULED", "IN_PROGRESS"]},
+            "id": {"not": session.id},
+        }
+    )
+    if conflict:
+        return "CONFLICT"
+
+    therapist = getattr(session, "therapist", None)
+    therapist_user_id = (
+        therapist.userId
+        if therapist and hasattr(therapist, "userId")
+        else session.therapistId
+    )
+    from app.services.availability import _generate_slots, _get_wh
+
+    wh = await _get_wh(db, therapist_user_id)
+    step = wh.get("sessionDuration", 60) + wh.get("breakDuration", 0)
+    valid_times = set(
+        _generate_slots(wh["start"], wh["end"], step, wh.get("sessionDuration", 60))
+    )
+    if new_time not in valid_times:
+        return "Invalid time slot for this therapist"
+    return None
+
+
 async def reschedule_session(
     db: Prisma, session_id: str, patient_id: str, new_date: str, new_time: str
 ):
-    from datetime import datetime as dt
-
     session = await db.session.find_unique(
         where={"id": session_id}, include={"therapist": True, "familyMember": True}
     )
@@ -292,36 +368,111 @@ async def reschedule_session(
     if session.status != "SCHEDULED":
         return None, "Only scheduled sessions can be rescheduled"
 
-    old_date_str = session.date.strftime("%Y-%m-%d")
-    if old_date_str == new_date and session.time == new_time:
-        return None, "New slot must be different from the current one"
-    if slot_is_past(new_date, new_time):
-        return None, "That time has already passed — please choose a later one."
+    error = await _validate_slot_change(db, session, new_date, new_time)
+    if error:
+        return None, error
 
-    conflict = await db.session.find_first(
-        where={
-            "therapistId": session.therapistId,
-            "date": dt.strptime(new_date, "%Y-%m-%d"),
-            "time": new_time,
-            "status": {"in": ["SCHEDULED", "IN_PROGRESS"]},
-            "id": {"not": session_id},
-        }
-    )
-    if conflict:
-        return None, "CONFLICT"
-
-    therapist_user_id = session.therapist.userId if session.therapist and hasattr(session.therapist, "userId") else session.therapistId
-    from app.services.availability import _get_wh, _generate_slots
-
-    wh = await _get_wh(db, therapist_user_id)
-    step = wh.get("sessionDuration", 60) + wh.get("breakDuration", 0)
-    valid_times = set(_generate_slots(wh["start"], wh["end"], step))
-    if new_time not in valid_times:
-        return None, "Invalid time slot for this therapist"
+    from datetime import datetime as dt
 
     updated = await db.session.update(
         where={"id": session_id},
         data={"date": dt.strptime(new_date, "%Y-%m-%d"), "time": new_time},
+        include={"therapist": True, "patient": True, "familyMember": True},
+    )
+    return _enrich_session(updated), None
+
+
+PENDING_REQUEST_STATUSES = ("RESCHEDULE_REQUESTED", "DECLINE_REQUESTED")
+
+
+def _request_reason(notes: str | None) -> str:
+    """The therapist's note is stored as ``"{reason}|..."``; take just the text."""
+    if not notes:
+        return ""
+    return notes.split("|")[0].strip()
+
+
+async def list_pending_requests(db: Prisma) -> list[dict]:
+    """Every session a therapist has asked admin to reschedule or decline."""
+    sessions = await db.session.find_many(
+        where={"status": {"in": list(PENDING_REQUEST_STATUSES)}},
+        order=[{"date": "asc"}, {"time": "asc"}],
+        include={"therapist": True, "patient": True},
+    )
+    items = []
+    for s in sessions:
+        therapist = getattr(s, "therapist", None)
+        patient = getattr(s, "patient", None)
+        items.append(
+            {
+                "id": s.id,
+                "patient": (getattr(patient, "name", None) or "") or "Patient",
+                "patientId": s.patientId,
+                "patientPhone": getattr(patient, "phone", None) or "",
+                "therapist": (getattr(therapist, "name", None) or "") or "Therapist",
+                "therapistId": s.therapistId,
+                "date": s.date.strftime("%Y-%m-%d") if s.date else "",
+                "time": s.time or "",
+                "sessionType": s.type or "",
+                "address": getattr(s, "address", None) or "",
+                "fee": getattr(s, "fee", 0) or 0,
+                "requestType": s.status,
+                "reason": _request_reason(getattr(s, "notes", None)),
+            }
+        )
+    return items
+
+
+async def resolve_session_request(
+    db: Prisma,
+    session_id: str,
+    action: str,
+    new_date: str | None = None,
+    new_time: str | None = None,
+):
+    """Approve or decline a therapist's reschedule/decline request.
+
+    * reschedule + approve -> move the visit to ``new_date``/``new_time``, confirm it
+    * reschedule + decline -> keep the original time, confirm it
+    * decline    + approve -> cancel the visit
+    * decline    + decline -> keep the visit confirmed
+
+    Returns ``(enriched_session, None)`` or ``(None, error)``.
+    """
+    from datetime import datetime as dt
+
+    session = await db.session.find_unique(
+        where={"id": session_id},
+        include={"therapist": True, "patient": True, "familyMember": True},
+    )
+    if not session:
+        return None, "NOT_FOUND"
+
+    request_type = session.status
+    if request_type not in PENDING_REQUEST_STATUSES:
+        return None, "NO_REQUEST"
+
+    if action == "approve" and request_type == "DECLINE_REQUESTED":
+        data = {"status": "CANCELLED"}
+    elif action == "approve":
+        # reschedule: a concrete new slot is required.
+        if not new_date or not new_time:
+            return None, "MISSING_SLOT"
+        error = await _validate_slot_change(db, session, new_date, new_time)
+        if error:
+            return None, error
+        data = {
+            "status": "SCHEDULED",
+            "date": dt.strptime(new_date, "%Y-%m-%d"),
+            "time": new_time,
+        }
+    else:
+        # Declining either request simply keeps the visit confirmed.
+        data = {"status": "SCHEDULED"}
+
+    updated = await db.session.update(
+        where={"id": session_id},
+        data=data,
         include={"therapist": True, "patient": True, "familyMember": True},
     )
     return _enrich_session(updated), None

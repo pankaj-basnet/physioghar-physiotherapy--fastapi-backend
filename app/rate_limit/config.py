@@ -54,6 +54,16 @@ class RateLimitConfig:
 DEFAULT_ENDPOINT_RULES: dict[str, RateLimitRule] = {
     "/api/v1/auth/login": RateLimitRule(limit=20, window=60),
     "/api/v1/auth/signup": RateLimitRule(limit=10, window=60),
+    # Sensitive credential flows get tighter limits than the 100/min default.
+    # 10/min still leaves room for retries (and OTP is additionally capped by a
+    # per-code attempt limit plus a 120s per-email resend cooldown).
+    "/api/v1/auth/send-otp": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/send-login-otp": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/verify-otp": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/login-otp": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/forgot-password": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/reset-password": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/change-password": RateLimitRule(limit=10, window=60),
     "/api/v1/sessions": RateLimitRule(limit=100, window=60),
     "/api/v1/admin/*": RateLimitRule(limit=500, window=60),
     "/api/v1/payments": RateLimitRule(limit=30, window=60),

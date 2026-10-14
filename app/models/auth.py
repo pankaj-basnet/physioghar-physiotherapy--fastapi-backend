@@ -1,4 +1,27 @@
-from pydantic import BaseModel, EmailStr, Field
+import re
+
+from pydantic import BaseModel, EmailStr, Field, field_validator
+
+PASSWORD_MIN_LENGTH = 8
+_PASSWORD_COMPLEXITY = (
+    (re.compile(r"[A-Z]"), "an uppercase letter"),
+    (re.compile(r"[a-z]"), "a lowercase letter"),
+    (re.compile(r"[0-9]"), "a number"),
+    (re.compile(r"[^A-Za-z0-9]"), "a special character"),
+)
+
+
+def validate_password_strength(value: str) -> str:
+    """Enforce the same policy the UI advertises, server-side, so the API
+    cannot be called directly to set a weak password."""
+    if len(value) < PASSWORD_MIN_LENGTH:
+        raise ValueError(
+            f"Password must be at least {PASSWORD_MIN_LENGTH} characters long"
+        )
+    missing = [label for pattern, label in _PASSWORD_COMPLEXITY if not pattern.search(value)]
+    if missing:
+        raise ValueError("Password must contain " + ", ".join(missing))
+    return value
 
 
 class VerificationDoc(BaseModel):
@@ -24,6 +47,15 @@ class SignupRequest(BaseModel):
     fee: float | None = None
     bio: str | None = None
     documents: list[VerificationDoc] | None = None
+
+    @field_validator("password")
+    @classmethod
+    def _check_signup_password(cls, value: str | None) -> str | None:
+        # Therapists may sign up without a password (a temp one is issued on
+        # approval), so an empty/None value is allowed here.
+        if value is None or value == "":
+            return value
+        return validate_password_strength(value)
 
 
 class LoginRequest(BaseModel):
@@ -64,6 +96,11 @@ class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: str
 
+    @field_validator("new_password")
+    @classmethod
+    def _check_new_password(cls, value: str) -> str:
+        return validate_password_strength(value)
+
 
 class DeleteAccountRequest(BaseModel):
     password: str | None = None
@@ -89,3 +126,8 @@ class ResetPasswordRequest(BaseModel):
     email: EmailStr
     code: str
     new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_reset_password(cls, value: str) -> str:
+        return validate_password_strength(value)

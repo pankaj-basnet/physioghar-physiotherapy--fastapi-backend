@@ -215,9 +215,20 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
     )
 
     today_photos = await profile_photos(db, [s.patientId for s in today_sessions_raw])
+    today_payment_map: dict = {}
+    today_ids = [s.id for s in today_sessions_raw]
+    if today_ids:
+        today_payments = await db.payment.find_many(
+            where={"sessionId": {"in": today_ids}},
+        )
+        for p in today_payments:
+            current = today_payment_map.get(p.sessionId)
+            if current is None or str(getattr(p, "status", "") or "") == "COMPLETED":
+                today_payment_map[p.sessionId] = p
     today_sessions = []
     for s in today_sessions_raw:
         photo, photo_thumb = patient_photo_links(today_photos.get(s.patientId), s.status)
+        payment = today_payment_map.get(s.id)
         today_sessions.append(
             {
                 "id": s.id,
@@ -232,6 +243,9 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
                 "landmark": getattr(s, "landmark", None),
                 "type": s.type,
                 "status": "Confirmed" if s.status == "SCHEDULED" else "Pending",
+                "fee": s.fee,
+                "paymentMethod": getattr(payment, "method", "") or "" if payment else "",
+                "paymentStatus": getattr(payment, "status", "") or "" if payment else "",
                 "patientPhoto": photo,
                 "patientPhotoThumb": photo_thumb,
             }

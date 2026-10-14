@@ -104,7 +104,9 @@ register_exception_handlers(app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
+    # Auth is a bearer token, not a cookie — credentialed CORS is never needed,
+    # and combining it with a wildcard origin would let any site send creds.
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

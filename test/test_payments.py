@@ -574,3 +574,71 @@ class TestEsewaFormCarriesWhatItSigns:
             "the signature must verify against the posted fields, which is the "
             "exact check eSewa performs"
         )
+
+
+class TestKhaltiVerifyBindsPayment:
+    """A completed pidx must not settle a *different* payment, and the settled
+    amount must match the payment's amount (Khalti reports paisa)."""
+
+    def _payment(self, amount=1500.0, ref="pidx-abc"):
+        return SimpleNamespace(id="payment-1", amount=amount, transactionRef=ref)
+
+    def _resp(self, payload):
+        return SimpleNamespace(status_code=200, content=b"ok", json=lambda: payload)
+
+    def _verify(self, payment, params, payload):
+        from app.services.payments.khalti import KhaltiGateway
+
+        client = SimpleNamespace(post=AsyncMock(return_value=self._resp(payload)))
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=client)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+
+        with patch(
+            "app.services.payments.khalti.settings.khalti_secret_key", "test-key"
+        ), patch(
+            "app.services.payments.khalti.httpx.AsyncClient", return_value=ctx
+        ):
+            return asyncio.run(KhaltiGateway().verify(MagicMock(), payment, params))
+
+    def test_a_foreign_pidx_cannot_settle_this_payment(self):
+        from app.services.payments.gateway import FAILED
+
+        result = self._verify(
+            self._payment(),
+            {"pidx": "pidx-of-a-cheap-payment"},
+            {"status": "Completed", "total_amount": 150000, "transaction_id": "t1"},
+        )
+        assert result.status == FAILED
+        assert "pidx" in (result.detail or "")
+
+    def test_a_smaller_amount_cannot_confirm_a_larger_payment(self):
+        from app.services.payments.gateway import FAILED
+
+        result = self._verify(
+            self._payment(amount=1500.0),
+            {"pidx": "pidx-abc"},
+            {"status": "Completed", "total_amount": 100, "transaction_id": "t1"},
+        )
+        assert result.status == FAILED
+
+    def test_a_matching_amount_completes(self):
+        from app.services.payments.gateway import COMPLETED
+
+        result = self._verify(
+            self._payment(amount=1500.0),
+            {"pidx": "pidx-abc"},
+            {"status": "Completed", "total_amount": 150000, "transaction_id": "t1"},
+        )
+        assert result.status == COMPLETED
+        assert result.ref == "t1"
+
+    def test_a_missing_amount_is_rejected(self):
+        from app.services.payments.gateway import FAILED
+
+        result = self._verify(
+            self._payment(amount=1500.0),
+            {"pidx": "pidx-abc"},
+            {"status": "Completed", "transaction_id": "t1"},
+        )
+        assert result.status == FAILED

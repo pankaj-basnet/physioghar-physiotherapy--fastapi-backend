@@ -12,6 +12,7 @@ from app import (
     notify_application_decided,
     notify_refund_decided,
     notify_refund_opened,
+    notify_request_resolved,
     pagination_params,
 )
 from app.services.email.notifications import (
@@ -34,6 +35,9 @@ from app.models.admin import (
     AdminPerformanceUpdate,
     AdminRecentActivity,
     AdminRejectRequest,
+    AdminRescheduleRequestData,
+    AdminRescheduleRequestListResponse,
+    AdminResolveRescheduleRequest,
     AdminTherapistCreatedResponse,
     AdminTherapistData,
     AdminTherapistListResponse,
@@ -118,6 +122,7 @@ from app.services.refund import (
     update_refund,
 )
 from app.services.activity_log import log_admin_activity, get_activity_logs
+from app.services.session import list_pending_requests, resolve_session_request
 from app.models.verification import (
     VerificationCreate,
     VerificationListResponse,
@@ -526,6 +531,83 @@ async def new_booking_count(
 
     count = await db.session.count(where=where)
     return {"count": count}
+
+
+@router.get(
+    "/sessions/pending-requests",
+    response_model=AdminRescheduleRequestListResponse,
+)
+async def list_pending_reschedule_requests(
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Sessions a therapist has asked admin to reschedule or decline."""
+    items = await list_pending_requests(db)
+    return AdminRescheduleRequestListResponse(
+        items=[AdminRescheduleRequestData(**item) for item in items],
+        total=len(items),
+    )
+
+
+@router.post("/sessions/{session_id}/resolve-request")
+async def resolve_reschedule_request(
+    session_id: str,
+    data: AdminResolveRescheduleRequest,
+    background_tasks: BackgroundTasks,
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Approve or decline a therapist's reschedule/decline request."""
+    if data.action not in ("approve", "decline"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="action must be 'approve' or 'decline'",
+        )
+
+    session = await get_or_404(db, "session", session_id)
+    request_type = session.status
+    if request_type not in ("RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This session has no pending request.",
+        )
+
+    updated, error = await resolve_session_request(
+        db,
+        session_id,
+        data.action,
+        new_date=data.newDate,
+        new_time=data.newTime,
+    )
+    if error == "MISSING_SLOT":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A new date and time are required to approve a reschedule.",
+        )
+    if error == "CONFLICT":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That time slot is already booked — please choose another.",
+        )
+    if error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
+
+    await log_admin_activity(
+        db,
+        _.id,
+        "RESOLVE_SESSION_REQUEST",
+        "Session",
+        session_id,
+        {"requestType": request_type, "action": data.action},
+    )
+    background_tasks.add_task(
+        notify_request_resolved,
+        db,
+        session_id,
+        request_type=request_type,
+        approved=data.action == "approve",
+    )
+    return updated
 
 
 @router.get("/complaints/new-count")
