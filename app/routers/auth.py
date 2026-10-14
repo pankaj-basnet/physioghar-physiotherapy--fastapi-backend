@@ -1,3 +1,5 @@
+import hmac
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from datetime import datetime, timezone
 from prisma import Prisma
@@ -94,10 +96,8 @@ async def send_login_otp(
 ):
     existing = await db.user.find_unique(where={"email": data.email})
     if not existing:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No account found with this email",
-        )
+        # Generic response so callers cannot probe for registered emails.
+        return {"message": "OTP sent successfully", "resend_after": 120}
 
     result = await create_otp(db, email=data.email, name=data.name or existing.name, purpose="login")
     if not result["created"]:
@@ -323,10 +323,9 @@ async def forgot_password(
 ):
     existing = await db.user.find_unique(where={"email": data.email})
     if not existing:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No account found with this email",
-        )
+        # Never disclose whether an address is registered: behave exactly like a
+        # successful request without touching the DB or sending mail.
+        return {"message": "OTP sent successfully", "resend_after": 120}
 
     result = await create_otp(
         db, email=data.email, name=data.name or existing.name, purpose="password_reset"
@@ -348,24 +347,36 @@ async def forgot_password(
 
 @router.post("/reset-password", status_code=status.HTTP_204_NO_CONTENT)
 async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db)):
+    # A reset must never reveal whether an email exists, and the submitted code
+    # must be checked against a *fresh* OTP -- not against any historic
+    # "verified" record, which previously authorized unlimited resets forever.
+    invalid = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Invalid or expired verification code",
+    )
+
     existing = await db.user.find_unique(where={"email": data.email})
     if not existing:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No account found with this email",
-        )
+        raise invalid
 
-    last_otp = await db.emailverification.find_first(
+    record = await db.emailverification.find_first(
         where={"email": data.email, "purpose": "password_reset", "used": True},
         order={"createdAt": "desc"},
     )
-    if not last_otp:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email not verified. Please verify your email first.",
-        )
+    if (
+        record is None
+        or record.expiresAt < datetime.now(timezone.utc)
+        or not hmac.compare_digest(record.code, data.code)
+    ):
+        raise invalid
 
-    await update_user(db, existing.id, {"password": hash_password(data.new_password)})
+    # Consume the code: one verification authorizes exactly one reset.
+    await db.emailverification.delete(where={"id": record.id})
+    await update_user(
+        db,
+        existing.id,
+        {"password": hash_password(data.new_password), "mustChangePassword": False},
+    )
 
 
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)

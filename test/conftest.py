@@ -1,3 +1,9 @@
+import os
+
+# Settings() fails closed on a placeholder SECRET_KEY. Provide a test-only value
+# before importing anything that constructs it (env vars beat the .env file).
+os.environ.setdefault("SECRET_KEY", "pytest-only-secret-not-for-production-0123456789abcdef")
+
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace

@@ -4,11 +4,12 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
-    ports:
-      - "5432:5432"
+    # Not published to the host — the API reaches it over the internal network.
+    expose:
+      - "5432"
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (no default)}
       POSTGRES_DB: sahayatri_physio
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -27,7 +28,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/sahayatri_physio"
+      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/sahayatri_physio"
       UVICORN_RELOAD: "false"
     depends_on:
       db:
@@ -41,8 +42,10 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    ports:
-      - "6379:6379"
+    # Not published to the host — Redis has no auth, so it must stay internal
+    # (the API talks to it over the compose network).
+    expose:
+      - "6379"
     command: redis-server --appendonly yes --appendfsync everysec  --save 60 1000
     volumes:
       - redis-data:/data

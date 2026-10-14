@@ -1,7 +1,21 @@
 import json
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings
+
+# Values that are shipped in docs/examples and must never be trusted as a real
+# signing key. If one is in use the app refuses to start rather than allowing
+# anyone who read the repo to forge tokens.
+_PLACEHOLDER_SECRETS = {
+    "super-secret-key-change-in-production",
+    "your-secret-key-here",
+    "changeme",
+    "change-me",
+    "secret",
+    "password",
+}
+_MIN_SECRET_LENGTH = 16
+_ALLOWED_ALGORITHMS = {"HS256", "HS384", "HS512"}
 
 
 class Settings(BaseSettings):
@@ -72,6 +86,33 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+
+    @field_validator("secret_key")
+    @classmethod
+    def _validate_secret_key(cls, value: str) -> str:
+        secret = (value or "").strip()
+        if (
+            not secret
+            or secret.lower() in _PLACEHOLDER_SECRETS
+            or len(secret) < _MIN_SECRET_LENGTH
+        ):
+            raise ValueError(
+                "SECRET_KEY must be a strong, unique value "
+                f"(at least {_MIN_SECRET_LENGTH} characters, not a known "
+                "placeholder). Generate one with:\n"
+                '  python -c "import secrets; print(secrets.token_urlsafe(48))"'
+            )
+        return secret
+
+    @field_validator("algorithm")
+    @classmethod
+    def _validate_algorithm(cls, value: str) -> str:
+        algorithm = (value or "").strip().upper()
+        if algorithm not in _ALLOWED_ALGORITHMS:
+            raise ValueError(
+                f"ALGORITHM must be one of {sorted(_ALLOWED_ALGORITHMS)}, got {value!r}"
+            )
+        return algorithm
 
     @property
     def cors_origin_list(self) -> list[str]:

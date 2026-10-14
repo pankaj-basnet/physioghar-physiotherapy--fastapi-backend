@@ -10,6 +10,10 @@ from app.config import settings
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
+# A valid bcrypt hash used only so a "user not found" login costs the same as a
+# real password check (anti-enumeration). The plaintext is irrelevant.
+_DUMMY_PASSWORD_HASH = "$2b$12$LJ3m4ys3Lk0TSwHlOR./YuVF4vj4G.hC3sVJfFJkVixRClvD1zBWe"
+
 
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
@@ -116,7 +120,13 @@ async def create_therapist_signup(db: Prisma, user, data: dict) -> dict:
 
 async def authenticate_user(db: Prisma, email: str, password: str):
     user = await db.user.find_unique(where={"email": email})
-    if not user or not verify_password(password, user.password):
+    if not user:
+        # Always run one bcrypt comparison so a missing account and a wrong
+        # password take the same time (defends against timing-based user
+        # enumeration). The hash below is a valid bcrypt hash of a random value.
+        verify_password(password, _DUMMY_PASSWORD_HASH)
+        return None
+    if not verify_password(password, user.password):
         return None
     return user
 

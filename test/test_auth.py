@@ -365,7 +365,7 @@ class TestChangePassword:
 
         response = patient_client.post(
             "/api/v1/auth/change-password",
-            json={"current_password": "secret123", "new_password": "newpass456"},
+            json={"current_password": "secret123", "new_password": "Newpass456!"},
         )
 
         assert response.status_code == 204
@@ -376,11 +376,88 @@ class TestChangePassword:
     def test_change_password_wrong_current(self, patient_client):
         response = patient_client.post(
             "/api/v1/auth/change-password",
-            json={"current_password": "wrongpass", "new_password": "newpass456"},
+            json={"current_password": "wrongpass", "new_password": "Newpass456!"},
         )
 
         assert response.status_code == 400
         assert "incorrect" in response.text
+
+    def test_change_password_rejects_weak_new_password(self, patient_client):
+        response = patient_client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": "secret123", "new_password": "weak"},
+        )
+
+        assert response.status_code == 422
+
+
+class TestResetPassword:
+    """The reset endpoint must actually check the submitted code against a
+    fresh, unused OTP — not authorize off any historic 'verified' record."""
+
+    def _record(self, code="654321", *, expired=False):
+        return SimpleNamespace(
+            id="otp-reset-1",
+            email="patient@test.com",
+            code=code,
+            purpose="password_reset",
+            used=True,
+            attempts=0,
+            createdAt=NOW,
+            expiresAt=NOW - timedelta(minutes=1) if expired else NOW + timedelta(minutes=5),
+        )
+
+    def test_requires_matching_code(self, client, mock_db):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.emailverification.find_first.return_value = self._record()
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "000000", "new_password": "Newpass456!"},
+        )
+
+        assert response.status_code == 400
+        mock_db.user.update.assert_not_awaited()
+        mock_db.emailverification.delete.assert_not_awaited()
+
+    def test_valid_code_resets_and_consumes_the_otp(self, client, mock_db):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.emailverification.find_first.return_value = self._record(code="654321")
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "654321", "new_password": "Newpass456!"},
+        )
+
+        assert response.status_code == 204
+        mock_db.emailverification.delete.assert_awaited_once_with(
+            where={"id": "otp-reset-1"}
+        )
+        update_data = mock_db.user.update.await_args.kwargs["data"]
+        assert update_data["mustChangePassword"] is False
+
+    def test_expired_code_is_rejected(self, client, mock_db):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.emailverification.find_first.return_value = self._record(expired=True)
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "654321", "new_password": "Newpass456!"},
+        )
+
+        assert response.status_code == 400
+        mock_db.user.update.assert_not_awaited()
+
+    def test_unknown_email_stays_generic(self, client, mock_db):
+        mock_db.user.find_unique.return_value = None
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "nobody@test.com", "code": "654321", "new_password": "Newpass456!"},
+        )
+
+        assert response.status_code == 400
+        assert "No account" not in response.text
 
 
 class TestDeleteAccount:

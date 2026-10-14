@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Q
 from prisma import Prisma
 from prisma.enums import Role
 
-from app import get_current_user, get_db, settings
+from app import get_current_user, get_db, get_optional_user, settings
 from app.database import db
 from app.services.photo_policy import HIDDEN_STATUSES
 from app.media import (
@@ -221,7 +221,7 @@ async def serve_application_file(
     session = _validate_application_session(session)
     file_path = (APPLICATIONS_ROOT / session / filename).resolve()
 
-    if not str(file_path).startswith(str(APPLICATIONS_ROOT.resolve())):
+    if not file_path.is_relative_to(APPLICATIONS_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if not file_path.is_file():
@@ -230,40 +230,70 @@ async def serve_application_file(
     return serve_upload_response(file_path, filename)
 
 
+async def _therapist_may_view_patient_reports(
+    db: Prisma, user, patient_user_id: str
+) -> bool:
+    """A therapist may read a patient's report files only when they have a real
+    (non-cancelled) booking with them — mirroring the patient-photo policy.
+    Admins and the patient themselves are handled by the caller."""
+    therapist = await db.therapist.find_unique(where={"userId": user.id})
+    if therapist is None:
+        return False
+    booked = await db.session.count(
+        where={
+            "therapistId": therapist.id,
+            "patientId": patient_user_id,
+            "status": {"notIn": list(HIDDEN_STATUSES)},
+        }
+    )
+    return booked > 0
+
+
 @router.get("/{patient_id}/{filename}")
 async def serve_file(
     patient_id: str,
     filename: str,
-    token: str = Query(...),
+    token: str | None = Query(
+        None,
+        description="Deprecated: send the JWT in the Authorization header instead.",
+    ),
+    current_user=Depends(get_optional_user),
 ):
-    try:
-        payload = jwt.decode(
-            token,
-            settings.secret_key,
-            algorithms=[settings.algorithm],
-            issuer=settings.jwt_issuer,
-            audience=settings.jwt_audience,
-        )
-        user_id: str | None = payload.get("sub")
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+    # Prefer the Authorization header (a header is never logged or leaked via
+    # Referer the way a query string is). The ?token= form is kept only for
+    # older clients and can be removed once none send it.
+    user = current_user
+    if user is None and token:
+        try:
+            payload = jwt.decode(
+                token,
+                settings.secret_key,
+                algorithms=[settings.algorithm],
+                issuer=settings.jwt_issuer,
+                audience=settings.jwt_audience,
+            )
+            user_id: str | None = payload.get("sub")
+            user = await db.user.find_unique(where={"id": user_id}) if user_id else None
+        except JWTError:
+            user = None
 
-    user = await db.user.find_unique(where={"id": user_id})
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid token")
 
     patient_id = _sanitize_id(patient_id)
     file_path = (REPORTS_ROOT / patient_id / filename).resolve()
 
-    if not str(file_path).startswith(str(REPORTS_ROOT.resolve())):
+    if not file_path.is_relative_to(REPORTS_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
     if user.role == Role.PATIENT and user.id != patient_id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if user.role == Role.THERAPIST and not await _therapist_may_view_patient_reports(
+        db, user, patient_id
+    ):
         raise HTTPException(status_code=403, detail="Access denied")
 
     return serve_upload_response(file_path, filename)
@@ -278,7 +308,7 @@ async def serve_therapist_file(
     therapist_id = _sanitize_id(therapist_id)
     file_path = (THERAPISTS_ROOT / therapist_id / filename).resolve()
 
-    if not str(file_path).startswith(str(THERAPISTS_ROOT.resolve())):
+    if not file_path.is_relative_to(THERAPISTS_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
 
     _ensure_thumb(file_path)
@@ -620,7 +650,7 @@ async def serve_patient_file(
     patient_id = _sanitize_id(patient_id)
     file_path = (PATIENTS_ROOT / patient_id / filename).resolve()
 
-    if not str(file_path).startswith(str(PATIENTS_ROOT.resolve())):
+    if not file_path.is_relative_to(PATIENTS_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if not await _may_view_patient_photo(db, current_user, patient_id):
@@ -681,7 +711,7 @@ async def serve_evidence_file(
     session = _validate_application_session(session)
     file_path = (EVIDENCE_ROOT / session / filename).resolve()
 
-    if not str(file_path).startswith(str(EVIDENCE_ROOT.resolve())):
+    if not file_path.is_relative_to(EVIDENCE_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if not file_path.is_file():
