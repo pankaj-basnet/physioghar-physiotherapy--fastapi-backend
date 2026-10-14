@@ -65,7 +65,11 @@ rows with `readAt == null` for that user.
 | `SESSION_NEW_BOOKING` | **Therapist** | Same event, the other side of it. | `SESSION` / session id |
 | `SESSION_RESCHEDULED` | **Both** (separate rows, different copy) | `PATCH /sessions/{id}/reschedule` — the patient moved the slot. | `SESSION` / session id |
 | `SESSION_RESCHEDULE_REQUESTED` | **The party who did not ask** | `PUT /sessions/{id}` sets status `RESCHEDULE_REQUESTED`. | `SESSION` / session id |
+| `SESSION_RESCHEDULE_APPROVED` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a reschedule; the visit is moved to the new slot. | `SESSION` / session id |
+| `SESSION_RESCHEDULE_DECLINED` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` declines a reschedule; the visit keeps its time. | `SESSION` / session id |
 | `SESSION_DECLINE_REQUESTED` | **Therapist only** | `PUT /sessions/{id}` sets status `DECLINE_REQUESTED`. | `SESSION` / session id |
+| `SESSION_DECLINE_APPROVED` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a decline; the visit is cancelled. | `SESSION` / session id |
+| `SESSION_DECLINE_DECLINED` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
 | `SESSION_CANCELLED` | **Both** (separate rows, different copy) | `PUT /sessions/{id}` sets status `CANCELLED`, or `DELETE /sessions/{id}`. | `SESSION` / session id |
 | `SESSION_COMPLETED` | **Therapist always; patient only when they cannot rate** | `PUT /sessions/{id}` sets status `COMPLETED`. | `SESSION` / session id |
 | `SESSION_RATE_REQUEST` | **Patient** | Same event, when no review of that therapist exists yet. | `SESSION` / session id |

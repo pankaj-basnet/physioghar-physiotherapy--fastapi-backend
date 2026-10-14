@@ -253,14 +253,12 @@ async def update_session_by_id(
     new_status = data.model_dump(exclude_none=True).get("status")
     if new_status:
         from app.services.notification import log_admin_notification
-        from app.services.session import _enrich_session
-        # A real Prisma row always *has* `patient` (None unless included), so
-        # the old `hasattr` branch handed a model object to `.get()` and every
-        # status change 500'd. `_enrich_session` flattens either shape, and the
-        # names it produces are the same ones the branch was reaching for.
-        enriched = _enrich_session(session)
-        patient_name = enriched.get("patientName") or "Unknown"
-        therapist_name = enriched.get("therapistName") or "Unknown"
+        # `update_session` already returns the enriched row (relations included),
+        # so its names are the reliable ones. `session` from `get_or_404` has no
+        # `patient`/`therapist` loaded, so enriching it yielded "" for both and
+        # every admin feed message read "... for Unknown's session with Unknown".
+        patient_name = updated.get("patientName") or "Unknown"
+        therapist_name = updated.get("therapistName") or "Unknown"
         if new_status == "CANCELLED":
             await log_admin_notification(
                 db,

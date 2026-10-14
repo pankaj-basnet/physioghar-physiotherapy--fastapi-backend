@@ -240,6 +240,35 @@ class RemoveFromTeamRequest(BaseModel):
     reason: str = ""
 
 
+class AdminRescheduleRequestData(BaseModel):
+    id: str
+    patient: str
+    patientId: str
+    patientPhone: str = ""
+    therapist: str
+    therapistId: str
+    date: str
+    time: str
+    sessionType: str
+    address: str = ""
+    fee: float = 0
+    # RESCHEDULE_REQUESTED or DECLINE_REQUESTED
+    requestType: str
+    reason: str = ""
+
+
+class AdminRescheduleRequestListResponse(BaseModel):
+    items: list[AdminRescheduleRequestData]
+    total: int
+
+
+class AdminResolveRescheduleRequest(BaseModel):
+    # "approve" or "decline"
+    action: str
+    newDate: str | None = None
+    newTime: str | None = None
+
+
 class AdminCreateTherapistRequest(BaseModel):
     name: str
     email: str

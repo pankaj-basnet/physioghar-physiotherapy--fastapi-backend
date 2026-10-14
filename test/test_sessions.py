@@ -1,9 +1,10 @@
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from .conftest import MOCK_SESSION, MOCK_THERAPIST_PROFILE
+from .conftest import MOCK_PATIENT, MOCK_SESSION, MOCK_THERAPIST_PROFILE
 
 SESSION_CREATE_DATA = {
     "therapistId": "therapist-1",
@@ -137,6 +138,180 @@ class TestUpdateSession:
         )
 
         assert response.status_code == 404
+
+    def test_reschedule_request_admin_feed_names_the_two_people(
+        self, patient_client, mock_db
+    ):
+        """The admin feed must say who, not "Unknown".
+
+        `get_or_404` loads the session without relations, so enriching *that*
+        row yields empty names and the feed read
+        "Reschedule requested for Unknown's session with Unknown". The row
+        `update_session` returns has the relations included; its names are the
+        ones that must reach the admin notification.
+        """
+        # The lookup carries no relations (the bug's trigger) ...
+        mock_db.session.find_unique.return_value = MOCK_SESSION
+        # ... but the update returns the fully-enriched row.
+        fields = vars(MOCK_SESSION).copy()
+        fields.update(
+            status="RESCHEDULE_REQUESTED",
+            therapist=MOCK_THERAPIST_PROFILE,
+            patient=MOCK_PATIENT,
+        )
+        mock_db.session.update.return_value = SimpleNamespace(**fields)
+
+        response = patient_client.put(
+            "/api/v1/sessions/session-1", json={"status": "RESCHEDULE_REQUESTED"}
+        )
+
+        assert response.status_code == 200
+        message = mock_db.adminnotification.create.await_args.kwargs["data"]["message"]
+        assert "Test Patient" in message
+        assert "Dr. Therapist" in message
+        assert "Unknown" not in message
+
+
+def _pending_session(status="RESCHEDULE_REQUESTED", notes="Need to move|"):
+    fields = vars(MOCK_SESSION).copy()
+    fields.update(
+        status=status,
+        notes=notes,
+        date=datetime(2099, 7, 1),
+        therapist=MOCK_THERAPIST_PROFILE,
+        patient=MOCK_PATIENT,
+    )
+    return SimpleNamespace(**fields)
+
+
+def _confirmed_session():
+    fields = vars(MOCK_SESSION).copy()
+    fields.update(
+        status="SCHEDULED",
+        date=datetime(2099, 7, 2),
+        time="11:00",
+        therapist=MOCK_THERAPIST_PROFILE,
+        patient=MOCK_PATIENT,
+    )
+    return SimpleNamespace(**fields)
+
+
+class TestPendingRequests:
+    def test_lists_both_request_types_with_names(self, admin_client, mock_db):
+        mock_db.session.find_many.return_value = [
+            _pending_session("RESCHEDULE_REQUESTED"),
+            _pending_session("DECLINE_REQUESTED", notes="Cannot make it|"),
+        ]
+
+        response = admin_client.get("/api/v1/admin/sessions/pending-requests")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total"] == 2
+        assert body["items"][0]["patient"] == "Test Patient"
+        assert body["items"][0]["therapist"] == "Dr. Therapist"
+        assert body["items"][0]["requestType"] == "RESCHEDULE_REQUESTED"
+        assert body["items"][0]["reason"] == "Need to move"
+        assert body["items"][1]["reason"] == "Cannot make it"
+
+    def test_non_admin_forbidden(self, patient_client, mock_db):
+        response = patient_client.get("/api/v1/admin/sessions/pending-requests")
+        assert response.status_code == 403
+
+
+class TestResolveRequest:
+    def _setup(self, mock_db, session):
+        mock_db.session.find_unique.return_value = session
+        mock_db.session.find_first.return_value = None
+        mock_db.setting.find_unique.return_value = None
+        mock_db.session.update.return_value = _confirmed_session()
+
+    def test_approve_reschedule_moves_the_slot(self, admin_client, mock_db):
+        self._setup(mock_db, _pending_session("RESCHEDULE_REQUESTED"))
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "approve", "newDate": "2099-07-02", "newTime": "11:00"},
+        )
+
+        assert response.status_code == 200
+        data = mock_db.session.update.await_args.kwargs["data"]
+        assert data["status"] == "SCHEDULED"
+        assert data["time"] == "11:00"
+
+    def test_decline_reschedule_keeps_original_time(self, admin_client, mock_db):
+        self._setup(mock_db, _pending_session("RESCHEDULE_REQUESTED"))
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "decline"},
+        )
+
+        assert response.status_code == 200
+        data = mock_db.session.update.await_args.kwargs["data"]
+        assert data == {"status": "SCHEDULED"}
+
+    def test_approve_decline_request_cancels(self, admin_client, mock_db):
+        self._setup(mock_db, _pending_session("DECLINE_REQUESTED"))
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "approve"},
+        )
+
+        assert response.status_code == 200
+        assert mock_db.session.update.await_args.kwargs["data"] == {"status": "CANCELLED"}
+
+    def test_approve_reschedule_requires_a_new_slot(self, admin_client, mock_db):
+        self._setup(mock_db, _pending_session("RESCHEDULE_REQUESTED"))
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "approve"},
+        )
+
+        assert response.status_code == 400
+        mock_db.session.update.assert_not_awaited()
+
+    def test_conflicting_slot_returns_409(self, admin_client, mock_db):
+        self._setup(mock_db, _pending_session("RESCHEDULE_REQUESTED"))
+        mock_db.session.find_first.return_value = _confirmed_session()
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "approve", "newDate": "2099-07-02", "newTime": "11:00"},
+        )
+
+        assert response.status_code == 409
+        mock_db.session.update.assert_not_awaited()
+
+    def test_no_pending_request_returns_400(self, admin_client, mock_db):
+        self._setup(mock_db, _confirmed_session())
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "approve"},
+        )
+
+        assert response.status_code == 400
+
+    def test_bad_action_returns_400(self, admin_client, mock_db):
+        self._setup(mock_db, _pending_session("RESCHEDULE_REQUESTED"))
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "maybe"},
+        )
+
+        assert response.status_code == 400
+
+    def test_non_admin_forbidden(self, patient_client, mock_db):
+        response = patient_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "approve"},
+        )
+
+        assert response.status_code == 403
 
 
 class TestDeleteSession:

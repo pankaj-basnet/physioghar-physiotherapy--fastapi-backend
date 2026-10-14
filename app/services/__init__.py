@@ -30,7 +30,9 @@ from app.services.session import (
     get_session,
     get_sessions_for_patient,
     get_sessions_for_therapist,
+    list_pending_requests,
     reschedule_session,
+    resolve_session_request,
     update_session,
 )
 from app.services.product import (
@@ -108,6 +110,7 @@ from app.services.notification_events import (
     notify_session_completed,
     notify_session_rescheduled,
     notify_session_status_change,
+    notify_request_resolved,
     notify_once,
     safe_notify,
 )
