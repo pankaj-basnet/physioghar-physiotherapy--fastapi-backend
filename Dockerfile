@@ -13,6 +13,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV PRISMA_HOME_DIR=/app/.cache/prisma-python
 ENV npm_config_cache=/app/.cache/npm
 
+# Network resilience for dependency downloads during the build. uv's default
+# 30s HTTP timeout is easy to exceed on slow/flaky links (a stalled wheel
+# extraction aborts the entire image build), so raise it and retry, and lower
+# download concurrency to reduce socket pressure.
+ENV UV_HTTP_TIMEOUT=300 \
+    UV_HTTP_RETRIES=5 \
+    UV_CONCURRENT_DOWNLOADS=10
+
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
@@ -40,6 +48,12 @@ RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuse
 ENV PRISMA_HOME_DIR=/app/.cache/prisma-python
 ENV PATH="/app/.venv/bin:$PATH"
 ENV UVICORN_RELOAD=false
+
+# Same resilience as the builder: `uv run` at container start (prisma generate,
+# migrate) may still touch the index if the environment needs a sync.
+ENV UV_HTTP_TIMEOUT=300 \
+    UV_HTTP_RETRIES=5 \
+    UV_CONCURRENT_DOWNLOADS=10
 
 COPY --from=builder --chown=appuser:appuser /app /app
 
