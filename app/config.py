@@ -1,7 +1,7 @@
 import json
 
 from pydantic import AliasChoices, Field, field_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Values that are shipped in docs/examples and must never be trusted as a real
 # signing key. If one is in use the app refuses to start rather than allowing
@@ -19,7 +19,19 @@ _ALLOWED_ALGORITHMS = {"HS256", "HS384", "HS512"}
 
 
 class Settings(BaseSettings):
+    # extra="forbid" surfaces typos in env keys instead of silently ignoring
+    # them. The same `.env` also feeds docker-compose, so any key compose
+    # needs (e.g. POSTGRES_PASSWORD) must be declared below or the app refuses
+    # to start.
+    model_config = SettingsConfigDict(env_file=".env", extra="forbid")
+
     database_url: str = "postgresql://postgres:postgres@localhost:5432/physioversecore"
+
+    # Used by docker-compose to provision Postgres and assemble DATABASE_URL.
+    # The app itself never reads it, but it lives in the shared `.env`, so it
+    # is declared here to satisfy the strict extra="forbid" validation above.
+    postgres_password: str = ""
+
     secret_key: str = "super-secret-key-change-in-production"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440
@@ -83,9 +95,6 @@ class Settings(BaseSettings):
     connectips_app_password: str = ""
     connectips_pfx_path: str = ""
     connectips_pfx_password: str = ""
-
-    class Config:
-        env_file = ".env"
 
     @field_validator("secret_key")
     @classmethod

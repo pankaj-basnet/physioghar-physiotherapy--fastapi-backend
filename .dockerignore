@@ -1,0 +1,27 @@
+# Local environment / secrets — injected at runtime via docker-compose `env_file`,
+# never baked into the image. Keep the template for reference.
+.env
+.env.*
+!.env.example
+
+# Version control / editor
+.git
+.gitignore
+.DS_Store
+
+# Python virtualenv & bytecode (the builder creates its own at /app/.venv)
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Test / lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# App data & build caches
+Upload/
+.cache/
