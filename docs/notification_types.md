@@ -70,7 +70,10 @@ rows with `readAt == null` for that user.
 | `SESSION_DECLINE_REQUESTED` | **Therapist only** | `PUT /sessions/{id}` sets status `DECLINE_REQUESTED`. | `SESSION` / session id |
 | `SESSION_DECLINE_APPROVED` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a decline; the visit is cancelled. | `SESSION` / session id |
 | `SESSION_DECLINE_DECLINED` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
-| `SESSION_CANCELLED` | **Both** (separate rows, different copy) | `PUT /sessions/{id}` sets status `CANCELLED`, or `DELETE /sessions/{id}`. | `SESSION` / session id |
+4. **Report the length** — admin analytics now include average actual vs planned
+   minutes and timed visit count (Phase 3). A scheduled cron job is still
+   optional: the opportunistic sweep already closes forgotten visits at the
+   8-hour cap. | Both | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
 | `SESSION_COMPLETED` | **Therapist always; patient only when they cannot rate** | `PUT /sessions/{id}` sets status `COMPLETED`. | `SESSION` / session id |
 | `SESSION_RATE_REQUEST` | **Patient** | Same event, when no review of that therapist exists yet. | `SESSION` / session id |
 
@@ -79,10 +82,9 @@ Notes:
 * `SESSION_DECLINE_REQUESTED` is an acknowledgement to the therapist, not a
   warning to the patient. The patient hears nothing until the decision lands as
   a `SESSION_CANCELLED`.
-* On completion the patient gets **either** `SESSION_RATE_REQUEST` **or**
-  `SESSION_COMPLETED`, never both. `POST /reviews` rejects a second review of
-  the same therapist, so the prompt is only sent while it would still work.
-* `SCHEDULED` and `IN_PROGRESS` transitions are deliberately silent.
+* `SCHEDULED` is deliberately silent (the booking is already announced). `IN_PROGRESS` is
+  now announced to the patient when the therapist starts the visit. `COMPLETED`
+  and cancellations still follow the rules below.
 
 ### Money
 

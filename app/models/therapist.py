@@ -178,6 +178,14 @@ class TodaySessionData(BaseModel):
     landmark: str | None = None
     type: str
     status: str
+    # The raw SessionStatus alongside the display label above, so the therapist
+    # UI can tell a running visit from one that has not begun yet.
+    statusCode: str = ""
+    # The visit's timer, as on SessionResponse.
+    startedAt: datetime | None = None
+    endedAt: datetime | None = None
+    durationMinutes: int | None = None
+    plannedMinutes: int | None = None
     # The patient's photo and its 256px square, for the schedule row. Null when
     # they have none.
     patientPhoto: str | None = None

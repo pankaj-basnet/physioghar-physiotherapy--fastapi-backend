@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from prisma import Prisma
 from prisma.enums import Role
@@ -9,6 +11,7 @@ from app import (
     notify_session_booked,
     notify_session_cancelled,
     notify_session_rescheduled,
+    notify_session_started,
     notify_session_status_change,
     award_referral_for_session,
     PaginationParams,
@@ -19,6 +22,8 @@ from app import (
     SessionUpdate,
     create_session,
     delete_session,
+    end_session,
+    get_active_session,
     get_all_sessions,
     get_current_user,
     get_db,
@@ -29,6 +34,7 @@ from app import (
     get_therapist_by_user,
     pagination_params,
     reschedule_session,
+    start_session,
     update_session,
 )
 
@@ -52,6 +58,103 @@ FINAL_STATUSES = {"COMPLETED", "CANCELLED"}
 
 def _status_text(value) -> str:
     return str(getattr(value, "value", value) or "")
+
+
+def _field(row, name, default=None):
+    """A field from an enriched session dict or a Prisma row."""
+    if isinstance(row, dict):
+        return row.get(name, default)
+    return getattr(row, name, default)
+
+
+async def _run_status_follow_ups(
+    db: Prisma,
+    session_id: str,
+    updated,
+    *,
+    new_status: str | None,
+    previous_status: str,
+    actor_user_id: str | None,
+    background_tasks: BackgroundTasks,
+) -> None:
+    """Everything that must follow a status write, wherever it came from.
+
+    ``PUT /sessions/{id}`` and ``POST /sessions/{id}/end`` both land here, so a
+    visit ended through the timer settles its cash, pays the referral, and
+    notifies the patient exactly as a status edit always did. Nothing happens
+    unless the status actually moved.
+    """
+    if not new_status:
+        return
+    new_status = _status_text(new_status).upper()
+    previous = _status_text(previous_status)
+    if new_status == previous:
+        # A re-save is not a transition: no feed entry, no second payout.
+        return
+
+    from app.services.notification import log_admin_notification
+
+    # `update_session`/`_timer_session` already return the enriched row
+    # (relations included), so its names are the reliable ones. `session` from
+    # `get_or_404` has no `patient`/`therapist` loaded, so enriching it yielded
+    # "" for both and every admin feed message read "Unknown's session".
+    patient_name = _field(updated, "patientName") or "Unknown"
+    therapist_name = _field(updated, "therapistName") or "Unknown"
+    if new_status == "CANCELLED":
+        await log_admin_notification(
+            db,
+            category="booking",
+            message=f"Booking cancelled — {patient_name} with {therapist_name}",
+            action_type="booking",
+            action_id=session_id,
+        )
+    elif new_status == "RESCHEDULE_REQUESTED":
+        await log_admin_notification(
+            db,
+            category="reschedule",
+            message=f"Reschedule requested for {patient_name}'s session with {therapist_name}",
+            action_type="booking",
+            action_id=session_id,
+        )
+
+    background_tasks.add_task(
+        notify_session_status_change,
+        db,
+        session_id,
+        new_status=new_status,
+        previous_status=previous,
+        actor_user_id=actor_user_id,
+    )
+
+    # Cash collected at the visit, or an unpaid booking that will never be
+    # paid: the session's pending payments follow its status.
+    if new_status in ("COMPLETED", "CANCELLED") and previous != new_status:
+        for payment_id in await after_status_change(db, session_id, new_status):
+            background_tasks.add_task(notify_payment_received, db, payment_id)
+
+    # Referral points pay out on a *completed* session, not a booked one --
+    # book-then-cancel would otherwise be free money. Only on the transition,
+    # so re-saving a completed session cannot pay twice (the ledger's
+    # idempotency key is the backstop).
+    if new_status == "COMPLETED" and previous != "COMPLETED":
+        patient_id = _field(updated, "patientId")
+        if patient_id:
+            awarded = await award_referral_for_session(
+                db,
+                SimpleNamespace(id=session_id, patientId=patient_id),
+            )
+            for user_id, row in awarded:
+                background_tasks.add_task(
+                    notify_referral_rewarded,
+                    db,
+                    user_id,
+                    row.delta,
+                    transaction_id=getattr(row, "id", None),
+                )
+    elif new_status == "CANCELLED" and previous == "COMPLETED":
+        # A completed session that is later cancelled or refunded takes its
+        # award with it.
+        await reverse_for_session(db, session_id, "Session cancelled after completion")
 
 
 def _check_status_change(role, session, new_status) -> None:
@@ -81,6 +184,27 @@ def _check_status_change(role, session, new_status) -> None:
             status_code=status.HTTP_409_CONFLICT,
             detail="This booking is waiting for its payment.",
         )
+    # A visit that is running can only be stopped through the timer. A generic
+    # status write that cancelled it would leave `startedAt` set with no end and
+    # drop the visit out of the therapist's timer mid-appointment.
+    if current == "IN_PROGRESS" and new != current:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This visit is in progress. End it before cancelling or changing it.",
+        )
+    # The visit's clock is the therapist's word, and only the timer routes may
+    # write it. A generic PUT would complete a visit that was never started and
+    # leave `startedAt`/`durationMinutes` empty.
+    if role == Role.THERAPIST and new != current and new in (
+        "IN_PROGRESS",
+        "COMPLETED",
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Use Start session to begin a visit and End session to finish it."
+            ),
+        )
     if role == Role.PATIENT and new not in PATIENT_SETTABLE:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -97,6 +221,98 @@ def _check_status_change(role, session, new_status) -> None:
                 )
 
 router = APIRouter(prefix="/sessions", tags=["Sessions"])
+
+
+# ─── Visit timer ──────────────────────────────────────────────────────────────
+
+#: Chosen error code -> (HTTP status, what the therapist reads).
+START_ERRORS = {
+    "NOT_FOUND": (status.HTTP_404_NOT_FOUND, "Session not found."),
+    "FORBIDDEN": (
+        status.HTTP_403_FORBIDDEN,
+        "Only the therapist assigned to this visit can start it.",
+    ),
+    "ALREADY_STARTED": (
+        status.HTTP_409_CONFLICT,
+        "This visit has already been started. A visit can only be started once.",
+    ),
+    "ALREADY_COMPLETED": (
+        status.HTTP_409_CONFLICT,
+        "This visit is already completed.",
+    ),
+    "CANCELLED": (status.HTTP_409_CONFLICT, "This visit was cancelled."),
+    "AWAITING_PAYMENT": (
+        status.HTTP_409_CONFLICT,
+        "This booking is waiting for its payment.",
+    ),
+    "PENDING_REQUEST": (
+        status.HTTP_409_CONFLICT,
+        "This visit has a reschedule or cancellation request waiting on admin.",
+    ),
+    "TOO_EARLY": (
+        status.HTTP_400_BAD_REQUEST,
+        "This visit is scheduled for a later day. You can start it on that day.",
+    ),
+    "ANOTHER_RUNNING": (
+        status.HTTP_409_CONFLICT,
+        "You already have a visit in progress. End it before starting another.",
+    ),
+    "STATE_CHANGED": (
+        status.HTTP_409_CONFLICT,
+        "This visit changed while you were starting it. Refresh and try again.",
+    ),
+}
+
+END_ERRORS = {
+    "NOT_FOUND": (status.HTTP_404_NOT_FOUND, "Session not found."),
+    "FORBIDDEN": (
+        status.HTTP_403_FORBIDDEN,
+        "Only the therapist assigned to this visit can end it.",
+    ),
+    "NOT_STARTED": (
+        status.HTTP_409_CONFLICT,
+        "Start this visit before ending it.",
+    ),
+    "ALREADY_COMPLETED": (
+        status.HTTP_409_CONFLICT,
+        "This visit has already ended.",
+    ),
+    "CANCELLED": (status.HTTP_409_CONFLICT, "This visit was cancelled."),
+    "AWAITING_PAYMENT": (
+        status.HTTP_409_CONFLICT,
+        "This booking is waiting for its payment.",
+    ),
+    "PENDING_REQUEST": (
+        status.HTTP_409_CONFLICT,
+        "This visit has a reschedule or cancellation request waiting on admin.",
+    ),
+}
+
+
+async def _timer_scope(db: Prisma, current_user):
+    """``(therapist_id, is_admin)`` for a timer call.
+
+    An admin may end (or start) any visit as a support action; a therapist may
+    only touch their own. Anyone else is refused here, before the service.
+    """
+    if current_user.role == Role.ADMIN:
+        return None, True
+    if current_user.role != Role.THERAPIST:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a therapist can run a visit's timer.",
+        )
+    therapist = await get_therapist_by_user(db, current_user.id)
+    if not therapist:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return therapist.id, False
+
+
+def _raise_timer_error(code: str, table: dict) -> None:
+    http_status, detail = table.get(
+        code, (status.HTTP_400_BAD_REQUEST, "The visit could not be updated.")
+    )
+    raise HTTPException(status_code=http_status, detail=detail)
 
 
 @router.post(
@@ -199,6 +415,28 @@ async def list_sessions(
     )
 
 
+@router.get("/active", response_model=SessionResponse | None)
+async def get_running_session(
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """The visit this therapist is running right now, or ``null``.
+
+    Declared before ``GET /{session_id}`` on purpose: FastAPI matches routes in
+    declaration order, and a later ``/active`` would be read as a session id.
+    """
+    if current_user.role != Role.THERAPIST:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a therapist has a running visit.",
+        )
+    therapist = await get_therapist_by_user(db, current_user.id)
+    if not therapist:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    session = await get_active_session(db, therapist.id)
+    return SessionResponse.model_validate(session) if session else None
+
+
 @router.get("/{session_id}", response_model=SessionResponse)
 async def get_session_by_id(
     session_id: str,
@@ -248,78 +486,70 @@ async def update_session_by_id(
     previous_status = session.status
     updated = await update_session(db, session_id, payload)
 
-    # Upstream's admin-feed logging runs first and unchanged; the referral
-    # ledger hangs off the same transition below.
-    new_status = data.model_dump(exclude_none=True).get("status")
-    if new_status:
-        from app.services.notification import log_admin_notification
-        # `update_session` already returns the enriched row (relations included),
-        # so its names are the reliable ones. `session` from `get_or_404` has no
-        # `patient`/`therapist` loaded, so enriching it yielded "" for both and
-        # every admin feed message read "... for Unknown's session with Unknown".
-        patient_name = updated.get("patientName") or "Unknown"
-        therapist_name = updated.get("therapistName") or "Unknown"
-        if new_status == "CANCELLED":
-            await log_admin_notification(
-                db,
-                category="booking",
-                message=f"Booking cancelled — {patient_name} with {therapist_name}",
-                action_type="booking",
-                action_id=session_id,
-            )
-        elif new_status == "RESCHEDULE_REQUESTED":
-            await log_admin_notification(
-                db,
-                category="reschedule",
-                message=f"Reschedule requested for {patient_name}'s session with {therapist_name}",
-                action_type="booking",
-                action_id=session_id,
-            )
-
-    # Referral points pay out on a *completed* session, not a booked one --
-    # book-then-cancel would otherwise be free money. Only on the transition,
-    # so re-saving a completed session cannot pay twice (the ledger's
-    # idempotency key is the backstop).
-    #
-    # Read from the updated row rather than the request: upstream's new_status
-    # above is request-only and is None when the caller changed something else,
-    # which would silently skip the award.
-    effective_status = getattr(updated, "status", None) or new_status
-
-    # The per-user feed hangs off the *transition*, not the write: this
-    # endpoint also edits notes and times, and a client that re-saves the same
-    # status must not announce it twice.
-    background_tasks.add_task(
-        notify_session_status_change,
+    await _run_status_follow_ups(
         db,
         session_id,
-        new_status=effective_status,
+        updated,
+        new_status=payload.get("status"),
         previous_status=previous_status,
         actor_user_id=current_user.id,
+        background_tasks=background_tasks,
     )
 
-    # Cash collected at the visit, or an unpaid booking that will never be
-    # paid: the session's pending payments follow its status.
-    if effective_status in ("COMPLETED", "CANCELLED") and previous_status != effective_status:
-        for payment_id in await after_status_change(db, session_id, effective_status):
-            background_tasks.add_task(notify_payment_received, db, payment_id)
-
-    if effective_status == "COMPLETED" and previous_status != "COMPLETED":
-        awarded = await award_referral_for_session(db, session)
-        for user_id, row in awarded:
-            background_tasks.add_task(
-                notify_referral_rewarded,
-                db,
-                user_id,
-                row.delta,
-                transaction_id=getattr(row, "id", None),
-            )
-    elif effective_status == "CANCELLED" and previous_status == "COMPLETED":
-        # A completed session that is later cancelled or refunded takes its
-        # award with it.
-        await reverse_for_session(db, session_id, "Session cancelled after completion")
-
     return SessionResponse.model_validate(updated)
+
+
+@router.post("/{session_id}/start", response_model=SessionResponse)
+async def start_session_by_id(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Starts the visit's clock. One visit, one start -- there is no restart."""
+    therapist_id, is_admin = await _timer_scope(db, current_user)
+    session, error = await start_session(
+        db, session_id, therapist_id=therapist_id, actor_is_admin=is_admin
+    )
+    if error:
+        _raise_timer_error(error, START_ERRORS)
+
+    # Off the response path: the therapist's clock must not wait on a feed
+    # write, and a failed notification never un-starts the visit.
+    background_tasks.add_task(notify_session_started, db, session_id)
+    return SessionResponse.model_validate(session)
+
+
+@router.post("/{session_id}/end", response_model=SessionResponse)
+async def end_session_by_id(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Ends the running visit, records its length, and completes it.
+
+    Completion is the moment cash changes hands, the referral pays out, and the
+    patient is told the visit is done -- so it runs the same follow-ups as a
+    status write, through `_run_status_follow_ups`.
+    """
+    therapist_id, is_admin = await _timer_scope(db, current_user)
+    session, error = await end_session(
+        db, session_id, therapist_id=therapist_id, actor_is_admin=is_admin
+    )
+    if error:
+        _raise_timer_error(error, END_ERRORS)
+
+    await _run_status_follow_ups(
+        db,
+        session_id,
+        session,
+        new_status="COMPLETED",
+        previous_status="IN_PROGRESS",
+        actor_user_id=current_user.id,
+        background_tasks=background_tasks,
+    )
+    return SessionResponse.model_validate(session)
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

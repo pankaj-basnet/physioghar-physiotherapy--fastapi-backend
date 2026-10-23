@@ -9,7 +9,7 @@ Three things are worth proving per producer, and each is tested below:
 That last one is the point of the whole fire-and-forget arrangement: a booking
 must not 500 because an insert into the feed failed.
 """
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -38,6 +38,19 @@ SESSION_WITH_PARTIES = SimpleNamespace(
     updatedAt=WHEN,
     therapist=MOCK_THERAPIST_PROFILE,
     patient=MOCK_PATIENT,
+)
+
+#: The same visit once the therapist has tapped Start. Ending is now the only
+#: way a therapist completes a visit, so completion tests serve this row.
+SESSION_RUNNING = SimpleNamespace(
+    **{
+        **vars(SESSION_WITH_PARTIES),
+        "status": "IN_PROGRESS",
+        "startedAt": datetime.now(timezone.utc) - timedelta(minutes=30),
+        "endedAt": None,
+        "durationMinutes": None,
+        "plannedMinutes": 60,
+    }
 )
 
 PATIENT_USER_ID = "patient-1"
@@ -390,8 +403,8 @@ class TestStatusTransitions:
     def test_completing_asks_the_patient_to_rate_and_records_it_for_the_therapist(
         self, therapist_client, mock_db
     ):
-        session_feed_ready(mock_db)
-        mock_db.session.update.return_value = SESSION_WITH_PARTIES
+        session_feed_ready(mock_db, SESSION_RUNNING)
+        mock_db.session.update_many.return_value = SimpleNamespace(count=1)
         mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         mock_db.review.find_first.return_value = None
         mock_db.setting.find_unique.return_value = None
@@ -399,9 +412,7 @@ class TestStatusTransitions:
             id=PATIENT_USER_ID, name="Test Patient", referredById=None
         )
 
-        response = therapist_client.put(
-            "/api/v1/sessions/session-1", json={"status": "COMPLETED"}
-        )
+        response = therapist_client.post("/api/v1/sessions/session-1/end")
 
         assert response.status_code == 200
         assert recipients(mock_db, NotificationType.SESSION_RATE_REQUEST) == {
@@ -416,8 +427,8 @@ class TestStatusTransitions:
     ):
         # `POST /reviews` refuses a second review of the same therapist, so the
         # prompt would lead to a dead end.
-        session_feed_ready(mock_db)
-        mock_db.session.update.return_value = SESSION_WITH_PARTIES
+        session_feed_ready(mock_db, SESSION_RUNNING)
+        mock_db.session.update_many.return_value = SimpleNamespace(count=1)
         mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         mock_db.review.find_first.return_value = SimpleNamespace(id="review-1")
         mock_db.setting.find_unique.return_value = None
@@ -425,9 +436,7 @@ class TestStatusTransitions:
             id=PATIENT_USER_ID, name="Test Patient", referredById=None
         )
 
-        therapist_client.put(
-            "/api/v1/sessions/session-1", json={"status": "COMPLETED"}
-        )
+        therapist_client.post("/api/v1/sessions/session-1/end")
 
         assert by_type(mock_db, NotificationType.SESSION_RATE_REQUEST) == []
         assert recipients(mock_db, NotificationType.SESSION_COMPLETED) == {
@@ -467,18 +476,54 @@ class TestStatusTransitions:
             mock_db, NotificationType.SESSION_DECLINE_REQUESTED
         ) == {THERAPIST_USER_ID}
 
-    def test_starting_a_session_is_deliberately_silent(
+    def test_starting_a_session_tells_the_patient(self, therapist_client, mock_db):
+        # The patient is at home waiting; when the therapist taps Start their
+        # feed says the visit is under way. Only the patient hears it.
+        session_feed_ready(mock_db)
+        mock_db.session.find_first.return_value = None
+        mock_db.session.update_many.return_value = 1
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.setting.find_unique.return_value = None
+
+        response = therapist_client.post("/api/v1/sessions/session-1/start")
+
+        assert response.status_code == 200, response.text
+        assert recipients(mock_db, NotificationType.SESSION_STARTED) == {
+            PATIENT_USER_ID
+        }
+        row = by_type(mock_db, NotificationType.SESSION_STARTED)[0]
+        assert row["title"] == "Your visit has started"
+        assert "Dr. Therapist" in row["body"]
+        assert row["refType"] == str(RefType.SESSION)
+        assert row["refId"] == "session-1"
+
+    def test_a_repeated_start_does_not_stack_a_second_row(
         self, therapist_client, mock_db
     ):
         session_feed_ready(mock_db)
-        mock_db.session.update.return_value = SESSION_WITH_PARTIES
+        mock_db.notification.find_first.return_value = SimpleNamespace(id="n-1")
+        mock_db.session.find_first.return_value = None
+        mock_db.session.update_many.return_value = 1
         mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.setting.find_unique.return_value = None
 
-        therapist_client.put(
-            "/api/v1/sessions/session-1", json={"status": "IN_PROGRESS"}
-        )
+        therapist_client.post("/api/v1/sessions/session-1/start")
 
-        mock_db.notification.create.assert_not_awaited()
+        assert by_type(mock_db, NotificationType.SESSION_STARTED) == []
+
+    def test_a_start_still_succeeds_when_the_feed_is_down(
+        self, therapist_client, mock_db
+    ):
+        session_feed_ready(mock_db)
+        mock_db.session.find_first.return_value = None
+        mock_db.session.update_many.return_value = 1
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.setting.find_unique.return_value = None
+        explode(mock_db)
+
+        response = therapist_client.post("/api/v1/sessions/session-1/start")
+
+        assert response.status_code == 200
 
     def test_the_status_write_still_succeeds_when_the_feed_is_down(
         self, patient_client, mock_db

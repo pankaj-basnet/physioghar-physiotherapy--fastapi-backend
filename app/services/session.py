@@ -310,6 +310,304 @@ async def delete_session(db: Prisma, session_id: str):
     await db.session.delete(where={"id": session_id})
 
 
+# ─── Visit timer: start, end, and the one that is running now ────────────────
+
+#: Statuses that cannot be started, and what to tell the caller. A visit is
+#: started exactly once; there is no restart after it ends.
+START_BLOCKED = {
+    "IN_PROGRESS": "ALREADY_STARTED",
+    "COMPLETED": "ALREADY_COMPLETED",
+    "CANCELLED": "CANCELLED",
+    "PENDING_HOLD": "AWAITING_PAYMENT",
+    "RESCHEDULE_REQUESTED": "PENDING_REQUEST",
+    "DECLINE_REQUESTED": "PENDING_REQUEST",
+}
+
+#: Statuses that cannot be ended, and why. Only a running visit can be ended,
+#: so ending is impossible to do twice.
+END_BLOCKED = {
+    "SCHEDULED": "NOT_STARTED",
+    "COMPLETED": "ALREADY_COMPLETED",
+    "CANCELLED": "CANCELLED",
+    "PENDING_HOLD": "AWAITING_PAYMENT",
+    "RESCHEDULE_REQUESTED": "PENDING_REQUEST",
+    "DECLINE_REQUESTED": "PENDING_REQUEST",
+}
+
+#: The safety net for a therapist who started a visit and forgot to end it.
+#: A running visit keeps its slot locked and `IN_PROGRESS` forever otherwise,
+#: so it is closed at this many minutes -- enough for any real home visit.
+MAX_VISIT_MINUTES = 8 * 60
+
+
+def _utc_now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
+def _as_utc(moment):
+    """A stored instant as an aware UTC one. Prisma hands back naive datetimes
+    that are already UTC; comparing those to ``now`` needs the tag put back."""
+    from datetime import timezone
+
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
+def _status_of(row) -> str:
+    return str(getattr(row, "status", "") or "")
+
+
+async def _timer_session(db: Prisma, session_id: str):
+    """The session, enriched the same way every other read enriches it."""
+    row = await db.session.find_unique(
+        where={"id": session_id},
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+            "familyMember": True,
+        },
+    )
+    if not row:
+        return None
+    payments = await _payments_for_sessions(db, [session_id])
+    return _enrich_session(row, payments.get(session_id))
+
+
+async def _planned_minutes(db: Prisma, therapist) -> int:
+    """The booked slot length, from the therapist's working hours.
+
+    Only a warning line in the UI: a visit runs as long as it runs.
+    """
+    from app.services.availability import _get_wh
+
+    fallback = 60
+    user_id = getattr(therapist, "userId", None)
+    if not user_id:
+        return fallback
+    try:
+        wh = await _get_wh(db, user_id)
+    except Exception:
+        logger.warning("Could not read working hours for %s", user_id, exc_info=True)
+        return fallback
+    planned = wh.get("sessionDuration")
+    return planned if isinstance(planned, int) and planned > 0 else fallback
+
+
+async def start_session(
+    db: Prisma, session_id: str, *, therapist_id: str | None = None, actor_is_admin: bool = False
+):
+    """Starts the visit's clock. Returns ``(enriched_session, None)`` or
+    ``(None, error_code)``; the caller turns the code into HTTP.
+
+    A compare-and-set on ``status = SCHEDULED`` makes this safe to call twice or
+    from two tabs: exactly one caller wins and the other is told it already
+    started. There is deliberately no path back to ``SCHEDULED``.
+    """
+    from app.clock import nepal_today
+
+    # A visit left running by the old code (no start instant) must not block
+    # the new one-at-a-time rule forever; clear it before checking.
+    await expire_stale_running_sessions(db)
+
+    session = await db.session.find_unique(
+        where={"id": session_id},
+        include={"therapist": True, "familyMember": True},
+    )
+    if not session:
+        return None, "NOT_FOUND"
+
+    if not actor_is_admin:
+        if therapist_id is None or session.therapistId != therapist_id:
+            return None, "FORBIDDEN"
+
+    status = _status_of(session)
+    if status in START_BLOCKED:
+        return None, START_BLOCKED[status]
+
+    # Times are stored as Asia/Kathmandu wall-clock; "today" means Nepal's today.
+    scheduled = getattr(session, "date", None)
+    if scheduled is not None:
+        today = nepal_today()
+        if (scheduled.year, scheduled.month, scheduled.day) > (
+            today.year,
+            today.month,
+            today.day,
+        ):
+            return None, "TOO_EARLY"
+
+    # One visit at a time, like one ride at a time: starting a second while one
+    # is running would leave two timers the therapist cannot account for.
+    if not actor_is_admin:
+        running = await db.session.find_first(
+            where={
+                "therapistId": session.therapistId,
+                "status": "IN_PROGRESS",
+                "id": {"not": session_id},
+            }
+        )
+        if running:
+            return None, "ANOTHER_RUNNING"
+
+    planned = await _planned_minutes(db, getattr(session, "therapist", None))
+    # Prisma Python's `update_many` returns the affected row count as a plain
+    # int (not a BatchPayload), so it is used directly here.
+    updated = await db.session.update_many(
+        where={"id": session_id, "status": "SCHEDULED"},
+        data={
+            "status": "IN_PROGRESS",
+            "startedAt": _utc_now(),
+            "endedAt": None,
+            "durationMinutes": None,
+            "plannedMinutes": planned,
+        },
+    )
+    if not updated:
+        # Someone moved it between the read and the write. Say what it is now.
+        fresh = await db.session.find_unique(where={"id": session_id})
+        if fresh and _status_of(fresh) == "IN_PROGRESS":
+            return None, "ALREADY_STARTED"
+        return None, "STATE_CHANGED"
+
+    return await _timer_session(db, session_id), None
+
+
+async def end_session(
+    db: Prisma, session_id: str, *, therapist_id: str | None = None, actor_is_admin: bool = False
+):
+    """Stops the visit's clock and completes it. ``(session, None)`` or
+    ``(None, error_code)``.
+
+    The write is a compare-and-set on ``IN_PROGRESS``, so two therapists'/tabs'
+    taps cannot both end it and pay the cash twice. The caller runs the usual
+    completion follow-ups (payment settlement, referral award, notifications).
+    """
+    session = await db.session.find_unique(
+        where={"id": session_id},
+        include={"therapist": True, "familyMember": True},
+    )
+    if not session:
+        return None, "NOT_FOUND"
+
+    if not actor_is_admin:
+        if therapist_id is None or session.therapistId != therapist_id:
+            return None, "FORBIDDEN"
+
+    status = _status_of(session)
+    if status != "IN_PROGRESS":
+        return None, END_BLOCKED.get(status, "NOT_STARTED")
+
+    now = _utc_now()
+    started = _as_utc(getattr(session, "startedAt", None))
+    data: dict = {"status": "COMPLETED", "endedAt": now}
+    if started is not None:
+        minutes = int(round((now - started).total_seconds() / 60))
+        # A sub-minute tap is still a minute of the therapist's time; a clock
+        # that moved backwards must not write a negative length.
+        data["durationMinutes"] = max(1, minutes)
+    # Rows that started before the timer existed have no start instant. They
+    # still end, and their duration stays null rather than invented.
+
+    updated = await db.session.update_many(
+        where={"id": session_id, "status": "IN_PROGRESS"}, data=data
+    )
+    if not updated:
+        return None, "ALREADY_COMPLETED"
+
+    return await _timer_session(db, session_id), None
+
+
+async def get_active_session(db: Prisma, therapist_id: str):
+    """The visit this therapist is running right now, or None.
+
+    Sweeps a forgotten visit first, so opening the timer never shows a visit
+    that has been running since yesterday.
+    """
+    await expire_stale_running_sessions(db)
+    session = await db.session.find_first(
+        where={"therapistId": therapist_id, "status": "IN_PROGRESS"},
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+            "familyMember": True,
+        },
+        order={"startedAt": "desc"},
+    )
+    if not session:
+        return None
+    payments = await _payments_for_sessions(db, [session.id])
+    return _enrich_session(session, payments.get(session.id))
+
+
+async def expire_stale_running_sessions(db: Prisma, max_minutes: int = MAX_VISIT_MINUTES) -> int:
+    """Closes visits left running past ``max_minutes``.
+
+    A forgotten End is the one failure this feature can create on its own: an
+    ``IN_PROGRESS`` session holds its slot and never leaves the therapist's
+    schedule. Rather than a scheduler the project does not have, this runs
+    opportunistically wherever the timer is read (active session, start), the
+    same way `expire_stale_pending_holds` runs on booking.
+
+    The length written is the cap, not the wall-clock time since the tap: a
+    visit abandoned overnight must not read as a 14-hour session.
+
+    Rows from before the timer have no ``startedAt`` at all, so a cutoff on it
+    would never match them -- and an old ``IN_PROGRESS`` row would otherwise
+    block its therapist's "one visit at a time" rule forever. They are closed
+    without a length (there is no start to measure from) rather than invented.
+    """
+    from datetime import timedelta
+
+    now = _utc_now()
+    cutoff = now - timedelta(minutes=max_minutes)
+    try:
+        stale = await db.session.find_many(
+            where={
+                "status": "IN_PROGRESS",
+                "OR": [
+                    {"startedAt": {"lt": cutoff}},
+                    {"startedAt": None},
+                ],
+            }
+        )
+        if not stale:
+            return 0
+        for row in stale:
+            started = _as_utc(getattr(row, "startedAt", None))
+            if started is None:
+                # Legacy row: no clock ever ran, so close it and leave the
+                # length empty instead of making one up.
+                data = {"status": "COMPLETED", "endedAt": now}
+            else:
+                data = {
+                    "status": "COMPLETED",
+                    "startedAt": started,
+                    "endedAt": started + timedelta(minutes=max_minutes),
+                    "durationMinutes": max_minutes,
+                }
+            await db.session.update_many(
+                where={"id": row.id, "status": "IN_PROGRESS"}, data=data
+            )
+        from app.services.session_lifecycle import after_status_change
+
+        for row in stale:
+            await after_status_change(db, row.id, "COMPLETED")
+        logger.warning(
+            "Closed %s session(s) left running for more than %s minutes",
+            len(stale),
+            max_minutes,
+        )
+        return len(stale)
+    except Exception:
+        # Housekeeping must never break the screen that triggered it.
+        logger.warning("Could not sweep stale running sessions", exc_info=True)
+        return 0
+
+
 async def _validate_slot_change(db: Prisma, session, new_date: str, new_time: str):
     """Shared slot checks for any move of an existing session.
 

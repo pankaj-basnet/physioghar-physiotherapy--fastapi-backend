@@ -6,6 +6,7 @@ about a COMPLETED payment. Admin earnings sum COMPLETED payments, so they
 follow from the status.
 """
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -114,15 +115,27 @@ class TestSettling:
 
 
 class TestThroughTheSessionEndpoint:
-    def test_marking_complete_settles_and_announces_the_cash(
+    def test_ending_the_visit_settles_and_announces_the_cash(
         self, therapist_client, mock_db
     ):
-        mock_db.session.find_unique.return_value = MOCK_SESSION
-        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
-        mock_db.therapist.find_first.return_value = MOCK_THERAPIST_PROFILE
-        mock_db.session.update.return_value = SimpleNamespace(
-            **{**vars(MOCK_SESSION), "status": "COMPLETED"}
+        # Ending is now the only way a therapist completes a visit, so the
+        # cash-on-visit settlement hangs off the timer's End call.
+        started = datetime.now(timezone.utc) - timedelta(minutes=30)
+        running = SimpleNamespace(
+            **{**vars(MOCK_SESSION), "status": "IN_PROGRESS", "startedAt": started}
         )
+        completed = SimpleNamespace(
+            **{**vars(running), "status": "COMPLETED", "durationMinutes": 30}
+        )
+        reads = {"count": 0}
+
+        def lookup(**_kwargs):
+            reads["count"] += 1
+            return running if reads["count"] == 1 else completed
+
+        mock_db.session.find_unique.side_effect = lookup
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.update_many.return_value = SimpleNamespace(count=1)
         mock_db.payment.find_many.return_value = [_payment(id="p1")]
 
         with patch(
@@ -135,11 +148,10 @@ class TestThroughTheSessionEndpoint:
             "app.routers.sessions.award_referral_for_session",
             new=AsyncMock(return_value=[]),
         ):
-            response = therapist_client.put(
-                "/api/v1/sessions/session-1", json={"status": "COMPLETED"}
-            )
+            response = therapist_client.post("/api/v1/sessions/session-1/end")
 
         assert response.status_code == 200, response.text
+        assert response.json()["status"] == "COMPLETED"
         assert mock_db.payment.update.await_args.kwargs["data"]["status"] == "COMPLETED"
         notified.assert_called_once()
         assert notified.call_args.args[1] == "p1"

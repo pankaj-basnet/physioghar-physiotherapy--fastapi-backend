@@ -656,7 +656,7 @@ async def get_admin_recent_activity(db: Prisma, limit: int = 10) -> list[dict]:
 
 SESSION_STATUS_MAP = {
     "SCHEDULED": "Confirmed",
-    "IN_PROGRESS": "Confirmed",
+    "IN_PROGRESS": "In progress",
     "COMPLETED": "Confirmed",
     "CANCELLED": "Cancelled",
     "RESCHEDULE_REQUESTED": "Rescheduled",
@@ -785,6 +785,88 @@ async def get_admin_bookings(
         items = items[skip:skip + limit]
 
     return items, total
+
+
+# ── Running visits ──
+
+
+def summarise_visit_lengths(sessions) -> tuple[int, int, int]:
+    """Mean actual minutes, mean (actual − planned), and the sample size.
+
+    Only completed visits that went through the timer carry both numbers;
+    pre-timer rows have no duration and are skipped rather than counted as
+    zero-minute visits. A positive delta means visits run past their slot.
+    """
+    durations = [
+        s.durationMinutes
+        for s in sessions
+        if getattr(s, "durationMinutes", None) is not None
+    ]
+    deltas = [
+        s.durationMinutes - (getattr(s, "plannedMinutes", None) or 60)
+        for s in sessions
+        if getattr(s, "durationMinutes", None) is not None
+    ]
+    avg_actual = round(sum(durations) / len(durations)) if durations else 0
+    avg_delta = round(sum(deltas) / len(deltas)) if deltas else 0
+    return avg_actual, avg_delta, len(durations)
+
+
+async def get_admin_running_visits(db: Prisma):
+    """Every visit whose clock is running, worst overrun first.
+
+    Reads the same row the therapist's timer owns. The elapsed value is a
+    snapshot for sorting and for an admin whose browser tab has been asleep;
+    the frontend also ticks locally from `startedAt`.
+    """
+    from app.models.admin import AdminRunningVisitData
+
+    sessions = await db.session.find_many(
+        where={"status": "IN_PROGRESS"},
+        order={"startedAt": "asc"},
+        include={"therapist": {"include": {"user": True}}, "patient": True},
+    )
+
+    now = datetime.now(timezone.utc)
+    items: list[AdminRunningVisitData] = []
+    for s in sessions:
+        started = getattr(s, "startedAt", None)
+        started_at = None
+        elapsed: int | None = None
+        if started is not None:
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            started_at = started.isoformat()
+            elapsed = max(0, int((now - started).total_seconds() // 60))
+
+        planned = getattr(s, "plannedMinutes", None) or 60
+        therapist = getattr(s, "therapist", None)
+        therapist_user = getattr(therapist, "user", None) if therapist else None
+        patient = getattr(s, "patient", None)
+        date = getattr(s, "date", None)
+        session_type = str(getattr(s, "type", "") or "").rsplit(".", 1)[-1]
+
+        items.append(
+            AdminRunningVisitData(
+                id=s.id,
+                patient=getattr(patient, "name", "") or "",
+                patient_id=getattr(s, "patientId", "") or "",
+                patient_phone=getattr(patient, "phone", "") or "",
+                therapist=getattr(therapist, "name", "") or "",
+                therapist_id=getattr(s, "therapistId", "") or "",
+                therapist_phone=getattr(therapist_user, "phone", "") or "",
+                date=date.strftime("%Y-%m-%d") if date else "",
+                time=getattr(s, "time", "") or "",
+                session_type=SESSION_TYPE_MAP.get(session_type, session_type),
+                started_at=started_at,
+                elapsed_minutes=elapsed,
+                planned_minutes=planned,
+                overrun_minutes=max(0, (elapsed or 0) - planned),
+            )
+        )
+
+    items.sort(key=lambda i: i.overrun_minutes, reverse=True)
+    return items
 
 
 # ── Performance ──

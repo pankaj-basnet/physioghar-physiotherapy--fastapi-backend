@@ -65,9 +65,14 @@ class TestStatusPermissions:
             )
         assert response.status_code == 409
 
-    def test_a_visit_cannot_be_completed_before_its_day(
+    def test_a_visit_cannot_be_started_before_its_day(
         self, therapist_client, mock_db
     ):
+        """The day rule moved to Start, which is the only way to complete.
+
+        Completion is a consequence of ending a started visit, so refusing the
+        start keeps a future visit from being marked complete.
+        """
         from datetime import datetime
 
         mock_db.session.find_unique.return_value = _session(
@@ -77,10 +82,10 @@ class TestStatusPermissions:
             "app.routers.sessions.get_therapist_by_user",
             new=AsyncMock(return_value=MOCK_THERAPIST_PROFILE),
         ):
-            response = therapist_client.put(
-                "/api/v1/sessions/session-1", json={"status": "COMPLETED"}
-            )
+            response = therapist_client.post("/api/v1/sessions/session-1/start")
         assert response.status_code == 400
+        assert "later day" in response.json()["detail"]
+        mock_db.session.update_many.assert_not_awaited()
 
     def test_moving_a_visit_goes_through_reschedule(self, patient_client, mock_db):
         mock_db.session.find_unique.return_value = _session(status="SCHEDULED")

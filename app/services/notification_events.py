@@ -53,6 +53,7 @@ class NotificationType(StrEnum):
     SESSION_DECLINE_APPROVED = "SESSION_DECLINE_APPROVED"
     SESSION_DECLINE_DECLINED = "SESSION_DECLINE_DECLINED"
     SESSION_CANCELLED = "SESSION_CANCELLED"
+    SESSION_STARTED = "SESSION_STARTED"
     SESSION_COMPLETED = "SESSION_COMPLETED"
     SESSION_RATE_REQUEST = "SESSION_RATE_REQUEST"
 
@@ -542,6 +543,31 @@ async def _can_still_review(db: Prisma, patient_user_id, therapist_id) -> bool:
     return existing is None
 
 
+async def notify_session_started(db: Prisma, session_id: str) -> None:
+    """The therapist has arrived and the clock is running.
+
+    Only the patient hears it. The therapist is the one who tapped Start, and
+    an admin who force-starts a visit does not need to be told about their own
+    action. `notify_once` keys on the session, so a retried start (or the
+    status-change fan-out firing alongside the route) announces it once.
+    """
+    ctx = await _session_context(db, session_id)
+    if not ctx:
+        return
+
+    await notify_once(
+        db,
+        ctx.patient_user_id,
+        type=NotificationType.SESSION_STARTED,
+        title="Your visit has started",
+        body="{} has started your visit. The session is under way.".format(
+            ctx.therapist_name
+        ),
+        ref_type=RefType.SESSION,
+        ref_id=session_id,
+    )
+
+
 async def notify_session_completed(db: Prisma, session_id: str) -> None:
     """A visit is done.
 
@@ -609,6 +635,10 @@ async def notify_session_status_change(
 
     if new_status == "CANCELLED":
         await notify_session_cancelled(db, session_id, actor_user_id=actor_user_id)
+    elif new_status == "IN_PROGRESS":
+        # Start has its own route, but an admin may still move a visit through
+        # the generic PUT; the patient should hear about it either way.
+        await notify_session_started(db, session_id)
     elif new_status == "COMPLETED":
         await notify_session_completed(db, session_id)
     elif new_status == "RESCHEDULE_REQUESTED":
@@ -617,9 +647,9 @@ async def notify_session_status_change(
         )
     elif new_status == "DECLINE_REQUESTED":
         await notify_decline_requested(db, session_id)
-    # SCHEDULED and IN_PROGRESS are deliberately silent: the first is the
-    # state a booking is already announced in, and the second happens with the
-    # therapist standing in the patient's front room.
+    # SCHEDULED is deliberately silent: it is the state a booking is already
+    # announced in. IN_PROGRESS is handled above -- the patient's visit has
+    # begun, which is worth a line in their feed.
 
 
 # ── Money ──────────────────────────────────────────────────────────────────

@@ -242,7 +242,17 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
                 "longitude": getattr(s, "longitude", None),
                 "landmark": getattr(s, "landmark", None),
                 "type": s.type,
-                "status": "Confirmed" if s.status == "SCHEDULED" else "Pending",
+                # Display label; the raw code below drives the timer UI.
+                "status": (
+                    "In progress"
+                    if str(getattr(s.status, "value", s.status) or "") == "IN_PROGRESS"
+                    else "Confirmed"
+                ),
+                "statusCode": str(getattr(s.status, "value", s.status) or ""),
+                "startedAt": getattr(s, "startedAt", None),
+                "endedAt": getattr(s, "endedAt", None),
+                "durationMinutes": getattr(s, "durationMinutes", None),
+                "plannedMinutes": getattr(s, "plannedMinutes", None),
                 "fee": s.fee,
                 "paymentMethod": getattr(payment, "method", "") or "" if payment else "",
                 "paymentStatus": getattr(payment, "status", "") or "" if payment else "",

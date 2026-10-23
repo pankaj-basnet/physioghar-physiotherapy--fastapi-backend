@@ -38,6 +38,8 @@ from app.models.admin import (
     AdminRescheduleRequestData,
     AdminRescheduleRequestListResponse,
     AdminResolveRescheduleRequest,
+    AdminRunningVisitData,
+    AdminRunningVisitListResponse,
     AdminTherapistCreatedResponse,
     AdminTherapistData,
     AdminTherapistListResponse,
@@ -74,6 +76,7 @@ from app.services.admin import (
     get_admin_performance,
     get_admin_performance_detail,
     get_admin_recent_activity,
+    get_admin_running_visits,
     get_admin_therapist,
     get_admin_therapists,
     reject_admin_therapist,
@@ -531,6 +534,23 @@ async def new_booking_count(
 
     count = await db.session.count(where=where)
     return {"count": count}
+
+
+@router.get("/running-visits", response_model=AdminRunningVisitListResponse)
+async def list_running_visits(
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Visits whose clock is running right now.
+
+    The stale sweep runs first so an abandoned visit (forgotten End) is already
+    closed by the time the admin looks, instead of showing a 14-hour timer.
+    """
+    from app.services.session import expire_stale_running_sessions
+
+    await expire_stale_running_sessions(db)
+    items = await get_admin_running_visits(db)
+    return AdminRunningVisitListResponse(items=items, total=len(items))
 
 
 @router.get(

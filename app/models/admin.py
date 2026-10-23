@@ -300,3 +300,27 @@ class AdminTherapistCreatedResponse(BaseModel):
     bio: str
     createdAt: str
     updatedAt: str
+
+
+class AdminRunningVisitData(_CamelModel):
+    """One visit whose clock is running, as the admin operations screen sees it."""
+
+    id: str
+    patient: str
+    patient_id: str
+    patient_phone: str = ""
+    therapist: str
+    therapist_id: str
+    therapist_phone: str = ""
+    date: str
+    time: str
+    session_type: str
+    started_at: str | None = None
+    elapsed_minutes: int | None = None
+    planned_minutes: int | None = None
+    overrun_minutes: int = 0
+
+
+class AdminRunningVisitListResponse(_CamelModel):
+    items: list[AdminRunningVisitData]
+    total: int

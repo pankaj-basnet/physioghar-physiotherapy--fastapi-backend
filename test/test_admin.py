@@ -495,6 +495,100 @@ class TestAdminBookings:
         assert captured_kwargs["where"] == {"id": {"endsWith": "abc123xy", "mode": "insensitive"}}
 
 
+class TestVisitLengthSummary:
+    def test_averages_actual_and_the_delta_from_plan(self):
+        from app.services.admin import summarise_visit_lengths
+
+        rows = [
+            SimpleNamespace(durationMinutes=45, plannedMinutes=60),
+            SimpleNamespace(durationMinutes=70, plannedMinutes=60),
+            SimpleNamespace(durationMinutes=90, plannedMinutes=60),
+        ]
+
+        avg_actual, avg_delta, count = summarise_visit_lengths(rows)
+
+        assert avg_actual == 68  # (45 + 70 + 90) / 3 = 68.33
+        assert avg_delta == 8  # (-15 + 10 + 30) / 3 = 8.33
+        assert count == 3
+
+    def test_pre_timer_rows_are_skipped_not_counted_as_zero(self):
+        from app.services.admin import summarise_visit_lengths
+
+        rows = [
+            SimpleNamespace(durationMinutes=None, plannedMinutes=60),
+            SimpleNamespace(durationMinutes=30, plannedMinutes=60),
+        ]
+
+        avg_actual, avg_delta, count = summarise_visit_lengths(rows)
+
+        assert avg_actual == 30
+        assert avg_delta == -30
+        assert count == 1
+
+    def test_no_timed_visits_reads_as_zero(self):
+        from app.services.admin import summarise_visit_lengths
+
+        assert summarise_visit_lengths([]) == (0, 0, 0)
+
+
+class TestRunningVisitsAdmin:
+    def _running(self, started_minutes_ago=70, planned=60):
+        from datetime import datetime, timedelta, timezone
+
+        return SimpleNamespace(
+            id="session-1",
+            patientId="patient-1",
+            therapistId="therapist-1",
+            date=datetime(2026, 10, 23),
+            time="10:00",
+            type="HOME_VISIT",
+            status="IN_PROGRESS",
+            startedAt=datetime.now(timezone.utc)
+            - timedelta(minutes=started_minutes_ago),
+            plannedMinutes=planned,
+            patient=SimpleNamespace(name="John Doe", phone="9800000001"),
+            therapist=SimpleNamespace(
+                name="Dr. Jane Smith",
+                user=SimpleNamespace(phone="9800000002"),
+            ),
+        )
+
+    def test_lists_running_visits_with_elapsed_and_overrun(self, admin_client, mock_db):
+        # First find_many is the stale sweep, second is the list itself.
+        mock_db.session.find_many.side_effect = [[], [self._running()]]
+
+        response = admin_client.get("/api/v1/admin/running-visits")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total"] == 1
+        item = body["items"][0]
+        assert item["patient"] == "John Doe"
+        assert item["therapist"] == "Dr. Jane Smith"
+        assert item["therapistPhone"] == "9800000002"
+        assert item["sessionType"] == "Home Visit"
+        assert item["plannedMinutes"] == 60
+        # The elapsed snapshot is generous either side of the boundary.
+        assert item["elapsedMinutes"] >= 69
+        assert item["overrunMinutes"] >= 9
+        assert item["startedAt"]
+
+    def test_a_visit_without_a_start_instant_has_no_elapsed(self, admin_client, mock_db):
+        running = self._running()
+        running.startedAt = None
+        mock_db.session.find_many.side_effect = [[], [running]]
+
+        response = admin_client.get("/api/v1/admin/running-visits")
+
+        item = response.json()["items"][0]
+        assert item["elapsedMinutes"] is None
+        assert item["overrunMinutes"] == 0
+
+    def test_running_visits_forbidden_for_non_admin(self, patient_client):
+        response = patient_client.get("/api/v1/admin/running-visits")
+        assert response.status_code == 403
+
+
 class TestEarningsTrendAdmin:
     def test_earnings_trend(self, admin_client, mock_db):
         from datetime import datetime, timezone

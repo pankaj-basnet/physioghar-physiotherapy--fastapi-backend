@@ -54,6 +54,14 @@ class SessionResponse(BaseModel):
     landmark: str | None = None
     fee: float
     notes: str | None = None
+    # The visit's timer. `startedAt`/`endedAt` are UTC instants (render them in
+    # Nepal time); `durationMinutes` is the actual length once it has ended.
+    # `plannedMinutes` is the booked slot length snapshotted at start, shown as
+    # an "over the planned time" hint and never used to stop the timer.
+    startedAt: datetime | None = None
+    endedAt: datetime | None = None
+    durationMinutes: int | None = None
+    plannedMinutes: int | None = None
     # How the visit was/will be paid for: the latest Payment row's method
     # ("ESEWA", "KHALTI", "CASH", ...) and status ("COMPLETED", "PENDING", ...).
     # Empty when no payment was ever recorded for the session.

@@ -6,6 +6,7 @@ from prisma import Prisma
 from app import get_admin_user, get_current_user, get_db
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.services.activity_log import log_admin_activity
+from app.services.admin import summarise_visit_lengths
 from app.services.notification import (
     list_admin_notifications,
     mark_notification_read,
@@ -748,6 +749,17 @@ async def admin_analytics_stats(
     reviews = await db.review.find_many()
     avg_rating = round(sum(r.rating for r in reviews) / len(reviews), 1) if reviews else 4.5
 
+    # Actual vs planned visit length. Only rows that went through the timer have
+    # both numbers; pre-timer completed visits are skipped, not counted as zero.
+    timed = await db.session.find_many(
+        where={
+            "status": "COMPLETED",
+            "durationMinutes": {"gte": 0},
+            "plannedMinutes": {"gte": 1},
+        }
+    )
+    avg_actual, avg_delta, timed_count = summarise_visit_lengths(timed)
+
     return {
         "totalSessions": total_sessions,
         "monthSessions": month_sessions,
@@ -762,6 +774,9 @@ async def admin_analytics_stats(
         "ratingNote": "Above 4.5 target" if avg_rating >= 4.5 else "Below 4.5 target",
         "totalPatients": total_patients,
         "totalTherapists": total_therapists,
+        "avgActualMinutes": avg_actual,
+        "avgActualVsPlanned": avg_delta,
+        "timedVisitCount": timed_count,
     }
 
 

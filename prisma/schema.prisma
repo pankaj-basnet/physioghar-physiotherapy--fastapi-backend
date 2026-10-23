@@ -292,6 +292,19 @@ model Session {
   landmark        String?
   fee             Float
   notes           String?
+  /// When the therapist actually began the visit (a UTC instant), written once
+  /// by POST /sessions/{id}/start. Null until then, and null for every row that
+  /// existed before the timer shipped.
+  startedAt       DateTime?
+  /// When the therapist ended the visit, written once by POST /sessions/{id}/end.
+  endedAt         DateTime?
+  /// How long the visit actually ran, in whole minutes, filled in when it ends.
+  /// It is the record of the visit, not a billing input: the fee stays fixed.
+  durationMinutes Int?
+  /// The length of the booked slot at the moment the timer started (the
+  /// therapist's sessionDuration). Only used to warn that a visit is running
+  /// over; it never stops the timer.
+  plannedMinutes  Int?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 

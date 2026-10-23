@@ -25,7 +25,10 @@ from app.services.therapist import (
 from app.services.session import (
     create_session,
     delete_session,
+    end_session,
     expire_stale_pending_holds,
+    expire_stale_running_sessions,
+    get_active_session,
     get_all_sessions,
     get_session,
     get_sessions_for_patient,
@@ -33,6 +36,7 @@ from app.services.session import (
     list_pending_requests,
     reschedule_session,
     resolve_session_request,
+    start_session,
     update_session,
 )
 from app.services.product import (
@@ -109,6 +113,7 @@ from app.services.notification_events import (
     notify_session_cancelled,
     notify_session_completed,
     notify_session_rescheduled,
+    notify_session_started,
     notify_session_status_change,
     notify_request_resolved,
     notify_once,
@@ -152,6 +157,7 @@ from app.services.admin import (
     get_admin_performance,
     get_admin_performance_detail,
     get_admin_recent_activity,
+    get_admin_running_visits,
     get_admin_therapist,
     get_admin_therapists,
     remove_from_team,
