@@ -1,5 +1,7 @@
 import re
 
+from typing import Literal
+
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 PASSWORD_MIN_LENGTH = 8
@@ -35,7 +37,7 @@ class SignupRequest(BaseModel):
     name: str
     email: EmailStr
     password: str | None = None
-    role: str = "PATIENT"
+    role: Literal["PATIENT", "THERAPIST"] = "PATIENT"
     city: str | None = None
     phone: str | None = None
     specialty: str | None = None

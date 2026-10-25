@@ -98,6 +98,24 @@ async def create_new_report(
         # resolve therapistId from the current user
         therapist = await db.therapist.find_unique(where={"userId": current_user.id})
 
+        # A therapist may only file a report for a patient they have actually
+        # visited (non-cancelled booking). Admins are exempt.
+        if current_user.role == Role.THERAPIST:
+            if therapist is None:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+            booked = await db.session.count(
+                where={
+                    "therapistId": therapist.id,
+                    "patientId": patientId,
+                    "status": {"notIn": ["CANCELLED", "PENDING_HOLD"]},
+                }
+            )
+            if booked == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="No booking with this patient",
+                )
+
         report = await create_report(db, {
             "patientId": patientId,
             **({"therapistId": therapist.id} if therapist else {}),
