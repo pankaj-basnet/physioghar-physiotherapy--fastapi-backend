@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     rate_limit_default_window: int = 60
     rate_limit_storage_backend: str = "redis"
 
-    cors_origins: str = '["*"]'
+    cors_origins: str = '["http://localhost:3000", "https://physiocore.com", "https://www.physiocore.com"]'
 
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587

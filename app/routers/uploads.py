@@ -192,6 +192,9 @@ async def upload_therapist_application(
     app_dir = APPLICATIONS_ROOT / session
     app_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    if app_dir.is_dir() and sum(1 for _ in app_dir.iterdir()) >= 20:
+        raise HTTPException(status_code=429, detail="Too many uploads for this session")
+
     uploaded: list[dict] = []
     for f in files:
         content = await f.read()
@@ -217,6 +220,7 @@ async def serve_application_file(
     session: str,
     filename: str,
     current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
 ):
     session = _validate_application_session(session)
     file_path = (APPLICATIONS_ROOT / session / filename).resolve()
@@ -226,6 +230,24 @@ async def serve_application_file(
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+
+    # Authorization: only the owning applicant or an admin may read.
+    expected_url = f"/api/v1/uploads/applications/{session}/{filename}"
+    verification = await db.verification.find_first(
+        where={"documentUrl": expected_url}
+    )
+    if verification is not None:
+        therapist = await db.therapist.find_unique(
+            where={"id": verification.therapistId}
+        )
+        if (
+            current_user.role != Role.ADMIN
+            and (therapist is None or therapist.userId != current_user.id)
+        ):
+            raise HTTPException(status_code=403, detail="Access denied")
+    elif current_user.role != Role.ADMIN:
+        # No verification record: deny non-admins (fail closed).
+        raise HTTPException(status_code=403, detail="Access denied")
 
     return serve_upload_response(file_path, filename)
 
@@ -253,29 +275,10 @@ async def _therapist_may_view_patient_reports(
 async def serve_file(
     patient_id: str,
     filename: str,
-    token: str | None = Query(
-        None,
-        description="Deprecated: send the JWT in the Authorization header instead.",
-    ),
     current_user=Depends(get_optional_user),
+    db: Prisma = Depends(get_db),
 ):
-    # Prefer the Authorization header (a header is never logged or leaked via
-    # Referer the way a query string is). The ?token= form is kept only for
-    # older clients and can be removed once none send it.
     user = current_user
-    if user is None and token:
-        try:
-            payload = jwt.decode(
-                token,
-                settings.secret_key,
-                algorithms=[settings.algorithm],
-                issuer=settings.jwt_issuer,
-                audience=settings.jwt_audience,
-            )
-            user_id: str | None = payload.get("sub")
-            user = await db.user.find_unique(where={"id": user_id}) if user_id else None
-        except JWTError:
-            user = None
 
     if user is None:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -681,6 +684,9 @@ async def upload_complaint_evidence(
     evidence_dir = EVIDENCE_ROOT / session
     evidence_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    if evidence_dir.is_dir() and sum(1 for _ in evidence_dir.iterdir()) >= 20:
+        raise HTTPException(status_code=429, detail="Too many uploads for this session")
+
     uploaded: list[dict] = []
     for f in files:
         content = await f.read()
@@ -706,6 +712,7 @@ async def serve_evidence_file(
     session: str,
     filename: str,
     current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
 ):
     """Serve complaint evidence files (authenticated)."""
     session = _validate_application_session(session)
@@ -716,5 +723,16 @@ async def serve_evidence_file(
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+
+    # Authorization: only admins or the complaint's filer may read.
+    expected_url = f"/api/v1/uploads/evidence/{session}/{filename}"
+    complaint = await db.complaint.find_first(
+        where={"evidenceUrls": {"contains": expected_url}}
+    )
+    if complaint is not None:
+        if current_user.role != Role.ADMIN and complaint.complainantId != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+    elif current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     return serve_upload_response(file_path, filename)

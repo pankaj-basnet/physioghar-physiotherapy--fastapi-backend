@@ -187,17 +187,23 @@ async def signup(
 
     payload = data.model_dump()
 
+    role_val = (data.role or "PATIENT").upper()
+    if role_val not in ("PATIENT", "THERAPIST"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid role",
+        )
+
     user_data = {
         "name": payload["name"],
         "email": payload["email"],
         "password": payload["password"],
-        "role": getattr(Role, data.role.upper(), Role.PATIENT),
+        "role": getattr(Role, role_val, Role.PATIENT),
         "city": payload.get("city"),
         "phone": payload.get("phone"),
         "specialty": payload.get("specialty"),
     }
 
-    role_val = data.role.upper()
     if role_val == "PATIENT":
         if not payload.get("password"):
             raise HTTPException(
@@ -476,4 +482,5 @@ async def google_auth(
 async def check_email(data: dict, db: Prisma = Depends(get_db)):
     email = data.get("email", "")
     user = await db.user.find_unique(where={"email": email})
-    return {"exists": user is not None, "role": user.role.lower() if user else None}
+    # Do not disclose the account's role to unauthenticated callers.
+    return {"exists": user is not None}

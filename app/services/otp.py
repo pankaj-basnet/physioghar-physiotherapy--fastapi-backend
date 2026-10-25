@@ -19,7 +19,7 @@ def _generate_code() -> str:
 
 def _render_otp_email(name: str, code: str, purpose: str = "signup") -> str:
     with open(OTP_TEMPLATE_PATH) as f:
-        tmpl = Template(f.read())
+        tmpl = Template(f.read(), autoescape=True)
 
     if purpose == "password_reset":
         return tmpl.render(
