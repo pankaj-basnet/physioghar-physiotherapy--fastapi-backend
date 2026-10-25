@@ -64,3 +64,23 @@ async def mark_all_read(db: Prisma, user_id: str) -> int:
         data={"readAt": datetime.now(timezone.utc)},
     )
     return result
+
+
+async def delete_session_notifications(db: Prisma, session_id: str) -> int:
+    """Drop the feed rows a completed session raised.
+
+    Used when an admin resets a completed visit back to ``SCHEDULED``: the
+    completion and rating prompts describe a visit that no longer counted, and a
+    reopened visit should not keep talking about the one that ended.
+    """
+    from datetime import datetime, timezone
+
+    from app.services.notification_events import NotificationType
+
+    result = await db.notification.delete_many(
+        where={
+            "refId": session_id,
+            "type": {"in": [NotificationType.SESSION_COMPLETED, NotificationType.SESSION_RATE_REQUEST]},
+        }
+    )
+    return int(result) if isinstance(result, int) else 0

@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER, MOCK_ADMIN, MOCK_SESSION
 
@@ -493,6 +494,126 @@ class TestAdminBookings:
         assert response.status_code == 200
         captured_kwargs = mock_db.session.find_many.call_args.kwargs
         assert captured_kwargs["where"] == {"id": {"endsWith": "abc123xy", "mode": "insensitive"}}
+
+
+class TestVisitLengthSummary:
+    def test_averages_actual_and_the_delta_from_plan(self):
+        from app.services.admin import summarise_visit_lengths
+
+        rows = [
+            SimpleNamespace(durationMinutes=45, plannedMinutes=60),
+            SimpleNamespace(durationMinutes=70, plannedMinutes=60),
+            SimpleNamespace(durationMinutes=90, plannedMinutes=60),
+        ]
+
+        avg_actual, avg_delta, count = summarise_visit_lengths(rows)
+
+        assert avg_actual == 68  # (45 + 70 + 90) / 3 = 68.33
+        assert avg_delta == 8  # (-15 + 10 + 30) / 3 = 8.33
+        assert count == 3
+
+    def test_pre_timer_rows_are_skipped_not_counted_as_zero(self):
+        from app.services.admin import summarise_visit_lengths
+
+        rows = [
+            SimpleNamespace(durationMinutes=None, plannedMinutes=60),
+            SimpleNamespace(durationMinutes=30, plannedMinutes=60),
+        ]
+
+        avg_actual, avg_delta, count = summarise_visit_lengths(rows)
+
+        assert avg_actual == 30
+        assert avg_delta == -30
+        assert count == 1
+
+    def test_no_timed_visits_reads_as_zero(self):
+        from app.services.admin import summarise_visit_lengths
+
+        assert summarise_visit_lengths([]) == (0, 0, 0)
+
+
+class TestSessionResetAdmin:
+    def _completed(self):
+        now = NOW
+        return SimpleNamespace(
+            id="session-1",
+            therapistId="therapist-1",
+            patientId="patient-1",
+            familyMemberId=None,
+            clinicId=None,
+            date=NOW,
+            time="10:00",
+            type="HOME_VISIT",
+            status="COMPLETED",
+            address="Test Address",
+            latitude=None,
+            longitude=None,
+            landmark=None,
+            fee=1500.0,
+            startedAt=NOW - timedelta(minutes=45),
+            endedAt=NOW,
+            durationMinutes=45,
+            plannedMinutes=60,
+            createdAt=NOW,
+            updatedAt=NOW,
+            therapist=SimpleNamespace(
+                id="therapist-1",
+                userId="therapist-user-1",
+                name="Dr. Jane Smith",
+                specialty="Physiotherapy",
+                city="Kathmandu",
+                gender="Female",
+                licenseNumber=None,
+                rating=4.5,
+                reviews=10,
+                price=1500.0,
+                experience=5,
+                bio="",
+                mediaUrls=None,
+                createdAt=NOW,
+                updatedAt=NOW,
+            ),
+            patient=SimpleNamespace(name="John Doe", phone="9800000001", patientProfile=None),
+            familyMember=None,
+            review=None,
+        )
+
+    def test_admin_resets_a_completed_visit_back_to_scheduled(self, admin_client, mock_db):
+        mock_db.session.find_unique.return_value = self._completed()
+        mock_db.session.update.return_value = SimpleNamespace(
+            **{**vars(self._completed()), "status": "SCHEDULED", "startedAt": None, "endedAt": None, "durationMinutes": None, "plannedMinutes": None}
+        )
+        mock_db.payment.find_many.return_value = []
+        mock_db.activitylog.create = AsyncMock()
+
+        response = admin_client.post("/api/v1/admin/sessions/session-1/reset")
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "SCHEDULED"
+        assert body["durationMinutes"] is None
+        assert body["startedAt"] is None
+        assert body["endedAt"] is None
+        mock_db.session.update.assert_awaited_once()
+        assert mock_db.session.update.await_args.kwargs["data"]["status"] == "SCHEDULED"
+
+    def test_reset_of_a_visit_that_is_not_completed_is_refused(self, admin_client, mock_db):
+        mock_db.session.find_unique.return_value = SimpleNamespace(
+            **{**vars(self._completed()), "status": "SCHEDULED"}
+        )
+
+        response = admin_client.post("/api/v1/admin/sessions/session-1/reset")
+
+        assert response.status_code == 409
+        assert "completed" in response.json()["detail"]
+
+    def test_reset_is_admin_only(self, patient_client, mock_db):
+        mock_db.session.find_unique.return_value = self._completed()
+
+        response = patient_client.post("/api/v1/admin/sessions/session-1/reset")
+
+        assert response.status_code == 403
+        mock_db.session.find_unique.assert_not_awaited()
 
 
 class TestVisitLengthSummary:

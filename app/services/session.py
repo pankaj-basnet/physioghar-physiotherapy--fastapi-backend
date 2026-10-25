@@ -521,6 +521,99 @@ async def end_session(
     return await _timer_session(db, session_id), None
 
 
+async def reset_session_to_scheduled(
+    db: Prisma, session_id: str, *, admin_user_id: str, reason: str | None = None
+) -> tuple[object, str | None]:
+    """Admin: reopen a visit that was ended by mistake, so the therapist can
+    run it again.
+
+    Only a completed visit can be reset -- a visit that is still scheduled or
+    running has no need for a clock reset, and the timer rules say a visit is
+    started exactly once. Resetting is the deliberate undo of an end: the
+    settlement bookkeeping the end wrote is voided (so a later End cannot settle
+    the same payment twice) and the referral award the completion paid out is
+    taken back, then the timer fields are cleared and the visit returns to
+    ``SCHEDULED`` for the therapist's Start button.
+    """
+    row = await db.session.find_unique(
+        where={"id": session_id},
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+            "familyMember": True,
+        },
+    )
+    if not row:
+        return None, "NOT_FOUND"
+    if _status_of(row) != "COMPLETED":
+        return None, "NOT_COMPLETED"
+
+    # Void whatever the completion left pending against this session, so the
+    # next End cannot settle the same payment twice.
+    try:
+        pending_payments = await db.payment.find_many(
+            where={"sessionId": session_id, "status": "PENDING"}
+        )
+        for payment in pending_payments:
+            try:
+                await db.payment.update(
+                    where={"id": payment.id}, data={"status": "CANCELLED"}
+                )
+            except Exception:
+                logger.warning("Reset: could not void payment %s", payment.id, exc_info=True)
+    except Exception:
+        logger.warning("Reset: payment lookup failed", exc_info=True)
+
+    # Take back the referral award the completion paid out.
+    try:
+        from app.services.points import reverse_for_session
+
+        await reverse_for_session(db, session_id, reason or "Session reset by admin")
+    except Exception:
+        logger.warning("Reset: referral reversal failed", exc_info=True)
+
+    # Drop the completion / rating notifications so a reopened visit is not
+    # still telling the patient to rate a visit that never counted.
+    try:
+        from app.services.user_notification import delete_session_notifications
+
+        await delete_session_notifications(db, session_id)
+    except Exception:
+        logger.warning("Reset: notification cleanup failed", exc_info=True)
+
+    try:
+        from app.services.activity_log import log_admin_activity
+
+        await log_admin_activity(
+            db,
+            admin_user_id,
+            "SESSION_RESET",
+            "Session",
+            session_id,
+            {"reason": reason} if reason else None,
+        )
+    except Exception:
+        logger.warning("Reset: activity log failed", exc_info=True)
+
+    data = {
+        "status": "SCHEDULED",
+        "startedAt": None,
+        "endedAt": None,
+        "durationMinutes": None,
+        "plannedMinutes": None,
+    }
+    updated = await db.session.update(
+        where={"id": session_id},
+        data=data,
+        include={
+            "therapist": True,
+            "patient": {"include": {"patientProfile": True}},
+        },
+    )
+    payments = await _payments_for_sessions(db, [session_id])
+    return _enrich_session(updated, payments.get(session_id)), None
+
+
 async def get_active_session(db: Prisma, therapist_id: str):
     """The visit this therapist is running right now, or None.
 

@@ -186,6 +186,7 @@ class AdminBookingData(BaseModel):
     status: str
     paymentStatus: str = ""
     paymentMethod: str = ""
+    rawStatus: str = ""
 
     class Config:
         from_attributes = True
@@ -267,6 +268,10 @@ class AdminResolveRescheduleRequest(BaseModel):
     action: str
     newDate: str | None = None
     newTime: str | None = None
+
+
+class AdminSessionResetRequest(BaseModel):
+    reason: str | None = None
 
 
 class AdminCreateTherapistRequest(BaseModel):

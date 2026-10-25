@@ -185,6 +185,7 @@ from app.services import (
     get_admin_performance_detail,
     get_admin_recent_activity,
     get_admin_running_visits,
+    reset_session_to_scheduled,
     get_admin_therapist,
     get_admin_therapists,
     get_application_sections,

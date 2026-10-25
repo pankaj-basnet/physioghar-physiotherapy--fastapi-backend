@@ -34,6 +34,7 @@ from app.services.session import (
     get_sessions_for_patient,
     get_sessions_for_therapist,
     list_pending_requests,
+    reset_session_to_scheduled,
     reschedule_session,
     resolve_session_request,
     start_session,

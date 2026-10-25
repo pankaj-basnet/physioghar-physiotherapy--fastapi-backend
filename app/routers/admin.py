@@ -40,6 +40,7 @@ from app.models.admin import (
     AdminResolveRescheduleRequest,
     AdminRunningVisitData,
     AdminRunningVisitListResponse,
+    AdminSessionResetRequest,
     AdminTherapistCreatedResponse,
     AdminTherapistData,
     AdminTherapistListResponse,
@@ -88,6 +89,7 @@ from app.services.admin import (
     update_admin_patient,
     update_admin_therapist,
 )
+from app.services.session import reset_session_to_scheduled
 from app.services.complaint import (
     assign_complaint,
     create_complaint,
@@ -104,6 +106,7 @@ from app.services.service_area import (
     get_service_areas,
     update_service_area,
 )
+from app.models.session import SessionResponse
 from app.models.refund import (
     AssignRequest,
     ManualCaseCreate,
@@ -551,6 +554,35 @@ async def list_running_visits(
     await expire_stale_running_sessions(db)
     items = await get_admin_running_visits(db)
     return AdminRunningVisitListResponse(items=items, total=len(items))
+
+
+@router.post("/sessions/{session_id}/reset", response_model=SessionResponse)
+async def reset_session_route(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    admin_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+    data: AdminSessionResetRequest | None = None,
+):
+    """Admin: reopen a completed visit so the therapist can run it again.
+
+    The therapist ended the visit too early and the admin undoes it. The timer
+    fields go back to a clean slate and the visit returns to ``SCHEDULED``, so
+    the therapist's normal Start flow takes over again. Settlement bookkeeping
+    and the referral award the end wrote are taken back first, so the visit can
+    be run -- and ended -- again without paying or awarding twice.
+    """
+    session, error = await reset_session_to_scheduled(
+        db, session_id, admin_user_id=admin_user.id, reason=data.reason if data else None
+    )
+    if error == "NOT_FOUND":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+    if error == "NOT_COMPLETED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a completed visit can be reset.",
+        )
+    return SessionResponse.model_validate(session)
 
 
 @router.get(

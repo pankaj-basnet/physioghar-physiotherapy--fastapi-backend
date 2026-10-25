@@ -777,6 +777,7 @@ async def get_admin_bookings(
             "status": SESSION_STATUS_MAP.get(s.status, s.status),
             "paymentStatus": payment.get("status", ""),
             "paymentMethod": payment.get("method", ""),
+            "rawStatus": s.status,
         })
 
     if needs_post_sort:
