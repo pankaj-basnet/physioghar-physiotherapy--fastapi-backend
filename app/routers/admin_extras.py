@@ -16,6 +16,35 @@ from app.services.notification import (
 router = APIRouter(prefix="/admin", tags=["Admin Extras"])
 
 
+def _parse_nepal_day(value: str | None) -> datetime | None:
+    """A `YYYY-MM-DD` filter as naive UTC at that Nepal midnight.
+
+    Prisma stores instants as naive UTC; comparing them against a Nepal date
+    directly would shift the boundary by 5h45m.
+    """
+    if not value:
+        return None
+    try:
+        day = datetime.strptime(value, "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return None
+    return nepal_midnight_utc(day).replace(tzinfo=None)
+
+
+def _analytics_window(date_range: str | None) -> dict:
+    """Prisma `date` filter for the admin's range picker.
+
+    "this-month" is the current calendar month, "last-3"/"last-6" start at the
+    first day of the month that many months back. The window is open-ended at
+    today; future sessions belong to no report yet.
+    """
+    months = {"last-3": 3, "last-6": 6}.get(date_range or "", 1)
+    start = nepal_today().replace(day=1)
+    for _ in range(months - 1):
+        start = (start - timedelta(days=1)).replace(day=1)
+    return {"gte": datetime.combine(start, datetime.min.time())}
+
+
 # ── Payments management ──
 
 
@@ -26,6 +55,8 @@ async def list_admin_payments(
     search: str | None = None,
     status_filter: str | None = Query(None, alias="status"),
     method: str | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
     sortBy: str | None = None,
     sortOrder: str = "desc",
     _=Depends(get_admin_user),
@@ -38,9 +69,22 @@ async def list_admin_payments(
             {"user": {"email": {"contains": search, "mode": "insensitive"}}},
         ]
     if status_filter:
-        where["status"] = status_filter.upper()
+        # The web says "Paid"/"Refunded"; the stored values are COMPLETED/REFUNDED.
+        value = status_filter.upper()
+        where["status"] = {"PAID": "COMPLETED", "REFUND": "REFUNDED"}.get(value, value)
     if method:
         where["method"] = {"contains": method, "mode": "insensitive"}
+    # Admin filters pick Nepal calendar days; payment timestamps are stored as
+    # naive UTC, so convert before comparing.
+    created: dict = {}
+    start = _parse_nepal_day(dateFrom)
+    if start is not None:
+        created["gte"] = start
+    end = _parse_nepal_day(dateTo)
+    if end is not None:
+        created["lt"] = end + timedelta(days=1)
+    if created:
+        where["createdAt"] = created
 
     total = await db.payment.count(where=where)
     payments = await db.payment.find_many(
@@ -169,35 +213,100 @@ async def delete_admin_payment(
 async def list_admin_payouts(
     skip: int = 0,
     limit: int = 10,
+    search: str | None = None,
+    status: str | None = None,
+    method: str | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
+    therapistId: str | None = None,
+    sortBy: str | None = None,
+    sortOrder: str = "desc",
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
+    """Monthly payouts, one row per therapist per month.
+
+    A payout is not stored: it is derived from that therapist's COMPLETED
+    sessions for the month. The month is only "Paid" once it has ended, so the
+    current month stays Pending.
+    """
     from collections import defaultdict
-    from datetime import date
 
     sessions = await db.session.find_many(
         where={"status": "COMPLETED"},
+        include={"therapist": True},
         order={"date": "desc"},
     )
-    monthly = defaultdict(lambda: {"earnings": 0.0, "sessions": 0})
-    for s in sessions:
-        key = s.date.strftime("%Y-%m") if s.date else "unknown"
-        monthly[key]["earnings"] += s.fee
-        monthly[key]["sessions"] += 1
 
-    all_payouts = [
-        {
-            "id": f"payout-{month}",
-            "month": month,
-            "earnings": round(data["earnings"], 2),
-            "sessions": data["sessions"],
-            "status": "Completed" if month < nepal_today().strftime("%Y-%m") else "Pending",
-            "paidAt": f"{month}-28",
-        }
-        for month, data in sorted(monthly.items(), reverse=True)
-    ]
-    paged = all_payouts[skip:skip + limit]
-    return {"items": paged, "total": len(all_payouts)}
+    session_ids = [s.id for s in sessions]
+    payments = (
+        await db.payment.find_many(where={"sessionId": {"in": session_ids}})
+        if session_ids
+        else []
+    )
+    payment_method = {p.sessionId: (p.method or "") for p in payments}
+
+    monthly: dict = defaultdict(
+        lambda: {"earnings": 0.0, "sessions": 0, "methods": set(), "therapist": ""}
+    )
+    for s in sessions:
+        if not s.date:
+            continue
+        month = s.date.strftime("%Y-%m")
+        key = (s.therapistId, month)
+        therapist = getattr(s, "therapist", None)
+        monthly[key]["earnings"] += s.fee or 0
+        monthly[key]["sessions"] += 1
+        monthly[key]["therapist"] = getattr(therapist, "name", "") or ""
+        raw_method = (payment_method.get(s.id) or "").upper()
+        if raw_method:
+            monthly[key]["methods"].add(raw_method)
+
+    current_month = nepal_today().strftime("%Y-%m")
+    rows = []
+    for (tid, month), data in monthly.items():
+        methods = data["methods"]
+        if "BANK" in methods:
+            payout_method = "Bank"
+        elif "CASH" in methods:
+            payout_method = "Cash"
+        else:
+            payout_method = "Bank"
+        rows.append({
+            "id": f"payout-{month}-{tid}",
+            "therapist": data["therapist"],
+            "therapistId": tid,
+            "amount": round(data["earnings"], 2),
+            "sessionsCovered": data["sessions"],
+            "method": payout_method,
+            "status": "Paid" if month < current_month else "Pending",
+            "date": f"{month}-28",
+        })
+
+    if therapistId:
+        rows = [r for r in rows if r["therapistId"] == therapistId]
+    if search and search.strip():
+        q = search.strip().lower()
+        rows = [r for r in rows if q in r["therapist"].lower()]
+    if status:
+        wanted = status.strip().lower()
+        rows = [r for r in rows if r["status"].lower() == wanted]
+    if method:
+        wanted = method.strip().lower()
+        rows = [r for r in rows if r["method"].lower() == wanted]
+    # A month filter is inclusive on both ends: the UI sends full dates.
+    if dateFrom:
+        rows = [r for r in rows if r["date"] >= dateFrom]
+    if dateTo:
+        rows = [r for r in rows if r["date"] <= dateTo]
+
+    sort_key = sortBy or "date"
+    reverse = sortOrder.lower() != "asc"
+    if sort_key in {"therapist", "amount", "sessionsCovered", "method", "status", "date", "id"}:
+        rows.sort(key=lambda r: (r.get(sort_key) is None, r.get(sort_key)), reverse=reverse)
+
+    paged = rows[skip:skip + limit]
+    return {"items": paged, "total": len(rows)}
 
 
 @router.put("/payouts/{payout_id}")
@@ -608,22 +717,19 @@ async def list_admin_incidents(
     severity: str | None = None,
     reportedBy: str | None = None,
     search: str | None = None,
+    sortBy: str | None = None,
+    sortOrder: str = "desc",
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    where: dict = {}
-    if status:
-        where["status"] = status
-
-    complaints = await db.complaint.find_many(
-        where=where,
-        order={"createdAt": "desc"},
-        skip=skip,
-        take=limit,
-    )
-
+    # Complaints are mapped to the incident shape before filtering: the UI's
+    # status/severity/report labels do not match the stored raw values, so
+    # filtering in the database would silently return nothing.
+    complaints = await db.complaint.find_many(order={"createdAt": "desc"})
     items = [_map_complaint_to_incident(c) for c in complaints]
 
+    if status:
+        items = [i for i in items if i["status"] == status]
     if severity:
         items = [i for i in items if i["severity"] == severity]
     if reportedBy:
@@ -638,8 +744,13 @@ async def list_admin_incidents(
             or q in (i["summary"] or "").lower()
         ]
 
-    total = len(complaints)
-    return {"items": items, "total": total}
+    sort_key = sortBy or "reportedAt"
+    if sort_key in {"id", "reportedBy", "therapist", "patient", "severity", "summary", "status", "reportedAt"}:
+        reverse = sortOrder.lower() != "asc"
+        items.sort(key=lambda i: (i.get(sort_key) or ""), reverse=reverse)
+
+    total = len(items)
+    return {"items": items[skip:skip + limit], "total": total}
 
 
 @router.put("/incidents/{incident_id}/escalate")
@@ -682,41 +793,53 @@ async def resolve_incident(
 
 @router.get("/analytics/stats")
 async def admin_analytics_stats(
+    dateRange: str | None = None,
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
     from datetime import datetime, timedelta, timezone
 
+    months = {"last-3": 3, "last-6": 6}.get(dateRange or "", 1)
     first = nepal_today().replace(day=1)
-    month_start = nepal_midnight_utc(first)
-    last_month = nepal_midnight_utc((first - timedelta(days=1)).replace(day=1))
-    month_start_naive = month_start.replace(tzinfo=None)
-    last_month_naive = last_month.replace(tzinfo=None)
+    start_day = first
+    for _ in range(months - 1):
+        start_day = (start_day - timedelta(days=1)).replace(day=1)
 
-    total_sessions = await db.session.count()
-    month_sessions = await db.session.count(
-        where={"createdAt": {"gte": month_start_naive}}
+    period_start = nepal_midnight_utc(start_day)
+    prev_start = nepal_midnight_utc((start_day - timedelta(days=1)).replace(day=1))
+    period_start_naive = period_start.replace(tzinfo=None)
+    prev_start_naive = prev_start.replace(tzinfo=None)
+
+    total_sessions = await db.session.count(
+        where={"createdAt": {"gte": period_start_naive}}
     )
-    completed = await db.session.count(where={"status": "COMPLETED"})
-    cancelled = await db.session.count(where={"status": "CANCELLED"})
+    completed = await db.session.count(
+        where={"status": "COMPLETED", "createdAt": {"gte": period_start_naive}}
+    )
+    cancelled = await db.session.count(
+        where={"status": "CANCELLED", "createdAt": {"gte": period_start_naive}}
+    )
     total_patients = await db.user.count(where={"role": "PATIENT"})
     total_therapists = await db.user.count(where={"role": "THERAPIST"})
 
     cached_total = (cancelled / total_sessions * 100) if total_sessions > 0 else 0
     prev_cancelled = await db.session.count(
-        where={"status": "CANCELLED", "createdAt": {"gte": last_month_naive, "lt": month_start_naive}}
+        where={"status": "CANCELLED", "createdAt": {"gte": prev_start_naive, "lt": period_start_naive}}
     )
     prev_total = await db.session.count(
-        where={"createdAt": {"gte": last_month_naive, "lt": month_start_naive}}
+        where={"createdAt": {"gte": prev_start_naive, "lt": period_start_naive}}
     )
 
-    # Revenue from completed payments (MTD vs last month)
+    # Revenue from completed payments (selected range vs the range before it)
     revenue_mtd = 0.0
     revenue_last = 0.0
     for p in await db.payment.find_many(where={"status": "COMPLETED"}):
-        if p.createdAt and p.createdAt.replace(tzinfo=timezone.utc) >= month_start:
+        if not p.createdAt:
+            continue
+        created = p.createdAt.replace(tzinfo=timezone.utc)
+        if created >= period_start:
             revenue_mtd += p.amount or 0
-        elif p.createdAt and last_month <= p.createdAt.replace(tzinfo=timezone.utc) < month_start:
+        elif prev_start <= created < period_start:
             revenue_last += p.amount or 0
 
     def _fmt_revenue(amount: float) -> str:
@@ -728,14 +851,17 @@ async def admin_analytics_stats(
     if revenue_last > 0:
         revenue_change = (revenue_mtd - revenue_last) / revenue_last * 100
 
-    # Repeat booking rate: patients with >=2 sessions (all-time vs last month)
+    # Repeat booking rate: patients with >=2 sessions (all-time vs selected range)
     patients = await db.user.find_many(where={"role": "PATIENT"}, include={"sessionsAsPatient": True})
     repeat_all = 0
     repeat_month = 0
     active_month_users = set()
     for u in patients:
         count_total = len(u.sessionsAsPatient or [])
-        count_month = sum(1 for s in (u.sessionsAsPatient or []) if s.createdAt and s.createdAt.replace(tzinfo=timezone.utc) >= month_start)
+        count_month = sum(
+            1 for s in (u.sessionsAsPatient or [])
+            if s.createdAt and s.createdAt.replace(tzinfo=timezone.utc) >= period_start
+        )
         if count_total >= 2:
             repeat_all += 1
             if count_month > 0:
@@ -756,13 +882,14 @@ async def admin_analytics_stats(
             "status": "COMPLETED",
             "durationMinutes": {"gte": 0},
             "plannedMinutes": {"gte": 1},
+            "date": {"gte": datetime.combine(start_day, datetime.min.time())},
         }
     )
     avg_actual, avg_delta, timed_count = summarise_visit_lengths(timed)
 
     return {
         "totalSessions": total_sessions,
-        "monthSessions": month_sessions,
+        "monthSessions": total_sessions,
         "completedSessions": completed,
         "cancellationRate": round(cached_total, 1),
         "cancellationChange": round((cached_total - (prev_cancelled / prev_total * 100 if prev_total else 0)), 1),
@@ -782,42 +909,51 @@ async def admin_analytics_stats(
 
 @router.get("/analytics/bookings-by-zone")
 async def bookings_by_zone(
+    dateRange: str | None = None,
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
+    from collections import defaultdict
+
     areas = await db.servicearea.find_many()
+    if not areas:
+        sessions = await db.session.find_many()
+        city_counts = defaultdict(int)
+        for s in sessions:
+            city_counts["Unknown"] += 1
+        return [{"zone": k, "bookings": v, "isWarning": False} for k, v in city_counts.items()]
+
+    links = await db.therapistservicearea.find_many()
+    therapists_by_area: dict = defaultdict(set)
+    for link in links:
+        therapists_by_area[link.serviceAreaId].add(link.therapistId)
+
+    sessions = await db.session.find_many(where={"date": _analytics_window(dateRange)})
     result = []
     for area in areas:
-        count = await db.therapistservicearea.count(
-            where={"serviceAreaId": area.id}
-        )
+        therapist_ids = therapists_by_area.get(area.id, set())
+        count = sum(1 for s in sessions if s.therapistId in therapist_ids)
         result.append({
             "zone": area.name,
             "bookings": count,
             "isWarning": count < 2,
         })
-    if not result:
-        sessions = await db.session.find_many()
-        from collections import defaultdict
-        city_counts = defaultdict(int)
-        for s in sessions:
-            city_counts["Unknown"] += 1
-        result = [{"zone": k, "bookings": v, "isWarning": False} for k, v in city_counts.items()]
     return result
 
 
 @router.get("/analytics/cancellation-rate")
 async def cancellation_rate_by_therapist(
+    dateRange: str | None = None,
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
     therapists = await db.therapist.find_many()
+    sessions = await db.session.find_many(where={"date": _analytics_window(dateRange)})
     result = []
     for t in therapists:
-        total = await db.session.count(where={"therapistId": t.id})
-        cancelled = await db.session.count(
-            where={"therapistId": t.id, "status": "CANCELLED"}
-        )
+        own = [s for s in sessions if s.therapistId == t.id]
+        total = len(own)
+        cancelled = sum(1 for s in own if s.status == "CANCELLED")
         rate = (cancelled / total * 100) if total > 0 else 0
         result.append({
             "therapistId": t.id,
