@@ -1,6 +1,7 @@
 from pydantic import BaseModel, computed_field, field_validator
 
 from app.media import thumb_url
+from datetime import date
 
 
 CITIES = ["Kathmandu", "Lalitpur", "Bhaktapur", "Pokhara", "Chitwan", "Biratnagar"]
@@ -28,7 +29,26 @@ class FamilyMemberCreate(BaseModel):
     gender: str | None = None
     condition: str | None = None
 
+  ## Phone number validation
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, v: str | None) -> str | None:
+        
+        if not v.isdigit():
+            raise ValueError('Phone must contain digits only')
+        if len(v) != 10:
+            raise ValueError('Phone must be 10 digits')
+        return v
 
+    ## name vaidation
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str | None:
+        if v is not None and not all(part.isalpha() for part in v.split()):
+            raise ValueError("Name must contain letters only, without numbers or special characters")
+        return v
+
+    
 class FamilyMemberUpdate(BaseModel):
     name: str | None = None
     relationship: str | None = None
@@ -93,6 +113,8 @@ class PatientProfileUpdate(BaseModel):
         if len(digits) < 7 or len(digits) > 15:
             raise ValueError("Phone number must have 7-15 digits")
         return v
+
+
 
     @field_validator("city")
     @classmethod
