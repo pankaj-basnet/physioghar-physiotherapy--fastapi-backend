@@ -1,4 +1,13 @@
 # ----------------------------
+# Node for the Prisma CLI
+# ----------------------------
+# prisma-client-py runs the Prisma CLI through a Node binary. When none is on
+# PATH it bootstraps one with `nodeenv`, which currently resolves a malformed
+# "latest" version (27.0.0-alpha…) and fails the build. Provide a real Node LTS
+# (same Debian base as the other stages) instead.
+FROM node:20-slim AS node
+
+# ----------------------------
 # Builder Stage
 # ----------------------------
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS builder
@@ -11,7 +20,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PRISMA_HOME_DIR=/app/.cache/prisma-python
+ENV PRISMA_USE_GLOBAL_NODE=1
 ENV npm_config_cache=/app/.cache/npm
+
+# Node + npm from the `node` stage — lets the Prisma CLI skip nodeenv.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # Network resilience for dependency downloads during the build. uv's default
 # 30s HTTP timeout is easy to exceed on slow/flaky links (a stalled wheel
@@ -46,8 +62,15 @@ RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuse
     && mkdir -p /app/Upload && chown -R appuser:appuser /app
 
 ENV PRISMA_HOME_DIR=/app/.cache/prisma-python
+ENV PRISMA_USE_GLOBAL_NODE=1
 ENV PATH="/app/.venv/bin:$PATH"
 ENV UVICORN_RELOAD=false
+
+# Node + npm from the `node` stage — the entrypoint runs `prisma migrate` etc.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # Same resilience as the builder: `uv run` at container start (prisma generate,
 # migrate) may still touch the index if the environment needs a sync.
