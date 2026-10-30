@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from app.clock import nepal_today
 
@@ -167,6 +167,38 @@ async def onboarding_progress(
 
 # ─── Family Members ──────────────────────────────────────────────────────────
 
+### helper function for family member DOB validation
+
+def _resolve_family_dob(value: str | None) -> datetime:
+    """
+    - empty / None  -> today's date (Nepal time)
+    - future date   -> 422 error
+    - invalid format -> 422 error
+    """
+    today = nepal_today()
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return datetime.combine(today, time.min)
+
+    try:
+        dob_dt = datetime.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid date format. Use YYYY-MM-DD.",
+        )
+
+    # Future dates are not allowed
+    if dob_dt.date() > today:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Date of birth cannot be in the future.",
+        )
+    return dob_dt
+
+
+
+
 async def _get_patient_profile_or_404(db: Prisma, user_id: str):
     profile = await db.patientprofile.find_unique(where={"userId": user_id})
     if not profile:
@@ -205,12 +237,8 @@ async def add_family_member(
     db: Prisma = Depends(get_db),
 ):
     profile = await _get_patient_profile_or_404(db, current_user.id)
-    dob_dt = None
-    if data.dob:
-        try:
-            dob_dt = datetime.fromisoformat(data.dob)
-        except ValueError:
-            pass
+
+    dob_dt = _resolve_family_dob(data.dob)
     member = await db.familymember.create(
         data={
             "patientId": profile.id,
@@ -246,11 +274,9 @@ async def update_family_member(
         raise HTTPException(status_code=404, detail="Family member not found")
 
     update_data = data.model_dump(exclude_unset=True)
+
     if "dob" in update_data and update_data["dob"]:
-        try:
-            update_data["dob"] = datetime.fromisoformat(update_data["dob"])
-        except ValueError:
-            update_data.pop("dob")
+        update_data["dob"] = _resolve_family_dob(update_data["dob"])
     elif "dob" in update_data and update_data["dob"] is None:
         update_data["dob"] = None
 
