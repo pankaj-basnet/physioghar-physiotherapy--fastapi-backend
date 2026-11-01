@@ -344,6 +344,7 @@ async def book_session(
                 "fee": await _therapist_price(db, data.therapistId, data.fee),
                 "familyMemberId": data.familyMemberId,
                 "notes": data.notes,
+                "healthCondition": data.healthCondition,
             },
         )
     except ValueError as e:
