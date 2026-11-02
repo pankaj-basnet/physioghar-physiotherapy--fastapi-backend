@@ -1,4 +1,4 @@
-from pydantic import BaseModel, computed_field, field_validator
+from pydantic import BaseModel, computed_field, field_validator, Field
 
 from app.media import thumb_url
 from datetime import date
@@ -10,7 +10,7 @@ GENDER_OPTIONS = ["Any", "Male", "Female"]
 
 class FamilyMemberResponse(BaseModel):
     id: str
-    name: str
+    name: str = Field(min_length=1, max_length=30)
     relationship: str
     dob: str | None = None
     phone: str | None = None
@@ -22,7 +22,7 @@ class FamilyMemberResponse(BaseModel):
 
 
 class FamilyMemberCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=30)
     relationship: str
     dob: str | None = None
     phone: str | None = None
@@ -43,20 +43,47 @@ class FamilyMemberCreate(BaseModel):
     ## name vaidation
     @field_validator("name")
     @classmethod
-    def validate_name(cls, v: str | None) -> str | None:
-        if v is not None and not all(part.isalpha() for part in v.split()):
-            raise ValueError("Name must contain letters only, without numbers or special characters")
-        return v
+    def validate_name(cls, v: str | None) -> str:
+        if v is None:
+            raise ValueError("Name is required")
 
+        v = v.strip()
+        if not v:
+            raise ValueError("Name cannot be empty")
+
+        if len(v) > 30:
+            raise ValueError("Name must be 30 characters or less")
+
+        if not all(part.isalpha() for part in v.split()):
+            raise ValueError("Name must contain letters only, without numbers or special characters")
+
+        return v
     
 class FamilyMemberUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=30)
     relationship: str | None = None
     dob: str | None = None
     phone: str | None = None
     gender: str | None = None
     condition: str | None = None
 
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str:
+        if v is None:
+            raise ValueError("Name is required")
+
+        v = v.strip()
+        if not v:
+            raise ValueError("Name cannot be empty")
+
+        if len(v) > 30:
+            raise ValueError("Name must be 30 characters or less")
+
+        if not all(part.isalpha() for part in v.split()):
+            raise ValueError("Name must contain letters only, without numbers or special characters")
+
+        return v
 
 class PatientProfileResponse(BaseModel):
     id: str
@@ -90,7 +117,7 @@ class PatientProfileResponse(BaseModel):
 
 
 class PatientProfileUpdate(BaseModel):
-    name: str | None = None
+    name: str = Field(min_length=1, max_length=30)
     city: str | None = None
     address: str | None = None
     history: str | None = None
@@ -114,7 +141,25 @@ class PatientProfileUpdate(BaseModel):
             raise ValueError("Phone number must have 7-15 digits")
         return v
 
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str:
+        if v is None:
+            raise ValueError("Name is required")
 
+        v = v.strip()
+
+        if not v:
+            raise ValueError("Name cannot be empty")
+
+        if len(v) > 30:
+            raise ValueError("Name must be 30 characters or less")
+
+        if not all(part.isalpha() for part in v.split()):
+            raise ValueError("Name must contain letters only, without numbers or special characters")
+
+        return v
+    
 
     @field_validator("city")
     @classmethod
