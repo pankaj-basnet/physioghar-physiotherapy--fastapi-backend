@@ -33,6 +33,7 @@ from app import (
     hash_password,
     set_temporary_password,
     update_user,
+    upsert_patient_profile,
     verify_google_credential,
     verify_password,
 )
@@ -239,6 +240,17 @@ async def signup(
             user_data["referredById"] = referrer.id
 
     user = await create_user(db, user_data)
+
+    if role_val == "PATIENT":
+        await upsert_patient_profile(
+            db,
+            user.id,
+            {
+                "name": user.name,
+                "phone": user.phone or "",
+                "city": user.city or "Kathmandu",   ### Extract other key can be added
+            },
+        )
 
     # The referrer has no other way to learn their code was used: the payout
     # only comes much later, when the new patient completes a first session.

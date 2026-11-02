@@ -68,9 +68,17 @@ async def get_profile(
 ):
     profile = await get_patient_profile(db, current_user.id)
     if not profile:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Patient profile not found",
+
+        #making the call to upsert_patient_profile to create a profile
+        
+        profile = await upsert_patient_profile(    
+            db,
+            current_user.id,
+            {
+                "name": current_user.name,
+                "phone": current_user.phone or "",
+                "city": current_user.city or "Kathmandu",
+            },
         )
     user = await db.user.find_unique(where={"id": current_user.id})
     return _profile_response(profile, user)
