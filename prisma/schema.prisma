@@ -84,6 +84,8 @@ model User {
   email         String     @unique
   password      String
   role          Role       @default(PATIENT)
+  gender        String?
+  dob           DateTime?
   city          String?
   phone         String?
   condition     String?

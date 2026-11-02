@@ -78,6 +78,7 @@ async def get_profile(
                 "name": current_user.name,
                 "phone": current_user.phone or "",
                 "city": current_user.city or "Kathmandu",
+                "gender": current_user.gender or "Any",
             },
         )
     user = await db.user.find_unique(where={"id": current_user.id})

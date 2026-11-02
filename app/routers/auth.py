@@ -242,13 +242,25 @@ async def signup(
     user = await create_user(db, user_data)
 
     if role_val == "PATIENT":
+        dob_value = payload.get("dob")
+        if dob_value:
+            try:
+                dob_value = datetime.fromisoformat(dob_value)
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid dob format. Use YYYY-MM-DD.",
+                )
+
         await upsert_patient_profile(
             db,
             user.id,
             {
                 "name": user.name,
                 "phone": user.phone or "",
-                "city": user.city or "Kathmandu",   ### Extract other key can be added
+                "city": user.city or "Kathmandu",
+                "gender": payload.get("gender") or "Any",
+                "dob": dob_value,
             },
         )
 

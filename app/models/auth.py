@@ -40,6 +40,7 @@ class SignupRequest(BaseModel):
     role: Literal["PATIENT", "THERAPIST"] = "PATIENT"
     city: str | None = None
     phone: str | None = None
+    dob: str | None = None
     specialty: str | None = None
     # Code the new user typed, or that arrived on a referral link.
     referralCode: str | None = Field(default=None, max_length=32)
