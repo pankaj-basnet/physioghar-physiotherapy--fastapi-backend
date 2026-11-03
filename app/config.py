@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     firebase_credentials_file: str = ""
     push_enabled: bool = True
 
+    # Visit reminders (24 hours and 1 hour before a visit). The loop runs inside
+    # the API process; turn it off for dev and test environments.
+    reminders_enabled: bool = True
+
     upload_dir: str = "./Upload"
 
     # Public base URL of the Next.js frontend — used to build payment gateway
