@@ -48,6 +48,8 @@ from app.models.admin import (
     RemoveFromTeamRequest,
     ResolveRequest,
     ScheduleReviewRequest,
+    AdminReportData,
+    AdminReportListResponse,
 )
 from app.models.complaint import (
     ComplaintCreate,
@@ -818,6 +820,58 @@ async def delete_complaint_by_id(
     await get_or_404(db, "complaint", complaint_id)
     await delete_complaint(db, complaint_id)
     await log_admin_activity(db, current_user.id, "DELETE_COMPLAINT", "Complaint", complaint_id)
+
+
+### -----------------Admin Acess to Patient Reports Theristp send-----------------
+
+@router.get("/admin-reports", response_model=AdminReportListResponse)
+async def list_reports_admin(
+    patientId: str | None = None,
+    therapistId: str | None = None,
+    skip: int = 0,
+    limit: int = 10,
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    where = {}
+
+    if patientId:
+        where["patientId"] = patientId
+    if therapistId:
+        where["therapistId"] = therapistId
+
+    reports = await db.report.find_many(
+        where=where,
+        include={
+            "patient": True,
+            "therapist": {"include": {"user": True}},
+        },
+        order={"createdAt": "desc"},
+        skip=skip,
+        take=limit,
+    )
+    total = await db.report.count(where=where)
+
+    items = [
+        AdminReportData(
+            id=r.id,
+            patient_id=r.patientId,
+            patient_name=r.patient.name if r.patient else None,
+            therapist_id=r.therapistId,
+            therapist_name=(
+                r.therapist.user.name if r.therapist and r.therapist.user else None
+            ),
+            session_id=r.sessionId,
+            title=r.title,
+            content=r.content,
+            file_url=r.fileUrl,
+            created_at=r.createdAt.isoformat(),
+            updated_at=r.updatedAt.isoformat(),
+        )
+        for r in reports
+    ]
+
+    return AdminReportListResponse(items=items, total=total)
 
 
 # ── Service Areas ──
