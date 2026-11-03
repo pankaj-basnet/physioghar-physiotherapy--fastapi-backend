@@ -110,7 +110,9 @@ The locale is that of the recipient's most recently seen device token, else
 `en`. The `Notification` feed row stores the same rendered text that is pushed.
 Overrides and switches are cached in the process for 60 seconds; a write clears
 the cache of the process that handled it, so another API process can show the
-old copy for up to a minute.
+old copy for up to a minute. If a saved title or body renders empty (for
+example `{reason_note}` alone when no reason was given), the code default for
+that field is used instead.
 
 **Placeholders.** Single braces: `{therapist_name}`. A value that is missing
 renders as an empty string, and the spaces it leaves behind are collapsed.

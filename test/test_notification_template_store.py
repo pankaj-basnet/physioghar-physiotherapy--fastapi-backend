@@ -107,6 +107,46 @@ class TestResolutionOrder:
         assert (await render(mock_db)).body == "Anita {patient_name}"
 
 
+class TestEmptyRender:
+    async def _render_denied(self, mock_db, title, body, values):
+        mock_db.notificationtemplate.find_many.return_value = [
+            _override("en", title, body, type_="REFUND_DENIED")
+        ]
+        mock_db.notificationtypesetting.find_many.return_value = []
+        return await store.render_notification(
+            mock_db, NotificationType.REFUND_DENIED, Audience.PATIENT, values, "patient-1"
+        )
+
+    async def test_a_body_that_renders_empty_falls_back_to_the_default_body(
+        self, mock_db
+    ):
+        values = {"amount": "Rs 1,500", "reason_note": ""}
+
+        rendered = await self._render_denied(mock_db, "Custom title", "{reason_note}", values)
+
+        assert rendered.title == "Custom title"
+        assert rendered.body.startswith("We could not approve your refund of Rs 1,500.")
+
+    async def test_a_title_that_renders_empty_falls_back_to_the_default_title(
+        self, mock_db
+    ):
+        values = {"amount": "Rs 1,500", "reason_note": "  "}
+
+        rendered = await self._render_denied(mock_db, "{reason_note}", "Custom body", values)
+
+        assert rendered.title == "Refund not approved"
+        assert rendered.body == "Custom body"
+
+    async def test_a_value_that_is_present_keeps_the_override(self, mock_db):
+        values = {"amount": "Rs 1,500", "reason_note": "Reason: Too late"}
+
+        rendered = await self._render_denied(
+            mock_db, "{reason_note}", "{reason_note}", values
+        )
+
+        assert (rendered.title, rendered.body) == ("Reason: Too late", "Reason: Too late")
+
+
 class TestPushSwitch:
     async def test_a_disabled_type_reports_push_off(self, mock_db):
         mock_db.notificationtemplate.find_many.return_value = []

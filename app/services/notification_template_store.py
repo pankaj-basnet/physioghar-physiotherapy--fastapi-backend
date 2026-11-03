@@ -149,9 +149,13 @@ async def render_notification(
     overrides = await load_overrides(db)
     locale = await resolve_locale(db, user_id)
     title, body = overrides.resolve(definition, locale)
+    # An override made only of optional fragments can come out empty; never
+    # send a blank title or body.
     return Rendered(
-        title=render_template(title, values, definition.names),
-        body=render_template(body, values, definition.names),
+        title=render_template(title, values, definition.names)
+        or render_template(definition.title, values, definition.names),
+        body=render_template(body, values, definition.names)
+        or render_template(definition.body, values, definition.names),
         push_enabled=overrides.push_enabled(definition),
     )
 
