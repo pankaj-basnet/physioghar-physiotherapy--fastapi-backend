@@ -79,6 +79,11 @@ from app.models.points import (
     ReferralEntry,
     ReferralSummaryResponse,
 )
+from app.models.device import (
+    DeviceRegisterRequest,
+    DeviceResponse,
+    DeviceUnregisterRequest,
+)
 from app.models.notification import (
     NotificationCreate,
     NotificationListResponse,

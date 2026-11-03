@@ -115,6 +115,7 @@ model User {
   refunds     Refund[]     @relation("PatientRefunds")
   activityLogs ActivityLog[]
   notifications Notification[]
+  deviceTokens  DeviceToken[]
 
   @@index([role])
   @@index([status])
@@ -460,6 +461,24 @@ model Notification {
 
   @@index([userId, createdAt])
   @@index([userId, readAt])
+}
+
+model DeviceToken {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// FCM registration token. Unique: a token belongs to exactly one account,
+  /// and is re-assigned when another user signs in on the same device.
+  token      String   @unique
+  platform   String
+  locale     String   @default("en")
+  appVersion String?
+
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
 }
 
 model Setting {
