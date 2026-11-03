@@ -20,20 +20,13 @@ left alone.
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 
 from app.services.notification_events import (
     CATEGORY_BY_TYPE,
+    Audience,
     NotificationCategory,
     NotificationType,
 )
-
-
-class Audience(StrEnum):
-    """The recipient's role. Admins never receive notifications."""
-
-    PATIENT = "PATIENT"
-    THERAPIST = "THERAPIST"
 
 
 @dataclass(frozen=True)
