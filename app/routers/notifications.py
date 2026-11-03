@@ -19,6 +19,7 @@ from app import (
     mark_read,
     pagination_params,
     register_device,
+    schedule_push,
     unregister_device,
 )
 
@@ -91,6 +92,7 @@ async def create_for_user(
         ref_type=data.refType,
         ref_id=data.refId,
     )
+    schedule_push(db, created)
     return NotificationResponse.model_validate(created)
 
 

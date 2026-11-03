@@ -94,6 +94,63 @@ class RefType(StrEnum):
     POINTS = "POINTS"
 
 
+class NotificationCategory(StrEnum):
+    """What a push is about. It picks the Android channel and, later, the
+    per-user switch. BOOKINGS, PAYMENTS and ACCOUNT are locked on."""
+
+    BOOKINGS = "BOOKINGS"
+    PAYMENTS = "PAYMENTS"
+    ACCOUNT = "ACCOUNT"
+    REWARDS = "REWARDS"
+    REMINDERS = "REMINDERS"
+
+
+_BOOKINGS = (
+    NotificationType.SESSION_BOOKED,
+    NotificationType.SESSION_NEW_BOOKING,
+    NotificationType.SESSION_RESCHEDULED,
+    NotificationType.SESSION_RESCHEDULE_REQUESTED,
+    NotificationType.SESSION_RESCHEDULE_APPROVED,
+    NotificationType.SESSION_RESCHEDULE_DECLINED,
+    NotificationType.SESSION_DECLINE_REQUESTED,
+    NotificationType.SESSION_DECLINE_APPROVED,
+    NotificationType.SESSION_DECLINE_DECLINED,
+    NotificationType.SESSION_CANCELLED,
+    NotificationType.SESSION_STARTED,
+    NotificationType.SESSION_COMPLETED,
+    NotificationType.SESSION_RATE_REQUEST,
+)
+_PAYMENTS = (
+    NotificationType.PAYMENT_RECEIVED,
+    NotificationType.REFUND_REQUESTED,
+    NotificationType.REFUND_APPROVED,
+    NotificationType.REFUND_DENIED,
+)
+_ACCOUNT = (
+    NotificationType.APPLICATION_APPROVED,
+    NotificationType.APPLICATION_REJECTED,
+    NotificationType.RATE_CHANGE_APPROVED,
+    NotificationType.RATE_CHANGE_REJECTED,
+    NotificationType.LEAVE_APPROVED,
+    NotificationType.LEAVE_REJECTED,
+    NotificationType.REPORT_UPLOADED,
+)
+_REWARDS = (
+    NotificationType.REFERRAL_JOINED,
+    NotificationType.REFERRAL_REWARDED,
+    NotificationType.POINTS_MATURED,
+)
+
+# Every NotificationType has exactly one category; a test enforces it, so a new
+# type cannot ship without deciding which channel its push uses.
+CATEGORY_BY_TYPE: dict[NotificationType, NotificationCategory] = {
+    **dict.fromkeys(_BOOKINGS, NotificationCategory.BOOKINGS),
+    **dict.fromkeys(_PAYMENTS, NotificationCategory.PAYMENTS),
+    **dict.fromkeys(_ACCOUNT, NotificationCategory.ACCOUNT),
+    **dict.fromkeys(_REWARDS, NotificationCategory.REWARDS),
+}
+
+
 # ── Writing ────────────────────────────────────────────────────────────────
 
 
@@ -116,7 +173,7 @@ async def safe_notify(
     if not user_id:
         return
     try:
-        await create_notification(
+        notification = await create_notification(
             db,
             user_id,
             type=str(type),
@@ -128,6 +185,18 @@ async def safe_notify(
     except Exception:
         logger.exception(
             "Notification write failed",
+            extra={"userId": user_id, "type": str(type), "refId": ref_id},
+        )
+        return
+    # Imported here because the push package reads CATEGORY_BY_TYPE from this
+    # module. Scheduling is fire-and-forget: the feed row is already written.
+    try:
+        from app.services.push.dispatch import schedule_push
+
+        schedule_push(db, notification)
+    except Exception:
+        logger.exception(
+            "Push scheduling failed",
             extra={"userId": user_id, "type": str(type), "refId": ref_id},
         )
 
