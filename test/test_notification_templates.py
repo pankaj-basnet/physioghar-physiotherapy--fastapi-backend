@@ -18,7 +18,7 @@ from app.services.notification_templates import (
     validate_placeholders,
 )
 
-from .test_notification_copy_snapshot import SNAPSHOT_PATH
+from .test_notification_copy_snapshot import REMINDER_TYPES, SNAPSHOT_PATH
 
 
 class TestRenderTemplate:
@@ -101,7 +101,11 @@ class TestRegistry:
             for rows in snapshot.values()
             for row in rows
         }
-        assert emitted == set(DEFAULT_TEMPLATES)
+        reminders = {
+            key for key in DEFAULT_TEMPLATES if str(key[0]) in REMINDER_TYPES
+        }
+        assert emitted | reminders == set(DEFAULT_TEMPLATES)
+        assert emitted.isdisjoint(reminders)
 
     def test_every_notification_type_has_a_definition(self):
         assert {type_ for type_, _ in DEFAULT_TEMPLATES} == set(NotificationType)

@@ -132,6 +132,18 @@ Notes:
 | `REFERRAL_REWARDED` | `REWARDS` | **Referrer** (and referee, if `referralAwardsBothSides` is on) | A referred patient's first session is completed and the ledger pays out. | `REFERRAL` / the **PointTransaction** id |
 | `POINTS_MATURED` | `REWARDS` | **Owner of the points** | Held points clear their hold and become spendable. Maturation happens lazily on a balance read. | `POINTS` / *none* |
 
+### Reminders
+
+| `type` | Category | Recipient | Raised when | `refType` / `refId` |
+|---|---|---|---|---|
+| `SESSION_REMINDER_24H` | `REMINDERS` | **Both** (separate rows, different copy) | The reminder pass finds a `SCHEDULED` session starting in the next 23 to 24 hours. Once per slot. | `SESSION` / session id |
+| `SESSION_REMINDER_1H` | `REMINDERS` | **Both** (separate rows, different copy) | The same pass, for a session starting in the next 30 to 60 minutes. Once per slot. | `SESSION` / session id |
+
+Written by the scheduler in `app/services/reminders.py`, not by a request, and
+deduplicated by the `SessionReminder` claim table rather than `notify_once`: a
+rescheduled session is a new slot and is reminded again. `REMINDERS` is a
+category users can switch off; see [push_notifications.md](push_notifications.md).
+
 ## Idempotency
 
 Two mechanisms, both server-side:
@@ -175,6 +187,5 @@ trigger point in the API today. Nothing fabricates them.
 | Design item / key | Why not | What it would take |
 |---|---|---|
 | **New message** ("Anisha shared post-session exercises") | There is no messaging feature: no model, no endpoints, nothing that sends a message between a patient and a therapist. | A `Message` model and endpoints. The closest thing that exists is `REPORT_UPLOADED`, which is what a therapist sharing exercises actually produces today. |
-| **Session reminder** / `SESSION_REMINDER` ("Your home visit starts in 1 hour") | Time-triggered, and the API has no scheduler. Every existing background task is request-scoped (`BackgroundTasks`), which cannot fire an hour before an event nobody is requesting. | A periodic worker (cron container, Celery/APScheduler, or a Render cron job) that sweeps `Session` rows with `status = SCHEDULED` inside the next window, writes the notification, and records that it did so — a `reminderSentAt` column on `Session`, or the `notify_once` key `(userId, SESSION_REMINDER, sessionId)` — so a re-run does not re-notify. Add `SESSION_REMINDER` to the registry at that point, not before. |
-| `POINTS_EXPIRING` | Also time-triggered, and expiry is switched off at launch (`expiryDays: None` in the points config). | The same scheduler, plus expiry being turned on. |
+| `POINTS_EXPIRING` | Also time-triggered, and expiry is switched off at launch (`expiryDays: None` in the points config). | A time-triggered pass like the reminder scheduler, plus expiry being turned on. |
 | Sessions cancelled by an approved leave request | `block_range` **counts** booked slots it collides with (`cancelledCount`, `affectedPatients`) but does not change any session's status. No cancellation actually happens, so there is nothing truthful to announce to those patients. | Make leave approval genuinely cancel the colliding sessions; the existing `SESSION_CANCELLED` producer then covers it with no new key. |

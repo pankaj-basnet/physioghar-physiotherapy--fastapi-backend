@@ -338,9 +338,14 @@ def test_snapshot_covers_exactly_the_scenarios():
     assert set(_snapshot()) == set(SCENARIOS)
 
 
+# Raised by the reminder pass, not by an event producer; their copy is covered
+# in test_reminder_templates.py.
+REMINDER_TYPES = {"SESSION_REMINDER_24H", "SESSION_REMINDER_1H"}
+
+
 def test_every_notification_type_is_pinned():
     pinned = {row["type"] for rows in _snapshot().values() for row in rows}
-    assert pinned == {str(member) for member in events.NotificationType}
+    assert pinned | REMINDER_TYPES == {str(member) for member in events.NotificationType}
 
 
 @pytest.mark.parametrize("name", list(SCENARIOS))

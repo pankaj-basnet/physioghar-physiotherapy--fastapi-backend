@@ -450,6 +450,39 @@ _DEFS: tuple[TemplateDef, ...] = (
             ),
         )
     ),
+    # -- Reminders --
+    TemplateDef(
+        _N.SESSION_REMINDER_24H,
+        _P,
+        "Sent about a day before a scheduled visit (patient's copy).",
+        (THERAPIST_NAME, VERB, WHEN),
+        "Visit tomorrow",
+        "Reminder: {therapist_name} {verb} on {when}.",
+    ),
+    TemplateDef(
+        _N.SESSION_REMINDER_24H,
+        _T,
+        "Sent about a day before a scheduled visit (therapist's copy).",
+        (PATIENT_NAME, WHEN),
+        "Visit tomorrow",
+        "Reminder: you have a session with {patient_name} on {when}.",
+    ),
+    TemplateDef(
+        _N.SESSION_REMINDER_1H,
+        _P,
+        "Sent within the hour before a scheduled visit (patient's copy).",
+        (THERAPIST_NAME, VERB, WHEN),
+        "Visit within the hour",
+        "{therapist_name} {verb} on {when}. Please be ready.",
+    ),
+    TemplateDef(
+        _N.SESSION_REMINDER_1H,
+        _T,
+        "Sent within the hour before a scheduled visit (therapist's copy).",
+        (PATIENT_NAME, WHEN),
+        "Visit within the hour",
+        "Your session with {patient_name} is on {when}.",
+    ),
 )
 
 DEFAULT_TEMPLATES: dict[tuple[NotificationType, Audience], TemplateDef] = {

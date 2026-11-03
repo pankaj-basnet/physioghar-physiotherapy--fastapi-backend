@@ -83,6 +83,10 @@ class NotificationType(StrEnum):
     REFERRAL_REWARDED = "REFERRAL_REWARDED"
     POINTS_MATURED = "POINTS_MATURED"
 
+    # -- Reminders --
+    SESSION_REMINDER_24H = "SESSION_REMINDER_24H"
+    SESSION_REMINDER_1H = "SESSION_REMINDER_1H"
+
 
 class RefType(StrEnum):
     """What `refId` names, so a client knows which screen to deep-link to."""
@@ -99,7 +103,7 @@ class RefType(StrEnum):
 
 
 class NotificationCategory(StrEnum):
-    """What a push is about. It picks the Android channel and, later, the
+    """What a push is about. It picks the Android channel and the
     per-user switch. BOOKINGS, PAYMENTS and ACCOUNT are locked on."""
 
     BOOKINGS = "BOOKINGS"
@@ -152,6 +156,10 @@ _REWARDS = (
     NotificationType.REFERRAL_REWARDED,
     NotificationType.POINTS_MATURED,
 )
+_REMINDERS = (
+    NotificationType.SESSION_REMINDER_24H,
+    NotificationType.SESSION_REMINDER_1H,
+)
 
 # Every NotificationType has exactly one category; a test enforces it, so a new
 # type cannot ship without deciding which channel its push uses.
@@ -160,6 +168,7 @@ CATEGORY_BY_TYPE: dict[NotificationType, NotificationCategory] = {
     **dict.fromkeys(_PAYMENTS, NotificationCategory.PAYMENTS),
     **dict.fromkeys(_ACCOUNT, NotificationCategory.ACCOUNT),
     **dict.fromkeys(_REWARDS, NotificationCategory.REWARDS),
+    **dict.fromkeys(_REMINDERS, NotificationCategory.REMINDERS),
 }
 
 

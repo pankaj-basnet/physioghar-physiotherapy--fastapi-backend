@@ -135,6 +135,10 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `REFERRAL_JOINED` | THERAPIST | `{joiner_name}` |
 | `REFERRAL_REWARDED` | THERAPIST | `{points}` |
 | `POINTS_MATURED` | THERAPIST | `{points}` |
+| `SESSION_REMINDER_24H` | PATIENT | `{therapist_name}`, `{verb}`, `{when}` |
+| `SESSION_REMINDER_24H` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_REMINDER_1H` | PATIENT | `{therapist_name}`, `{verb}`, `{when}` |
+| `SESSION_REMINDER_1H` | THERAPIST | `{patient_name}`, `{when}` |
 <!-- placeholders:end -->
 
 A test (`test_notification_template_docs.py`) fails when this table drifts from
