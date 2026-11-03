@@ -61,6 +61,7 @@ DEFAULT_ENDPOINT_RULES: dict[str, RateLimitRule] = {
     "/api/v1/auth/send-login-otp": RateLimitRule(limit=10, window=60),
     "/api/v1/auth/verify-otp": RateLimitRule(limit=10, window=60),
     "/api/v1/auth/login-otp": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/google": RateLimitRule(limit=20, window=60),
     "/api/v1/auth/forgot-password": RateLimitRule(limit=10, window=60),
     "/api/v1/auth/reset-password": RateLimitRule(limit=10, window=60),
     "/api/v1/auth/change-password": RateLimitRule(limit=10, window=60),

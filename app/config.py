@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     otp_max_attempts: int = 5
     otp_resend_cooldown_seconds: int = 120
 
+    # OAuth client ID(s) whose ID tokens /auth/google accepts. Comma-separate
+    # several (web, Android, iOS) — each platform has its own client ID. The
+    # ID-token flow needs no client secret; it is kept only for compatibility.
     google_client_id: str = ""
     google_client_secret: str = ""
 
@@ -129,6 +132,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return json.loads(self.cors_origins)
+
+    @property
+    def google_client_id_list(self) -> list[str]:
+        return [cid.strip() for cid in self.google_client_id.split(",") if cid.strip()]
 
 
 settings = Settings()

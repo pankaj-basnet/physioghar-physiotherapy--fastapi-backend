@@ -91,6 +91,13 @@ Three-layer: **routers → services → Prisma**
 - **OTP flow**: `app/services/otp.py` generates 6-digit code, stores in `EmailVerification` table, sends via email provider. `send_otp()` invalidates previous unused codes. `verify_otp()` checks code, expiry, and max attempts. Signup endpoint verifies a prior successful OTP before creating the account.
 - **SMTP config**: Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` in `.env`. For Gmail, use an App Password (not regular password).
 
+### Google Sign-In
+
+- **Flow**: ID-token flow. The frontend (Google Identity Services / native SDK) gets an ID token and posts `{credential, role?, referralCode?}` to `POST /auth/google`. `verify_google_credential()` (`app/services/google_auth.py`) checks signature/issuer/audience/expiry + `email_verified` off the event loop. No client secret is used.
+- **Config**: `GOOGLE_CLIENT_ID` (comma-separate web/Android/iOS IDs). Unset → **503**; Google cert fetch failure → 503; bad token → 401.
+- **Account linking**: lookup by `User.googleId` (Google `sub`, unique), then by email — first Google sign-in links `googleId`. An email already linked to a *different* `googleId` → **409**.
+- **Creation**: only PATIENT accounts (auto-APPROVED, referral attribution same as `/signup`). `role=THERAPIST` with no existing account → 400 (therapists use the application flow). Pending/rejected therapists → 403, like `/login`.
+
 ### Payment gateways (eSewa / Khalti)
 
 - **Selection** (`app/services/payments/gateway.py`): `GATEWAY_METHODS = ("esewa", "khalti")`. Anything else (cash, card, connectips, …) falls back to the **manual** path — payment is `COMPLETED` immediately on booking. `connectips` stays manual until the NCHL rail (Phase 2) is implemented, else bookings would be left `PENDING` with no gateway. Legacy `imepay` values are aliased to `khalti` (`_METHOD_ALIASES`).

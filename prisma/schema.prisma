@@ -92,6 +92,9 @@ model User {
   mustChangePassword Boolean @default(false)
   tokenVersion  Int       @default(0)
   referralCode  String?
+  /// Google account subject ("sub" claim). Set on first Google sign-in and
+  /// then pinned: a different Google account with the same email is refused.
+  googleId      String?   @unique
 
   /// Raw code as typed at signup, kept even if the code is later reissued.
   referredByCode String?

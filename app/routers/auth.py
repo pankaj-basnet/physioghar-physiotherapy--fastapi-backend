@@ -9,7 +9,9 @@ from app import (
     ChangePasswordRequest,
     DeleteAccountRequest,
     ForgotPasswordRequest,
+    GoogleAccountConflictError,
     GoogleAuthRequest,
+    GoogleAuthUnavailableError,
     LoginRequest,
     ResetPasswordRequest,
     SendOtpRequest,
@@ -443,19 +445,42 @@ async def google_auth(
     background_tasks: BackgroundTasks,
     db: Prisma = Depends(get_db),
 ):
-    google_user = await verify_google_credential(data.credential)
-    if not google_user or not google_user.get("email"):
+    try:
+        google_user = await verify_google_credential(data.credential)
+    except GoogleAuthUnavailableError as e:
+        # Misconfiguration or Google outage — not the caller's fault.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e),
+        )
+    if not google_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Google credential",
         )
 
     try:
-        user, created = await find_or_create_google_user(db, google_user, data.role)
+        user, created = await find_or_create_google_user(
+            db, google_user, role=data.role, referral_code=data.referralCode
+        )
+    except GoogleAccountConflictError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        )
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
+        )
+
+    if created and getattr(user, "referredById", None):
+        background_tasks.add_task(
+            notify_referral_joined,
+            db,
+            referrer_user_id=user.referredById,
+            joiner_name=user.name,
+            joiner_user_id=user.id,
         )
 
     if user.role == "THERAPIST" and user.status != "APPROVED":
