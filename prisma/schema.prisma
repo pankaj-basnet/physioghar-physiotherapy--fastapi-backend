@@ -481,6 +481,34 @@ model DeviceToken {
   @@index([userId])
 }
 
+/// Admin override of one notification's copy. Defaults live in code
+/// (`notification_templates.py`); a row here wins for its locale.
+model NotificationTemplate {
+  id          String   @id @default(cuid())
+  type        String
+  audience    String
+  locale      String
+  title       String
+  body        String
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([type, audience, locale])
+}
+
+/// Per-type push switch. When `pushEnabled` is false the in-app feed row is
+/// still written; only the push is skipped.
+model NotificationTypeSetting {
+  id          String   @id @default(cuid())
+  type        String
+  audience    String
+  pushEnabled Boolean  @default(true)
+  updatedAt   DateTime @updatedAt
+
+  @@unique([type, audience])
+}
+
 model Setting {
   key       String   @id
   jsonValue String

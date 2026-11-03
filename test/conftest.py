@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
 from app import get_admin_user, get_current_user, get_db
+from app.services.notification_template_store import invalidate_cache
 from app.routers import (
     admin_extras_router,
     admin_router,
@@ -244,7 +245,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "pointtransaction", "clinic", "therapistservicearea", "setting"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "pointtransaction", "clinic", "therapistservicearea", "setting"]
 METHODS = [
     "find_unique",
     "find_many",
@@ -264,6 +265,14 @@ def _make_table_mock():
     for m in METHODS:
         setattr(tbl, m, AsyncMock())
     return tbl
+
+
+@pytest.fixture(autouse=True)
+def _fresh_template_cache():
+    """Copy overrides are cached per process; no test may see another's."""
+    invalidate_cache()
+    yield
+    invalidate_cache()
 
 
 @pytest.fixture
