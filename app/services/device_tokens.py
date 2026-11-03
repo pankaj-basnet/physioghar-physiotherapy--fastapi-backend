@@ -11,6 +11,7 @@ from prisma import Prisma
 
 SUPPORTED_LOCALES = frozenset({"en", "ne"})
 DEFAULT_LOCALE = "en"
+MAX_DEVICES_PER_USER = 10
 
 
 def normalize_locale(locale: str | None) -> str:
@@ -32,13 +33,23 @@ async def register_device(
         "locale": normalize_locale(locale),
         "appVersion": app_version,
     }
-    return await db.devicetoken.upsert(
+    device = await db.devicetoken.upsert(
         where={"token": token},
         data={
             "create": {"token": token, **fields},
             "update": {**fields, "lastSeenAt": datetime.now(timezone.utc)},
         },
     )
+    surplus = await db.devicetoken.find_many(
+        where={"userId": user_id},
+        order={"lastSeenAt": "desc"},
+        skip=MAX_DEVICES_PER_USER,
+    )
+    if surplus:
+        await db.devicetoken.delete_many(
+            where={"id": {"in": [stale.id for stale in surplus]}}
+        )
+    return device
 
 
 async def unregister_device(db: Prisma, user_id: str, token: str) -> None:

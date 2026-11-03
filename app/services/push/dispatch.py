@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 
 PUSH_TIMEOUT_SECONDS = 10.0
 
+# One notification fans out to at most this many devices at a time, so a user
+# with many tokens cannot take the shared worker-thread pool with them.
+MAX_CONCURRENT_SENDS = 10
+
 # Only patients and therapists have the app; admins use the web dashboard.
 PUSH_ROLES = (Role.PATIENT, Role.THERAPIST)
 
@@ -56,12 +60,17 @@ def build_message(notification) -> PushMessage:
 
 
 async def _send_to_device(
-    db: Prisma, provider: PushProvider, device, message: PushMessage
+    db: Prisma,
+    provider: PushProvider,
+    device,
+    message: PushMessage,
+    slots: asyncio.Semaphore,
 ) -> None:
     try:
-        result = await asyncio.wait_for(
-            provider.send(device.token, message), PUSH_TIMEOUT_SECONDS
-        )
+        async with slots:
+            result = await asyncio.wait_for(
+                provider.send(device.token, message), PUSH_TIMEOUT_SECONDS
+            )
         if result.status is PushStatus.INVALID_TOKEN:
             await db.devicetoken.delete_many(where={"id": device.id})
     except Exception:
@@ -81,8 +90,12 @@ async def push_notification(db: Prisma, notification) -> None:
             return
         message = build_message(notification)
         provider = get_push_provider()
+        slots = asyncio.Semaphore(MAX_CONCURRENT_SENDS)
         await asyncio.gather(
-            *(_send_to_device(db, provider, device, message) for device in devices)
+            *(
+                _send_to_device(db, provider, device, message, slots)
+                for device in devices
+            )
         )
     except Exception:
         logger.exception(

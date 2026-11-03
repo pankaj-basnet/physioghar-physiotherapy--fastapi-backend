@@ -1,8 +1,10 @@
 """FCM device-token storage: upsert by token, scoped deletes, locale fallback."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from app.services.device_tokens import (
+    MAX_DEVICES_PER_USER,
     delete_user_devices,
     list_user_devices,
     normalize_locale,
@@ -76,3 +78,32 @@ class TestDeleteAndList:
         mock_db.devicetoken.find_many.assert_awaited_once_with(
             where={"userId": "user-1"}, order={"lastSeenAt": "desc"}
         )
+
+
+class TestDeviceCap:
+    async def test_the_oldest_devices_beyond_ten_are_evicted(self, mock_db):
+        mock_db.devicetoken.find_many.return_value = [
+            SimpleNamespace(id="old-1"),
+            SimpleNamespace(id="old-2"),
+        ]
+
+        await register_device(mock_db, "user-1", token=TOKEN, platform="ios")
+
+        mock_db.devicetoken.find_many.assert_awaited_once_with(
+            where={"userId": "user-1"},
+            order={"lastSeenAt": "desc"},
+            skip=MAX_DEVICES_PER_USER,
+        )
+        mock_db.devicetoken.delete_many.assert_awaited_once_with(
+            where={"id": {"in": ["old-1", "old-2"]}}
+        )
+
+    async def test_nothing_is_deleted_within_the_cap(self, mock_db):
+        mock_db.devicetoken.find_many.return_value = []
+
+        await register_device(mock_db, "user-1", token=TOKEN, platform="ios")
+
+        mock_db.devicetoken.delete_many.assert_not_awaited()
+
+    def test_the_cap_is_ten(self):
+        assert MAX_DEVICES_PER_USER == 10

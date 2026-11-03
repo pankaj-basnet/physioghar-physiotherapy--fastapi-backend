@@ -21,8 +21,8 @@ categories) is the source of truth; this page covers how the API implements it.
 4. `push_notification` loads the recipient. Anyone who is not a `PATIENT` or
    `THERAPIST` is skipped, and so is a user who has switched off the
    notification's category (see *Preferences*). It builds the payload from the
-   feed row and sends it to each of the user's tokens through the configured provider, each send with
-   a 10 second timeout.
+   feed row and sends it to each of the user's tokens through the configured
+   provider, at most 10 sends at a time, each with a 10 second timeout.
 5. A token the provider reports as dead is deleted. Any other failure is logged
    and ignored.
 
@@ -40,6 +40,9 @@ All need a Bearer token. `ADMIN` gets `403`.
 
 | `GET /notifications/preferences` | | `200` `{preferences: [{category, push, locked}]}`, one entry per category |
 | `PUT /notifications/preferences` | `preferences: [{category, push}]` | `200` the same shape as the `GET`; `422` for an unknown category or `push: false` on a locked one |
+
+A user keeps at most 10 devices: registering another deletes the one with the
+oldest `lastSeenAt`.
 
 A user's tokens are all deleted on `POST /auth/logout-all` and when the
 password is changed (`/auth/change-password`, `/auth/reset-password`).

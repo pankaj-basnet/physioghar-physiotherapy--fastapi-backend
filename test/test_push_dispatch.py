@@ -189,6 +189,29 @@ class TestPushNotification:
 
         get_provider.assert_not_called()
 
+    async def test_fan_out_concurrency_is_bounded(self, mock_db, monkeypatch):
+        class CountingProvider(PushProvider):
+            def __init__(self):
+                self.active = 0
+                self.peak = 0
+
+            async def send(self, token, message):
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+                await asyncio.sleep(0.01)
+                self.active -= 1
+                return PushResult.ok()
+
+        counting = CountingProvider()
+        monkeypatch.setattr(dispatch, "get_push_provider", lambda: counting)
+        devices = [_device(f"token-{i:02d}-" + "x" * 40) for i in range(30)]
+        _recipient(mock_db, MOCK_PATIENT, devices)
+
+        await push_notification(mock_db, _notification())
+
+        assert dispatch.MAX_CONCURRENT_SENDS == 10
+        assert counting.peak == 10
+
     async def test_a_dead_token_is_deleted(self, mock_db, provider):
         provider.results = {TOKEN_A: PushResult.invalid_token("UNREGISTERED")}
         _recipient(
