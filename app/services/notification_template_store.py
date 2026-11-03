@@ -22,7 +22,17 @@ from datetime import datetime, timezone
 
 from prisma import Prisma
 
-from app.services.device_tokens import DEFAULT_LOCALE, normalize_locale
+from app.models.notification_template import (
+    DefaultCopyResponse,
+    LocaleCopyResponse,
+    NotificationTemplateResponse,
+    PlaceholderResponse,
+)
+from app.services.device_tokens import (
+    DEFAULT_LOCALE,
+    SUPPORTED_LOCALES,
+    normalize_locale,
+)
 from app.services.notification_events import NotificationType
 from app.services.notification_templates import (
     DEFAULT_TEMPLATES,
@@ -34,6 +44,9 @@ from app.services.notification_templates import (
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 60
+
+# English first: it is the fallback every other locale resolves to.
+LOCALES = (DEFAULT_LOCALE, *sorted(SUPPORTED_LOCALES - {DEFAULT_LOCALE}))
 
 
 @dataclass(frozen=True)
@@ -72,30 +85,35 @@ def invalidate_cache() -> None:
     _cache = None
 
 
-async def load_overrides(db: Prisma) -> Overrides:
+async def read_overrides(db: Prisma) -> Overrides:
+    """Read both tables now (refreshing the cache). Raises on database errors."""
     global _cache
-    now = time.monotonic()
-    if _cache and now - _cache[0] < CACHE_TTL_SECONDS:
+    rows = await db.notificationtemplate.find_many()
+    settings = await db.notificationtypesetting.find_many()
+    loaded = Overrides(
+        templates={
+            (row.type, row.audience, row.locale): Override(
+                row.title, row.body, row.updatedAt
+            )
+            for row in rows
+        },
+        push_disabled=frozenset(
+            (row.type, row.audience) for row in settings if not row.pushEnabled
+        ),
+    )
+    _cache = (time.monotonic(), loaded)
+    return loaded
+
+
+async def load_overrides(db: Prisma) -> Overrides:
+    """The cached overrides; defaults when the database cannot be read."""
+    if _cache and time.monotonic() - _cache[0] < CACHE_TTL_SECONDS:
         return _cache[1]
     try:
-        rows = await db.notificationtemplate.find_many()
-        settings = await db.notificationtypesetting.find_many()
-        loaded = Overrides(
-            templates={
-                (row.type, row.audience, row.locale): Override(
-                    row.title, row.body, row.updatedAt
-                )
-                for row in rows
-            },
-            push_disabled=frozenset(
-                (row.type, row.audience) for row in settings if not row.pushEnabled
-            ),
-        )
+        return await read_overrides(db)
     except Exception:
         logger.exception("Notification template read failed; using defaults")
         return _EMPTY
-    _cache = (now, loaded)
-    return loaded
 
 
 async def resolve_locale(db: Prisma, user_id: str | None) -> str:
@@ -185,3 +203,42 @@ async def set_push_enabled(
         data={"create": {**key, **fields}, "update": fields},
     )
     invalidate_cache()
+
+
+# ── Admin view ─────────────────────────────────────────────────────────────
+
+
+def describe_template(
+    definition: TemplateDef, overrides: Overrides
+) -> NotificationTemplateResponse:
+    """The admin's picture of one template: default, per-locale text, switch."""
+    key = (str(definition.type), str(definition.audience))
+    locales: dict[str, LocaleCopyResponse | None] = {}
+    for locale in LOCALES:
+        override = overrides.templates.get((*key, locale))
+        if override:
+            locales[locale] = LocaleCopyResponse(
+                title=override.title,
+                body=override.body,
+                isOverride=True,
+                updatedAt=override.updated_at,
+            )
+        elif locale == DEFAULT_LOCALE:
+            locales[locale] = LocaleCopyResponse(
+                title=definition.title, body=definition.body, isOverride=False
+            )
+        else:
+            locales[locale] = None
+    return NotificationTemplateResponse(
+        type=key[0],
+        audience=key[1],
+        category=definition.category.value,
+        description=definition.description,
+        pushEnabled=overrides.push_enabled(definition),
+        placeholders=[
+            PlaceholderResponse(name=p.name, example=p.example)
+            for p in definition.placeholders
+        ],
+        default=DefaultCopyResponse(title=definition.title, body=definition.body),
+        locales=locales,
+    )

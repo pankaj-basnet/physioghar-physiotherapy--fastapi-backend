@@ -18,6 +18,7 @@ from app import get_admin_user, get_current_user, get_db
 from app.services.notification_template_store import invalidate_cache
 from app.routers import (
     admin_extras_router,
+    admin_notification_templates_router,
     admin_router,
     availability_router,
     notifications_router,
@@ -67,6 +68,7 @@ _test_app.include_router(coverage_router, prefix="/api/v1")
 _test_app.include_router(earnings_router, prefix="/api/v1")
 _test_app.include_router(settings_router, prefix="/api/v1")
 _test_app.include_router(admin_extras_router, prefix="/api/v1")
+_test_app.include_router(admin_notification_templates_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")

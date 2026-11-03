@@ -172,10 +172,11 @@ class TestCache:
     async def test_an_expired_cache_is_reloaded(self, mock_db, monkeypatch):
         mock_db.notificationtemplate.find_many.return_value = []
         mock_db.notificationtypesetting.find_many.return_value = []
-        clock = iter([100.0, 100.0 + store.CACHE_TTL_SECONDS + 1])
-        monkeypatch.setattr(store, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+        now = [100.0]
+        monkeypatch.setattr(store, "time", SimpleNamespace(monotonic=lambda: now[0]))
 
         await store.load_overrides(mock_db)
+        now[0] += store.CACHE_TTL_SECONDS + 1
         await store.load_overrides(mock_db)
 
         assert mock_db.notificationtemplate.find_many.await_count == 2

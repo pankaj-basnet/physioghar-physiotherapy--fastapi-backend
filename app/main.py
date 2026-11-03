@@ -22,6 +22,7 @@ from app.rate_limit.middleware import RateLimitMiddleware
 from app.routers import (
     admin_router,
     admin_extras_router,
+    admin_notification_templates_router,
     auth_router,
     availability_router,
     cart_router,
@@ -140,6 +141,7 @@ app.include_router(cart_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(admin_extras_router, prefix="/api/v1")
+app.include_router(admin_notification_templates_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(uploads_router, prefix="/api/v1")
 app.include_router(reviews_router, prefix="/api/v1")
