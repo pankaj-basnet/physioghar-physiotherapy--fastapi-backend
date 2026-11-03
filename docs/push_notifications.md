@@ -245,7 +245,9 @@ wide and the loop runs every minute, so a restart or a short outage only delays
 a reminder to the first pass after the API is back. If the API is down for the
 whole window the reminder is lost, never sent late: a missed `24H` still leaves
 the `1H`, and a missed `1H` leaves nothing. A failure between claiming and
-writing the feed row also loses that reminder rather than risking a duplicate.
+writing the feed row also loses that reminder rather than risking a duplicate,
+except when the API is shutting down: the cancelled send releases its claim so
+the next pass sends it.
 
 ## Configuration
 

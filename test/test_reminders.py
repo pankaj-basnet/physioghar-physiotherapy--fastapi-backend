@@ -1,5 +1,6 @@
 """The reminder pass: window math (pure), claiming, sending, housekeeping."""
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -268,6 +269,40 @@ class TestRunReminderPass:
         notify.assert_awaited_once_with(
             mock_db, "session-1", NotificationType.SESSION_REMINDER_24H
         )
+
+    async def test_a_cancel_after_the_claim_releases_it_and_propagates(
+        self, mock_db, notify
+    ):
+        mock_db.session.find_many.return_value = [DUE_24H]
+        notify.side_effect = asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_reminder_pass(mock_db, now=NOW)
+
+        mock_db.sessionreminder.delete_many.assert_awaited_once_with(
+            where={
+                "sessionId": "session-1",
+                "kind": "H24",
+                "slotKey": "2026-11-05T10:00",
+            }
+        )
+
+    async def test_a_cancel_survives_a_failing_release(self, mock_db, notify):
+        mock_db.session.find_many.return_value = [DUE_24H]
+        notify.side_effect = asyncio.CancelledError()
+        mock_db.sessionreminder.delete_many.side_effect = RuntimeError("db closed")
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_reminder_pass(mock_db, now=NOW)
+
+    async def test_a_failed_send_keeps_the_claim(self, mock_db, notify):
+        mock_db.session.find_many.return_value = [DUE_24H]
+        notify.side_effect = RuntimeError("feed is down")
+
+        await run_reminder_pass(mock_db, now=NOW)
+
+        for call in mock_db.sessionreminder.delete_many.await_args_list:
+            assert "sessionId" not in call.kwargs["where"]
 
     async def test_a_rescheduled_visit_is_reminded_again(self, mock_db, notify):
         claimed = set()

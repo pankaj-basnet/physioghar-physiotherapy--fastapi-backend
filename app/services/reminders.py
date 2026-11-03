@@ -12,8 +12,10 @@ pass first reads the claims that already exist for the due visits in one query
 and skips them, so a settled reminder costs no INSERT. It *claims* the rest by
 inserting a row before writing anything, and a unique violation means somebody
 already did. That insert is the only lock, so any number of API processes can
-run the pass and a restart cannot repeat a reminder. The cost of claiming first is that a failure after the claim loses
-that reminder rather than repeating it.
+run the pass and a restart cannot repeat a reminder. The cost of claiming first
+is that a failure after the claim loses that reminder rather than repeating it;
+the exception is a shutdown cancel, which gives the claim back so a later pass
+can send it.
 
 A visit first seen inside a window is reminded on the next pass, however late in
 the window it was booked, so a visit booked 45 minutes ahead gets its booking
@@ -21,6 +23,7 @@ confirmation and then the 1H reminder. Moving a visit changes its `slotKey`, so
 the new slot is reminded afresh.
 """
 
+import asyncio
 import logging
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
@@ -116,17 +119,24 @@ async def _existing_claims(
 
 async def _remind(db: Prisma, session, kind: ReminderKind) -> bool:
     """Claim and send one reminder. False when it was already claimed."""
+    claim = {
+        "sessionId": session.id,
+        "kind": kind.value,
+        "slotKey": slot_key(session.date, session.time),
+    }
     try:
-        await db.sessionreminder.create(
-            data={
-                "sessionId": session.id,
-                "kind": kind.value,
-                "slotKey": slot_key(session.date, session.time),
-            }
-        )
+        await db.sessionreminder.create(data=claim)
     except UniqueViolationError:
         return False
-    await notify_session_reminder(db, session.id, TYPE_BY_KIND[kind])
+    try:
+        await notify_session_reminder(db, session.id, TYPE_BY_KIND[kind])
+    except asyncio.CancelledError:
+        # Shutting down mid-send: give the claim back so a later pass sends it.
+        try:
+            await asyncio.shield(db.sessionreminder.delete_many(where=claim))
+        except Exception:
+            logger.exception("Reminder claim release failed", extra=claim)
+        raise
     return True
 
 
