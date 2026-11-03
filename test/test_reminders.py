@@ -194,6 +194,64 @@ class TestRunReminderPass:
         assert (first, second) == (1, 0)
         notify.assert_awaited_once()
 
+    async def test_a_settled_reminder_costs_no_insert_attempt(self, mock_db, notify):
+        claimed = set()
+
+        async def claim(*, data):
+            key = (data["sessionId"], data["kind"], data["slotKey"])
+            claimed.add(key)
+
+        async def existing(*, where):
+            return [
+                SimpleNamespace(sessionId=s, kind=k, slotKey=sk)
+                for s, k, sk in claimed
+                if s in where["sessionId"]["in"]
+            ]
+
+        mock_db.session.find_many.return_value = [DUE_24H]
+        mock_db.sessionreminder.create.side_effect = claim
+        mock_db.sessionreminder.find_many.side_effect = existing
+
+        await run_reminder_pass(mock_db, now=NOW)
+        for minute in range(1, 30):
+            await run_reminder_pass(mock_db, now=NOW + timedelta(minutes=minute))
+
+        assert mock_db.sessionreminder.create.await_count == 1
+        notify.assert_awaited_once()
+
+    async def test_existing_claims_are_read_in_one_query_for_the_due_visits(
+        self, mock_db, notify
+    ):
+        outside = _session("session-3", day=datetime(2026, 11, 5), time="10:01")
+        mock_db.session.find_many.return_value = [DUE_24H, _session("session-2"), outside]
+        mock_db.sessionreminder.find_many.return_value = []
+
+        await run_reminder_pass(mock_db, now=NOW)
+
+        mock_db.sessionreminder.find_many.assert_awaited_once_with(
+            where={"sessionId": {"in": ["session-1", "session-2"]}}
+        )
+
+    async def test_a_claim_for_another_kind_or_slot_does_not_block(
+        self, mock_db, notify
+    ):
+        mock_db.session.find_many.return_value = [DUE_24H]
+        mock_db.sessionreminder.find_many.return_value = [
+            SimpleNamespace(sessionId="session-1", kind="H1", slotKey="2026-11-05T10:00"),
+            SimpleNamespace(sessionId="session-1", kind="H24", slotKey="2026-11-05T09:00"),
+        ]
+
+        assert await run_reminder_pass(mock_db, now=NOW) == 1
+
+    async def test_claims_are_not_read_when_nothing_is_due(self, mock_db, notify):
+        mock_db.session.find_many.return_value = [
+            _session(day=datetime(2026, 11, 4), time="15:00")
+        ]
+
+        await run_reminder_pass(mock_db, now=NOW)
+
+        mock_db.sessionreminder.find_many.assert_not_awaited()
+
     async def test_a_rescheduled_visit_is_reminded_again(self, mock_db, notify):
         claimed = set()
 

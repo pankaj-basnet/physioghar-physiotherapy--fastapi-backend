@@ -217,10 +217,12 @@ immediately. A pass that raises is logged and the loop continues.
 `REMINDERS_ENABLED=false` keeps it from starting.
 
 **Claim table.** A pass loads `SCHEDULED` sessions dated today and tomorrow in
-one query, works out which are due, and for each one inserts a
+one query and works out which are due. It reads the claims that already exist
+for those visits in one query and skips them, so a reminder that went out costs
+no further writes. For each remaining one it inserts a
 `SessionReminder(sessionId, kind, slotKey)` row **before** sending anything. The
 unique key `(sessionId, kind, slotKey)` is the lock: a unique violation means
-the reminder was already claimed and is skipped. Because the claim is in the
+another process claimed it first and the reminder is skipped. Because the claim is in the
 database, several API processes can run the loop and a restart cannot repeat a
 reminder. `slotKey` is `<date>T<HH:MM>`, so a rescheduled visit is a new slot and
 is reminded again.

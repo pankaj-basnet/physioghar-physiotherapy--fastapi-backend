@@ -8,10 +8,11 @@ start on the Nepal clock (`app/clock.py`):
 
 The scheduler (`reminder_scheduler.py`) runs the pass every minute, so each
 window is hit many times; the `SessionReminder` table makes it fire once. The
-pass *claims* a reminder by inserting its row before writing anything, and a
-unique violation means somebody already did. That insert is the only lock, so
-any number of API processes can run the pass and a restart cannot repeat a
-reminder. The cost of claiming first is that a failure after the claim loses
+pass first reads the claims that already exist for the due visits in one query
+and skips them, so a settled reminder costs no INSERT. It *claims* the rest by
+inserting a row before writing anything, and a unique violation means somebody
+already did. That insert is the only lock, so any number of API processes can
+run the pass and a restart cannot repeat a reminder. The cost of claiming first is that a failure after the claim loses
 that reminder rather than repeating it.
 
 A visit booked inside a window simply gets the later reminders only. Moving a
@@ -99,6 +100,18 @@ async def _purge_old_claims(db: Prisma, now: datetime) -> None:
         logger.exception("Reminder claim cleanup failed")
 
 
+async def _existing_claims(
+    db: Prisma, session_ids: list[str]
+) -> set[tuple[str, str, str]]:
+    """Claims already written for these visits, so a settled reminder costs no INSERT."""
+    if not session_ids:
+        return set()
+    rows = await db.sessionreminder.find_many(
+        where={"sessionId": {"in": session_ids}}
+    )
+    return {(row.sessionId, row.kind, row.slotKey) for row in rows}
+
+
 async def _remind(db: Prisma, session, kind: ReminderKind) -> bool:
     """Claim and send one reminder. False when it was already claimed."""
     try:
@@ -132,12 +145,20 @@ async def run_reminder_pass(db: Prisma, now: datetime | None = None) -> int:
         }
     )
 
-    sent = 0
+    due = []
     for session in candidates:
+        start = slot_start(session.date, session.time)
+        kind = due_kind(start, now) if start else None
+        if kind:
+            due.append((session, kind))
+
+    claimed = await _existing_claims(db, [session.id for session, _ in due])
+
+    sent = 0
+    for session, kind in due:
         try:
-            start = slot_start(session.date, session.time)
-            kind = due_kind(start, now) if start else None
-            if kind and await _remind(db, session, kind):
+            key = (session.id, kind.value, slot_key(session.date, session.time))
+            if key not in claimed and await _remind(db, session, kind):
                 sent += 1
         except Exception:
             logger.exception("Reminder failed", extra={"sessionId": session.id})
