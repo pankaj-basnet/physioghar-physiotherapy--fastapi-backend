@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from prisma import Prisma
 
 from app import get_admin_user, get_db
+from app.services.device_tokens import SUPPORTED_LOCALES
 from app.models.notification_template import (
     NotificationCopy,
     NotificationPreviewResponse,
@@ -31,7 +32,10 @@ router = APIRouter(
     prefix="/admin/notification-templates", tags=["Notification Templates"]
 )
 
-Locale = Literal["en", "ne"]
+Locale = Literal[tuple(sorted(SUPPORTED_LOCALES))]
+
+# The activity log keeps what was saved so an edit can be reviewed or reverted.
+LOGGED_TEXT_LIMIT = 200
 
 
 def _definition(template_type: str, audience: str) -> TemplateDef:
@@ -121,7 +125,11 @@ async def save_template(
         "UPDATE_NOTIFICATION_TEMPLATE",
         "NotificationTemplate",
         _target_id(definition, locale),
-        {"name": "{} ({}, {})".format(template_type, audience, locale)},
+        {
+            "name": "{} ({}, {})".format(template_type, audience, locale),
+            "title": payload.title[:LOGGED_TEXT_LIMIT],
+            "body": payload.body[:LOGGED_TEXT_LIMIT],
+        },
     )
     return await _current(db, definition)
 

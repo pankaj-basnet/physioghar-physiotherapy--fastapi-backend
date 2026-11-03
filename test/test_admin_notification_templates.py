@@ -122,6 +122,35 @@ class TestSave:
         assert data["action"] == "UPDATE_NOTIFICATION_TEMPLATE"
         assert data["targetId"] == "SESSION_BOOKED:PATIENT:en"
 
+    def test_the_log_records_the_new_text(self, admin_client, stored, mock_db):
+        title, body = "T" * 120, "B" * 300
+        admin_client.put(f"{BOOKED}/en", json={"title": title, "body": body})
+
+        metadata = mock_db.activitylog.create.await_args.kwargs["data"]["metadata"].data
+        assert metadata["name"] == "SESSION_BOOKED (PATIENT, en)"
+        assert metadata["title"] == title
+        assert metadata["body"] == "B" * 200
+
+    def test_the_log_keeps_short_text_whole(self, admin_client, stored, mock_db):
+        admin_client.put(f"{BOOKED}/en", json={"title": "t", "body": "b"})
+
+        metadata = mock_db.activitylog.create.await_args.kwargs["data"]["metadata"].data
+        assert (metadata["title"], metadata["body"]) == ("t", "b")
+
+    def test_a_reset_does_not_log_text(self, admin_client, stored, mock_db):
+        admin_client.delete(f"{BOOKED}/en")
+
+        metadata = mock_db.activitylog.create.await_args.kwargs["data"]["metadata"].data
+        assert set(metadata) == {"name"}
+
+    def test_the_locales_come_from_the_supported_set(self):
+        from typing import get_args
+
+        from app.routers.admin_notification_templates import Locale
+        from app.services.device_tokens import SUPPORTED_LOCALES
+
+        assert set(get_args(Locale)) == SUPPORTED_LOCALES
+
     def test_an_unknown_placeholder_is_rejected_with_the_names(
         self, admin_client, stored, mock_db
     ):
