@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class DeviceRegisterRequest(BaseModel):
     token: str = Field(min_length=20, max_length=4096)
     platform: Literal["android", "ios"]
-    locale: str = Field(default="en", max_length=16)
+    locale: str = "en"
     appVersion: str | None = Field(default=None, max_length=32)
 
 

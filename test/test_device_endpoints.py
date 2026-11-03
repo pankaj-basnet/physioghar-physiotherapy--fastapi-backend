@@ -108,6 +108,15 @@ class TestRegister:
         for call in mock_db.devicetoken.upsert.await_args_list:
             assert call.kwargs["data"]["create"]["locale"] == "en"
 
+    def test_an_over_long_locale_is_stored_as_en(self, patient_client, mock_db):
+        mock_db.devicetoken.upsert.return_value = _device()
+
+        response = patient_client.post(DEVICES, json=_body(locale="x" * 64))
+
+        assert response.status_code == 200
+        create = mock_db.devicetoken.upsert.await_args.kwargs["data"]["create"]
+        assert create["locale"] == "en"
+
     @pytest.mark.parametrize(
         "body",
         [
