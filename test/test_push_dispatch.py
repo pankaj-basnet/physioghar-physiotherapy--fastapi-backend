@@ -19,6 +19,7 @@ from app.services.push.base import PushProvider, PushResult
 from app.services.push.dispatch import (
     build_message,
     push_notification,
+    drain_pending,
     schedule_push,
 )
 
@@ -311,6 +312,34 @@ class TestSchedulePush:
         schedule_push(mock_db, _notification())
 
         assert dispatch._pending == set()
+
+
+class TestDrainPending:
+    async def test_waits_for_in_flight_pushes(self, mock_db, provider):
+        provider.delay = 0.05
+        _recipient(mock_db, MOCK_PATIENT, [_device(TOKEN_A)])
+        schedule_push(mock_db, _notification())
+
+        await drain_pending()
+
+        assert len(provider.sent) == 1
+        assert dispatch._pending == set()
+
+    async def test_cancels_what_is_still_running_after_the_timeout(
+        self, mock_db, provider
+    ):
+        provider.delay = 5.0
+        _recipient(mock_db, MOCK_PATIENT, [_device(TOKEN_A)])
+        schedule_push(mock_db, _notification())
+        task = next(iter(dispatch._pending))
+
+        await asyncio.wait_for(drain_pending(timeout=0.05), 1.0)
+
+        assert task.cancelled()
+        assert dispatch._pending == set()
+
+    async def test_returns_at_once_when_nothing_is_pending(self):
+        await asyncio.wait_for(drain_pending(), 0.5)
 
 
 class TestFunnelHook:

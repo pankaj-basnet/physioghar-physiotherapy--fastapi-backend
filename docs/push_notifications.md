@@ -270,8 +270,9 @@ without Firebase and a bad key only costs the pushes.
   network, server and `INVALID_ARGUMENT` errors keep the token (FCM uses
   `INVALID_ARGUMENT` for bad payloads too).
 - Logs carry at most the first 8 characters of a token, never credentials.
-- Delivery is best effort: there is no retry or queue. A push lost while the
-  API restarts is still in the in-app feed.
+- Delivery is best effort: there is no retry or queue. On shutdown the API
+  waits up to 5 seconds for pushes in flight and cancels the rest; a push lost
+  while the API restarts is still in the in-app feed.
 
 ## Owner items (`TODO(owner)`)
 

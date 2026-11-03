@@ -187,8 +187,18 @@ class TestLifespanWiring:
             "stop_reminder_scheduler",
             AsyncMock(side_effect=lambda: events.append("stop")),
         )
+        monkeypatch.setattr(
+            main, "drain_pending", AsyncMock(side_effect=lambda: events.append("drain"))
+        )
 
         async with main.lifespan(main.app):
             events.append("serving")
 
-        assert events == ["connect", "start", "serving", "stop", "disconnect"]
+        assert events == [
+            "connect",
+            "start",
+            "serving",
+            "stop",
+            "drain",
+            "disconnect",
+        ]

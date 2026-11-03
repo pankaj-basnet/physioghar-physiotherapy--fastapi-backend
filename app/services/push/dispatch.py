@@ -117,3 +117,14 @@ def schedule_push(db: Prisma, notification) -> None:
         return
     _pending.add(task)
     task.add_done_callback(_pending.discard)
+
+
+async def drain_pending(timeout: float = 5.0) -> None:
+    """Wait for in-flight pushes on shutdown, then cancel whatever is left."""
+    if not _pending:
+        return
+    tasks = set(_pending)
+    _, unfinished = await asyncio.wait(tasks, timeout=timeout)
+    for task in unfinished:
+        task.cancel()
+    await asyncio.gather(*unfinished, return_exceptions=True)

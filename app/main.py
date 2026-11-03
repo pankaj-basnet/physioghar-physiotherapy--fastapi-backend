@@ -18,6 +18,7 @@ from app.rate_limit.access_list import AccessListManager
 from app.rate_limit.log import log_startup
 from app.rate_limit.metrics import MetricsCollector
 from app.rate_limit.middleware import RateLimitMiddleware
+from app.services.push.dispatch import drain_pending
 from app.services.reminder_scheduler import (
     start_reminder_scheduler,
     stop_reminder_scheduler,
@@ -95,6 +96,7 @@ async def lifespan(app: FastAPI):
 
     logger.info("application shutting down")
     await stop_reminder_scheduler()
+    await drain_pending()
     if _limiter:
         await _limiter.storage.disconnect()
     await db.disconnect()
