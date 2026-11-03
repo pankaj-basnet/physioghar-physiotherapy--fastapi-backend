@@ -115,7 +115,8 @@ example `{reason_note}` alone when no reason was given), the code default for
 that field is used instead.
 
 **Placeholders.** Single braces: `{therapist_name}`. A value that is missing
-renders as an empty string, and the spaces it leaves behind are collapsed.
+renders as an empty string and the gap around it closes to one space. Spaces
+inside a value are never changed.
 Substitution is a plain whole-token replace, never `str.format`. Only the names
 listed for the type are allowed; saving anything else is a `422`
 `{"detail": {"message": "...", "unknownPlaceholders": ["x"]}}`. A `{` or `}`

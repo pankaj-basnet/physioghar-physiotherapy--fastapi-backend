@@ -57,6 +57,9 @@ class TemplateDef:
 
 _TOKEN = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SPACE_RUN = re.compile(r" {2,}")
+# Stands in for a token that rendered empty until its neighbouring gap is closed.
+_EMPTY = chr(0xE000)
+_EMPTY_RUN = re.compile(f" ?{_EMPTY}(?: ?{_EMPTY})* ?")
 # A plain token (skipped) or a brace that is not part of one (captured).
 _STRAY = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}|(\{[^{}]*\}?|\})")
 
@@ -83,8 +86,9 @@ def render_template(
     """Replace `{name}` tokens for allowed names; a missing value is empty.
 
     Tokens whose name is not allowed stay as written. Optional fragments (a
-    reason, a rebooking hint) are passed as empty strings when absent, so runs
-    of spaces they leave behind are collapsed and the ends trimmed.
+    reason, a rebooking hint) are passed as empty strings when absent: the gap
+    around them closes to a single space. Spaces inside values are never
+    touched; only runs of spaces written in the template are collapsed.
     """
     permitted = set(allowed)
 
@@ -93,9 +97,20 @@ def render_template(
         if name not in permitted:
             return match.group(0)
         value = values.get(name)
-        return "" if value is None else str(value)
+        return _EMPTY if value is None or value == "" else str(value)
 
-    return _SPACE_RUN.sub(" ", _TOKEN.sub(substitute, text)).strip()
+    pieces = []
+    position = 0
+    for match in _TOKEN.finditer(text):
+        pieces.append(_SPACE_RUN.sub(" ", text[position : match.start()]))
+        pieces.append(substitute(match))
+        position = match.end()
+    pieces.append(_SPACE_RUN.sub(" ", text[position:]))
+
+    def close_gap(run: re.Match) -> str:
+        return " " if run.group(0).startswith(" ") or run.group(0).endswith(" ") else ""
+
+    return _EMPTY_RUN.sub(close_gap, "".join(pieces)).strip()
 
 
 def category_for(type_: NotificationType | str) -> NotificationCategory:

@@ -54,6 +54,26 @@ class TestRenderTemplate:
         )
         assert text == "Not approved. You can reapply."
 
+    def test_a_value_is_not_rewritten_by_the_renderer(self):
+        assert render_template("{t}", {"t": "a  b"}, {"t"}) == "a  b"
+        assert render_template("New: {t} ready", {"t": "Week  3"}, {"t"}) == "New: Week  3 ready"
+
+    def test_a_gap_in_the_template_itself_is_collapsed(self):
+        assert render_template("a   {t}  b", {"t": "x"}, {"t"}) == "a x b"
+
+    def test_consecutive_empty_fragments_leave_one_space(self):
+        values = {"x": "", "y": ""}
+        assert render_template("a {x} {y} b", values, {"x", "y"}) == "a b"
+        assert render_template("a {x}{y} b", values, {"x", "y"}) == "a b"
+
+    def test_an_empty_fragment_next_to_a_filled_one_keeps_the_gaps_around_the_filled_one(self):
+        values = {"x": "", "y": "q"}
+        assert render_template("a {x} {y} b", values, {"x", "y"}) == "a q b"
+        assert render_template("a {y} {x} b", values, {"x", "y"}) == "a q b"
+
+    def test_a_leading_empty_fragment_leaves_no_leading_space(self):
+        assert render_template("{x} You can reapply.", {"x": ""}, {"x"}) == "You can reapply."
+
     def test_trailing_empty_fragment_is_trimmed(self):
         assert render_template("Paid. {extra}", {"extra": ""}, {"extra"}) == "Paid."
 
