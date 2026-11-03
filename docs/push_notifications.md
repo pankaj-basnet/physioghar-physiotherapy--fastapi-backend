@@ -19,8 +19,9 @@ categories) is the source of truth; this page covers how the API implements it.
    background task and returns at once, so the request is not slowed down. The
    admin `POST /notifications` route schedules a push the same way.
 4. `push_notification` loads the recipient. Anyone who is not a `PATIENT` or
-   `THERAPIST` is skipped. It builds the payload from the feed row and sends it
-   to each of the user's tokens through the configured provider, each send with
+   `THERAPIST` is skipped, and so is a user who has switched off the
+   notification's category (see *Preferences*). It builds the payload from the
+   feed row and sends it to each of the user's tokens through the configured provider, each send with
    a 10 second timeout.
 5. A token the provider reports as dead is deleted. Any other failure is logged
    and ignored.
@@ -37,9 +38,30 @@ All need a Bearer token. `ADMIN` gets `403`.
 | `POST /notifications/devices` | `token` (20..4096 chars), `platform` (`android`/`ios`), `locale` (`en`/`ne`, default `en`, unknown stored as `en`), `appVersion` | `200` `{id, platform, locale, createdAt}` |
 | `POST /notifications/devices/unregister` | `token` | `204`, also for an unknown token. Deletes only the caller's own token. |
 
+| `GET /notifications/preferences` | | `200` `{preferences: [{category, push, locked}]}`, one entry per category |
+| `PUT /notifications/preferences` | `preferences: [{category, push}]` | `200` the same shape as the `GET`; `422` for an unknown category or `push: false` on a locked one |
+
 A user's tokens are all deleted on `POST /auth/logout-all` and when the
 password is changed (`/auth/change-password`, `/auth/reset-password`).
 `POST /auth/logout` leaves them alone: the app unregisters its own token first.
+
+## Preferences
+
+A user can switch push off per category. `BOOKINGS`, `PAYMENTS` and `ACCOUNT` are
+**locked**: they always read `push: true, locked: true`, a `PUT` that turns one
+off is refused with `422`, and the dispatcher never looks them up. `REWARDS` and
+`REMINDERS` can be switched. The OS-level notification permission still applies
+on top.
+
+Preferences are stored in `NotificationPreference(userId, category, push)`. A
+user without a row has the category on, so nothing is written until someone
+turns one off. `PUT` checks the whole request before writing anything, so one
+bad entry leaves the stored values as they were.
+
+`push_notification` makes one extra query (the user's row for the
+notification's category) for switchable categories, after the recipient and
+devices checks. A switched-off category skips the push only; the feed row is
+already written. Logic: `app/services/notification_preferences.py`.
 
 ## Payload
 
@@ -166,6 +188,48 @@ template (`PUT .../ne`), and recipients whose latest device registered with
 To ship Nepali defaults instead, add a locale table next to `DEFAULT_TEMPLATES`
 and extend the resolution in `Overrides.resolve`.
 
+## Visit reminders
+
+Two reminders per scheduled visit, to the patient and the therapist, written to
+the feed and pushed through the normal path (templates, preferences, category
+`REMINDERS`, channel `reminders`):
+
+| Type | Sent when the visit is | Default title |
+|---|---|---|
+| `SESSION_REMINDER_24H` | more than 23 h and at most 24 h away | Visit tomorrow |
+| `SESSION_REMINDER_1H` | more than 30 min and at most 60 min away | Visit within the hour |
+
+Times are the visit's slot on the Nepal wall clock (`app/clock.py`). Only
+`SCHEDULED` sessions qualify: not `PENDING_HOLD`, `CANCELLED`, `IN_PROGRESS`,
+`COMPLETED`, nor ones with a pending `RESCHEDULE_REQUESTED` or
+`DECLINE_REQUESTED`. A visit booked inside a window gets only the later
+reminder(s).
+
+**Scheduler.** `app/services/reminder_scheduler.py` starts an asyncio task in the
+app lifespan (after the database connects, stopped on shutdown). It runs
+`run_reminder_pass` (`app/services/reminders.py`) every 60 seconds, starting
+immediately. A pass that raises is logged and the loop continues.
+`REMINDERS_ENABLED=false` keeps it from starting.
+
+**Claim table.** A pass loads `SCHEDULED` sessions dated today and tomorrow in
+one query, works out which are due, and for each one inserts a
+`SessionReminder(sessionId, kind, slotKey)` row **before** sending anything. The
+unique key `(sessionId, kind, slotKey)` is the lock: a unique violation means
+the reminder was already claimed and is skipped. Because the claim is in the
+database, several API processes can run the loop and a restart cannot repeat a
+reminder. `slotKey` is `<date>T<HH:MM>`, so a rescheduled visit is a new slot and
+is reminded again.
+
+**Housekeeping.** The pass deletes claims older than 7 days, at most once an
+hour, so the table stays small.
+
+**Restarts and downtime.** Windows are 1 hour (`24H`) and 30 minutes (`1H`)
+wide and the loop runs every minute, so a restart or a short outage only delays
+a reminder to the first pass after the API is back. If the API is down for the
+whole window the reminder is lost, never sent late: a missed `24H` still leaves
+the `1H`, and a missed `1H` leaves nothing. A failure between claiming and
+writing the feed row also loses that reminder rather than risking a duplicate.
+
 ## Configuration
 
 | Key | Default | Meaning |
@@ -173,6 +237,7 @@ and extend the resolution in `Overrides.resolve`.
 | `FIREBASE_CREDENTIALS_JSON` | empty | Service-account key as a JSON string |
 | `FIREBASE_CREDENTIALS_FILE` | empty | Path to the service-account key file |
 | `PUSH_ENABLED` | `true` | Set `false` to stop sending even with credentials |
+| `REMINDERS_ENABLED` | `true` | Set `false` to not start the visit-reminder scheduler (dev and test environments) |
 
 The FCM provider is used when push is enabled and one of the two credential
 keys is set; otherwise a no-op provider logs at debug level and drops the push.
