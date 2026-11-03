@@ -6,7 +6,11 @@ surface**: adding one is additive, renaming or removing one breaks every
 installed app.
 
 Source of truth: `NotificationType` and `RefType` in
-`app/services/notification_events.py`. This document and that enum must not
+`app/services/notification_events.py`. The title and body of each notification
+come from admin-editable templates (defaults in
+`app/services/notification_templates.py`, see
+[push_notifications.md](push_notifications.md#templates)); the examples in the
+tables below show the default English copy. This document and that enum must not
 drift; a test in `test/test_notification_events.py` asserts every producer uses
 a registered key.
 
@@ -18,7 +22,7 @@ a registered key.
 |---|---|
 | `id` | Row id, used by `POST /notifications/{id}/read`. |
 | `type` | Machine key from the table below. **Treat an unknown key as a generic entry — never crash, never hide it.** |
-| `title` | One line, already localised to English. Safe to render verbatim. |
+| `title` | One line, already in the recipient's language (English until an admin adds `ne` copy). Safe to render verbatim. |
 | `body` | One or two sentences. Names the person, the money and the time. |
 | `readAt` | `null` until read. A timestamp, not a flag, so *when* stays recoverable. |
 | `refType` | What `refId` names. Empty when the event points nowhere. |
@@ -37,7 +41,7 @@ rows with `readAt == null` for that user.
 3. **`refType` values are a closed set** (below), but a client that does not
    handle one must fall through gracefully rather than navigate somewhere that
    does not exist.
-4. **Copy is written to be shown as-is.** Do not re-derive text from `type`.
+4. **Copy is written to be shown as-is.** Do not re-derive text from `type`. The wording is template-driven and admins can change it at any time, so never parse `title` or `body`.
 5. **Duplicates are prevented server-side** for decisions (see *Idempotency*),
    but a client should still key its list on `id`.
 

@@ -11,8 +11,9 @@ categories) is the source of truth; this page covers how the API implements it.
    upserted by token (a token seen under another account is re-assigned to the
    caller).
 2. Something happens in the product (a booking, a refund decision, ...). The
-   producer in `app/services/notification_events.py` calls `safe_notify` or
-   `notify_once`, which writes the `Notification` feed row.
+   producer in `app/services/notification_events.py` renders the copy from its
+   template (see *Templates*) and calls `safe_notify` or `notify_once`, which
+   writes the `Notification` feed row.
 3. Once the row exists, `safe_notify` calls `schedule_push`
    (`app/services/push/dispatch.py`). That starts `push_notification` as a
    background task and returns at once, so the request is not slowed down. The
@@ -55,6 +56,111 @@ The category comes from `CATEGORY_BY_TYPE` in `notification_events.py`; a test
 fails if a `NotificationType` has no entry. A `type` that is not in the
 registry (possible only through the admin `POST /notifications` route) is sent
 as `ACCOUNT`.
+
+## Templates
+
+The words of every notification are data, not code. Each `(type, audience)` has
+a default title and body in `app/services/notification_templates.py`
+(`DEFAULT_TEMPLATES`, English); admins can override them per locale. The audience
+is the recipient's role (`PATIENT` or `THERAPIST`), so the two sides of a shared
+event, such as a cancellation, have separate templates.
+
+**Model.** `NotificationTemplate(type, audience, locale)` holds one override;
+`NotificationTypeSetting(type, audience)` holds the push switch. Defaults need no
+database row.
+
+**Rendering.** A producer in `notification_events.py` works out the facts (who,
+when, how much) and any wording that depends on a branch (home visit or clinic,
+who cancelled, whether a reason was given) and passes them as placeholder
+values. `render_notification` (`notification_template_store.py`) then picks the
+text for the recipient and substitutes the values:
+
+1. the override for `(type, audience, locale)`,
+2. the override for `(type, audience, "en")`,
+3. the default in code.
+
+The locale is that of the recipient's most recently seen device token, else
+`en`. The `Notification` feed row stores the same rendered text that is pushed.
+Overrides and switches are cached in the process for 60 seconds; a write clears
+the cache of the process that handled it, so another API process can show the
+old copy for up to a minute.
+
+**Placeholders.** Single braces: `{therapist_name}`. A value that is missing
+renders as an empty string, and the spaces it leaves behind are collapsed.
+Substitution is a plain whole-token replace, never `str.format`; text that is
+not a `{name}` token is left alone. Only the names listed for the type are
+allowed; saving anything else is a `422`
+`{"detail": {"message": "...", "unknownPlaceholders": ["x"]}}`. Some values are
+whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
+`{visit_details}`) so the sentence around them stays editable.
+`{booking_suffix}` in `REFUND_REQUESTED` is empty or starts with a space.
+
+<!-- placeholders:start -->
+| Type | Audience | Placeholders |
+|---|---|---|
+| `SESSION_BOOKED` | PATIENT | `{therapist_name}`, `{verb}`, `{when}` |
+| `SESSION_NEW_BOOKING` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_RESCHEDULED` | PATIENT | `{therapist_name}`, `{when}` |
+| `SESSION_RESCHEDULED` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_RESCHEDULE_REQUESTED` | PATIENT | `{therapist_name}`, `{when}` |
+| `SESSION_RESCHEDULE_REQUESTED` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_RESCHEDULE_APPROVED` | PATIENT | `{therapist_name}`, `{when}` |
+| `SESSION_RESCHEDULE_APPROVED` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_RESCHEDULE_DECLINED` | PATIENT | `{therapist_name}`, `{when}` |
+| `SESSION_RESCHEDULE_DECLINED` | THERAPIST | `{when}` |
+| `SESSION_DECLINE_REQUESTED` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_DECLINE_APPROVED` | PATIENT | `{therapist_name}`, `{when}` |
+| `SESSION_DECLINE_APPROVED` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_DECLINE_DECLINED` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_CANCELLED` | PATIENT | `{cancellation}`, `{rebook_hint}` |
+| `SESSION_CANCELLED` | THERAPIST | `{cancellation}` |
+| `SESSION_STARTED` | PATIENT | `{therapist_name}` |
+| `SESSION_COMPLETED` | PATIENT | `{therapist_name}`, `{when}` |
+| `SESSION_COMPLETED` | THERAPIST | `{patient_name}`, `{when}`, `{fee}` |
+| `SESSION_RATE_REQUEST` | PATIENT | `{therapist_name}` |
+| `PAYMENT_RECEIVED` | PATIENT | `{method}`, `{amount}`, `{visit_details}` |
+| `REFUND_REQUESTED` | PATIENT | `{amount}`, `{booking_suffix}` |
+| `REFUND_APPROVED` | PATIENT | `{amount}` |
+| `REFUND_DENIED` | PATIENT | `{amount}`, `{reason_note}` |
+| `APPLICATION_APPROVED` | THERAPIST | `{your}` |
+| `APPLICATION_REJECTED` | THERAPIST | `{your}`, `{reason_note}` |
+| `RATE_CHANGE_APPROVED` | THERAPIST | `{new_rate}` |
+| `RATE_CHANGE_REJECTED` | THERAPIST | `{reason_note}` |
+| `LEAVE_APPROVED` | THERAPIST | `{dates}` |
+| `LEAVE_REJECTED` | THERAPIST | `{dates}`, `{reason_note}` |
+| `REPORT_UPLOADED` | PATIENT | `{therapist_name}`, `{report_detail}` |
+| `REFERRAL_JOINED` | PATIENT | `{joiner_name}` |
+| `REFERRAL_REWARDED` | PATIENT | `{points}` |
+| `POINTS_MATURED` | PATIENT | `{points}` |
+| `REFERRAL_JOINED` | THERAPIST | `{joiner_name}` |
+| `REFERRAL_REWARDED` | THERAPIST | `{points}` |
+| `POINTS_MATURED` | THERAPIST | `{points}` |
+<!-- placeholders:end -->
+
+A test (`test_notification_template_docs.py`) fails when this table drifts from
+the registry and prints the replacement.
+
+**Push switch.** `pushEnabled: false` on a `(type, audience)` skips the push
+only; the feed row is still written (`safe_notify(..., push=False)`).
+
+**Admin endpoints** (`get_admin_user`, under `/api/v1`; every change writes an
+`ActivityLog` entry):
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `GET /admin/notification-templates` | | `200` `{templates: [...]}`: per template the category, description, placeholders with examples, `default`, `pushEnabled` and `locales` (`en`: override or default, `ne`: `null` until set) |
+| `PUT /admin/notification-templates/{type}/{audience}/{locale}` | `title` (1..120), `body` (1..500), trimmed, no control characters | `200` the template; `422` for unknown placeholders |
+| `DELETE /admin/notification-templates/{type}/{audience}/{locale}` | | `204`, resets that locale to the default (`ne` back to `null`) |
+| `PATCH /admin/notification-templates/{type}/{audience}` | `pushEnabled` | `200` the template |
+| `POST /admin/notification-templates/{type}/{audience}/{locale}/preview` | `title`, `body` | `200` `{title, body}` rendered with the placeholders' examples; nothing is saved |
+
+`locale` is `en` or `ne`; an unknown `(type, audience)` is `404`.
+
+**Adding Nepali.** Nothing in code changes: an admin saves the `ne` text of each
+template (`PUT .../ne`), and recipients whose latest device registered with
+`locale: "ne"` get it. Until a template has `ne` text they get the English one.
+To ship Nepali defaults instead, add a locale table next to `DEFAULT_TEMPLATES`
+and extend the resolution in `Overrides.resolve`.
 
 ## Configuration
 
@@ -109,5 +215,4 @@ without Firebase and a bad key only costs the pushes.
   the adapter still sends `token`; it works; the SDK emits a `DeprecationWarning`
   (hidden by Python's default filters). Switching to `fid` would change the
   contract.
-- Device locale and per-category switches arrive in the later templates and
-  preferences phases.
+- Per-category switches arrive in the later preferences phase.
