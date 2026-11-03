@@ -57,11 +57,18 @@ class TemplateDef:
 
 _TOKEN = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SPACE_RUN = re.compile(r" {2,}")
+# A plain token (skipped) or a brace that is not part of one (captured).
+_STRAY = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}|(\{[^{}]*\}?|\})")
 
 
 def find_placeholders(text: str) -> list[str]:
     """Distinct `{name}` tokens in `text`, in order of first appearance."""
     return list(dict.fromkeys(_TOKEN.findall(text)))
+
+
+def find_stray_braces(text: str) -> list[str]:
+    """Fragments with a `{` or `}` that is not part of a plain `{name}` token."""
+    return [m.group(1) for m in _STRAY.finditer(text) if m.group(1)]
 
 
 def validate_placeholders(text: str, allowed: Iterable[str]) -> list[str]:

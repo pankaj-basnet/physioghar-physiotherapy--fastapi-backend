@@ -14,6 +14,7 @@ from app.services.notification_templates import (
     Audience,
     category_for,
     find_placeholders,
+    find_stray_braces,
     render_template,
     validate_placeholders,
 )
@@ -126,3 +127,25 @@ class TestRegistry:
             assert definition.category is CATEGORY_BY_TYPE[type_]
             assert category_for(type_) is definition.category
         assert category_for("PAYMENT_RECEIVED") is NotificationCategory.PAYMENTS
+
+
+class TestStrayBraces:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("{ when }", ["{ when }"]),
+            ("on {when", ["{when"]),
+            ("on {when }", ["{when }"]),
+            ("on when}", ["}"]),
+            ("{{when}}", ["{", "}"]),
+            ("{when} and {nope}", []),
+            ("no braces", []),
+        ],
+    )
+    def test_finds_braces_that_are_not_a_plain_token(self, text, expected):
+        assert find_stray_braces(text) == expected
+
+    def test_no_default_template_has_a_stray_brace(self):
+        for definition in DEFAULT_TEMPLATES.values():
+            assert find_stray_braces(definition.title) == []
+            assert find_stray_braces(definition.body) == []

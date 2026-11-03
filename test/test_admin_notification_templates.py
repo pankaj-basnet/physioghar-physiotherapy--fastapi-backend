@@ -138,6 +138,43 @@ class TestSave:
         mock_db.activitylog.create.assert_not_awaited()
 
     @pytest.mark.parametrize(
+        ("text", "fragment"),
+        [
+            ("Visit { when }", "{ when }"),
+            ("Visit {when", "{when"),
+            ("Visit {when }", "{when }"),
+            ("Visit when}", "}"),
+        ],
+    )
+    @pytest.mark.parametrize("field", ["title", "body"])
+    def test_malformed_braces_are_rejected_with_the_fragment(
+        self, admin_client, stored, mock_db, field, text, fragment
+    ):
+        payload = {"title": "t", "body": "b", field: text}
+
+        response = admin_client.put(f"{BOOKED}/en", json=payload)
+
+        assert response.status_code == 422
+        detail = response.json()["detail"]
+        assert fragment in detail["message"]
+        assert detail["unknownPlaceholders"] == []
+        mock_db.notificationtemplate.upsert.assert_not_awaited()
+
+    def test_malformed_braces_are_rejected_in_a_preview_too(self, admin_client, stored):
+        response = admin_client.post(
+            f"{BOOKED}/en/preview", json={"title": "{ when }", "body": "b"}
+        )
+
+        assert response.status_code == 422
+
+    def test_unknown_names_are_reported_before_stray_braces(self, admin_client, stored):
+        response = admin_client.put(
+            f"{BOOKED}/en", json={"title": "{{nope}}", "body": "b"}
+        )
+
+        assert response.json()["detail"]["unknownPlaceholders"] == ["nope"]
+
+    @pytest.mark.parametrize(
         "payload",
         [
             {"title": "", "body": "b"},

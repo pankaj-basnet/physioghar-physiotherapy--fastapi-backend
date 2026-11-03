@@ -114,10 +114,12 @@ old copy for up to a minute.
 
 **Placeholders.** Single braces: `{therapist_name}`. A value that is missing
 renders as an empty string, and the spaces it leaves behind are collapsed.
-Substitution is a plain whole-token replace, never `str.format`; text that is
-not a `{name}` token is left alone. Only the names listed for the type are
-allowed; saving anything else is a `422`
-`{"detail": {"message": "...", "unknownPlaceholders": ["x"]}}`. Some values are
+Substitution is a plain whole-token replace, never `str.format`. Only the names
+listed for the type are allowed; saving anything else is a `422`
+`{"detail": {"message": "...", "unknownPlaceholders": ["x"]}}`. A `{` or `}`
+that is not part of a plain `{name}` token (`{ when }`, `{when`, a stray `}`) is
+also a `422`: the offending fragment is in `message` and `unknownPlaceholders`
+is empty. Some values are
 whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 `{visit_details}`) so the sentence around them stays editable.
 `{booking_suffix}` in `REFUND_REQUESTED` is empty or starts with a space.

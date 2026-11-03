@@ -22,6 +22,7 @@ from app.services.notification_template_store import (
 from app.services.notification_templates import (
     DEFAULT_TEMPLATES,
     TemplateDef,
+    find_stray_braces,
     render_template,
     validate_placeholders,
 )
@@ -57,6 +58,16 @@ def _check_placeholders(definition: TemplateDef, copy: NotificationCopy) -> None
                 "message": "Unknown placeholders: "
                 + ", ".join("{%s}" % name for name in unknown),
                 "unknownPlaceholders": unknown,
+            },
+        )
+    stray = find_stray_braces(copy.title) + find_stray_braces(copy.body)
+    if stray:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": "Malformed placeholders: "
+                + ", ".join(fragment[:40] for fragment in stray),
+                "unknownPlaceholders": [],
             },
         )
 
