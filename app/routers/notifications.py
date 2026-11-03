@@ -10,16 +10,22 @@ from app import (
     NotificationListResponse,
     NotificationResponse,
     PaginationParams,
+    PreferenceError,
+    PreferenceItem,
+    PreferencesResponse,
+    PreferencesUpdateRequest,
     create_notification,
     get_admin_user,
     get_current_user,
     get_db,
+    get_preferences,
     list_notifications,
     mark_all_read,
     mark_read,
     pagination_params,
     register_device,
     schedule_push,
+    set_preferences,
     unregister_device,
 )
 
@@ -120,3 +126,35 @@ async def unregister(
     db: Prisma = Depends(get_db),
 ):
     await unregister_device(db, current_user.id, data.token)
+
+
+@router.get("/preferences", response_model=PreferencesResponse)
+async def get_my_preferences(
+    current_user=Depends(get_push_recipient),
+    db: Prisma = Depends(get_db),
+):
+    return PreferencesResponse(
+        preferences=[
+            PreferenceItem.model_validate(p)
+            for p in await get_preferences(db, current_user.id)
+        ]
+    )
+
+
+@router.put("/preferences", response_model=PreferencesResponse)
+async def update_my_preferences(
+    data: PreferencesUpdateRequest,
+    current_user=Depends(get_push_recipient),
+    db: Prisma = Depends(get_db),
+):
+    try:
+        preferences = await set_preferences(
+            db,
+            current_user.id,
+            [(item.category, item.push) for item in data.preferences],
+        )
+    except PreferenceError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return PreferencesResponse(
+        preferences=[PreferenceItem.model_validate(p) for p in preferences]
+    )

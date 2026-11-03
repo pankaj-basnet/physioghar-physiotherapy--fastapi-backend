@@ -89,6 +89,12 @@ from app.models.notification import (
     NotificationListResponse,
     NotificationResponse,
 )
+from app.models.notification_preference import (
+    PreferenceItem,
+    PreferencesResponse,
+    PreferencesUpdateRequest,
+    PreferenceUpdate,
+)
 from app.models.report import (
     ReportCreate,
     ReportResponse,

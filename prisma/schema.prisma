@@ -116,6 +116,7 @@ model User {
   activityLogs ActivityLog[]
   notifications Notification[]
   deviceTokens  DeviceToken[]
+  notificationPreferences NotificationPreference[]
 
   @@index([role])
   @@index([status])
@@ -479,6 +480,19 @@ model DeviceToken {
   createdAt  DateTime @default(now())
 
   @@index([userId])
+}
+
+/// A category of push the user has a say in. A missing row means on; locked
+/// categories are never stored (see `notification_preferences.py`).
+model NotificationPreference {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category  String
+  push      Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, category])
 }
 
 /// Admin override of one notification's copy. Defaults live in code

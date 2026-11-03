@@ -16,6 +16,7 @@ from app.services.notification_events import (
     CATEGORY_BY_TYPE,
     NotificationCategory,
 )
+from app.services.notification_preferences import push_allowed
 from app.services.push import get_push_provider
 from app.services.push.base import PushMessage, PushProvider, PushStatus, token_hint
 
@@ -34,8 +35,12 @@ FALLBACK_CATEGORY = NotificationCategory.ACCOUNT
 _pending: set[asyncio.Task] = set()
 
 
+def category_of(notification) -> NotificationCategory:
+    return CATEGORY_BY_TYPE.get(notification.type, FALLBACK_CATEGORY)
+
+
 def build_message(notification) -> PushMessage:
-    category = CATEGORY_BY_TYPE.get(notification.type, FALLBACK_CATEGORY)
+    category = category_of(notification)
     return PushMessage(
         title=notification.title,
         body=notification.body,
@@ -72,8 +77,10 @@ async def push_notification(db: Prisma, notification) -> None:
         devices = await list_user_devices(db, user.id)
         if not devices:
             return
-        provider = get_push_provider()
+        if not await push_allowed(db, user.id, category_of(notification)):
+            return
         message = build_message(notification)
+        provider = get_push_provider()
         await asyncio.gather(
             *(_send_to_device(db, provider, device, message) for device in devices)
         )
