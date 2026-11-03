@@ -57,25 +57,28 @@ rows with `readAt == null` for that user.
 
 ## The registry
 
+`Category` decides the push channel (`BOOKINGS` -> `bookings`, and so on) and
+is the unit a user will later switch push on or off. It lives in
+`CATEGORY_BY_TYPE` next to the enum, and a test fails if a type has none. See
+[push_notifications.md](push_notifications.md).
+
 ### Bookings
 
-| `type` | Recipient | Raised when | `refType` / `refId` |
-|---|---|---|---|
-| `SESSION_BOOKED` | **Patient** | `POST /sessions` or `POST /payments/process` creates a session. | `SESSION` / session id |
-| `SESSION_NEW_BOOKING` | **Therapist** | Same event, the other side of it. | `SESSION` / session id |
-| `SESSION_RESCHEDULED` | **Both** (separate rows, different copy) | `PATCH /sessions/{id}/reschedule` — the patient moved the slot. | `SESSION` / session id |
-| `SESSION_RESCHEDULE_REQUESTED` | **The party who did not ask** | `PUT /sessions/{id}` sets status `RESCHEDULE_REQUESTED`. | `SESSION` / session id |
-| `SESSION_RESCHEDULE_APPROVED` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a reschedule; the visit is moved to the new slot. | `SESSION` / session id |
-| `SESSION_RESCHEDULE_DECLINED` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` declines a reschedule; the visit keeps its time. | `SESSION` / session id |
-| `SESSION_DECLINE_REQUESTED` | **Therapist only** | `PUT /sessions/{id}` sets status `DECLINE_REQUESTED`. | `SESSION` / session id |
-| `SESSION_DECLINE_APPROVED` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a decline; the visit is cancelled. | `SESSION` / session id |
-| `SESSION_DECLINE_DECLINED` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
-4. **Report the length** — admin analytics now include average actual vs planned
-   minutes and timed visit count (Phase 3). A scheduled cron job is still
-   optional: the opportunistic sweep already closes forgotten visits at the
-   8-hour cap. | Both | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
-| `SESSION_COMPLETED` | **Therapist always; patient only when they cannot rate** | `PUT /sessions/{id}` sets status `COMPLETED`. | `SESSION` / session id |
-| `SESSION_RATE_REQUEST` | **Patient** | Same event, when no review of that therapist exists yet. | `SESSION` / session id |
+| `type` | Category | Recipient | Raised when | `refType` / `refId` |
+|---|---|---|---|---|
+| `SESSION_BOOKED` | `BOOKINGS` | **Patient** | `POST /sessions` or `POST /payments/process` creates a session. | `SESSION` / session id |
+| `SESSION_NEW_BOOKING` | `BOOKINGS` | **Therapist** | Same event, the other side of it. | `SESSION` / session id |
+| `SESSION_RESCHEDULED` | `BOOKINGS` | **Both** (separate rows, different copy) | `PATCH /sessions/{id}/reschedule` — the patient moved the slot. | `SESSION` / session id |
+| `SESSION_RESCHEDULE_REQUESTED` | `BOOKINGS` | **The party who did not ask** | `PUT /sessions/{id}` sets status `RESCHEDULE_REQUESTED`. | `SESSION` / session id |
+| `SESSION_RESCHEDULE_APPROVED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a reschedule; the visit is moved to the new slot. | `SESSION` / session id |
+| `SESSION_RESCHEDULE_DECLINED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` declines a reschedule; the visit keeps its time. | `SESSION` / session id |
+| `SESSION_DECLINE_REQUESTED` | `BOOKINGS` | **Therapist only** | `PUT /sessions/{id}` sets status `DECLINE_REQUESTED`. | `SESSION` / session id |
+| `SESSION_DECLINE_APPROVED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a decline; the visit is cancelled. | `SESSION` / session id |
+| `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
+| `SESSION_CANCELLED` | `BOOKINGS` | **Both** (separate rows, different copy) | A session's status moves to `CANCELLED`; the copy says who cancelled. | `SESSION` / session id |
+| `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
+| `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | `PUT /sessions/{id}` sets status `COMPLETED`. | `SESSION` / session id |
+| `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when no review of that therapist exists yet. | `SESSION` / session id |
 
 Notes:
 
@@ -88,23 +91,23 @@ Notes:
 
 ### Money
 
-| `type` | Recipient | Raised when | `refType` / `refId` |
-|---|---|---|---|
-| `PAYMENT_RECEIVED` | **Payer** | A payment reaches status `COMPLETED`: `POST /payments/process` (which always settles), or an admin settling one with `PUT /payments/{id}/status`. `POST /payments` is also wired but records payments as `PENDING` today, so it does not fire. | `PAYMENT` / payment id |
-| `REFUND_REQUESTED` | **Patient** | `POST /admin/refunds` opens a case on their booking. | `REFUND` / refund id |
-| `REFUND_APPROVED` | **Patient** | `PUT /admin/refunds/{id}` sets status `Approved`. | `REFUND` / refund id |
-| `REFUND_DENIED` | **Patient** | `PUT /admin/refunds/{id}` sets status `Denied`. Carries the admin's reason when one was recorded. | `REFUND` / refund id |
+| `type` | Category | Recipient | Raised when | `refType` / `refId` |
+|---|---|---|---|---|
+| `PAYMENT_RECEIVED` | `PAYMENTS` | **Payer** | A payment reaches status `COMPLETED`: `POST /payments/process` (which always settles), or an admin settling one with `PUT /payments/{id}/status`. `POST /payments` is also wired but records payments as `PENDING` today, so it does not fire. | `PAYMENT` / payment id |
+| `REFUND_REQUESTED` | `PAYMENTS` | **Patient** | `POST /admin/refunds` opens a case on their booking. | `REFUND` / refund id |
+| `REFUND_APPROVED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Approved`. | `REFUND` / refund id |
+| `REFUND_DENIED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Denied`. Carries the admin's reason when one was recorded. | `REFUND` / refund id |
 
 ### Therapist lifecycle
 
-| `type` | Recipient | Raised when | `refType` / `refId` |
-|---|---|---|---|
-| `APPLICATION_APPROVED` | **Therapist** | `PUT /admin/therapists/{id}/approve`, or `PUT /admin/verifications/{id}` with status `Verified`. | `THERAPIST` / therapist id |
-| `APPLICATION_REJECTED` | **Therapist** | The rejection equivalents of the above. Carries the admin's note. | `THERAPIST` / therapist id |
-| `RATE_CHANGE_APPROVED` | **Therapist** | `PUT /rate-change/{id}/approve`. Names the new rate. | `RATE_CHANGE` / request id |
-| `RATE_CHANGE_REJECTED` | **Therapist** | `PUT /rate-change/{id}/reject`. Carries admin notes. | `RATE_CHANGE` / request id |
-| `LEAVE_APPROVED` | **Therapist** | `PUT /availability/block-requests/{id}/approve`. Names the date span. | `LEAVE` / request id |
-| `LEAVE_REJECTED` | **Therapist** | `PUT /availability/block-requests/{id}/reject`. | `LEAVE` / request id |
+| `type` | Category | Recipient | Raised when | `refType` / `refId` |
+|---|---|---|---|---|
+| `APPLICATION_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /admin/therapists/{id}/approve`, or `PUT /admin/verifications/{id}` with status `Verified`. | `THERAPIST` / therapist id |
+| `APPLICATION_REJECTED` | `ACCOUNT` | **Therapist** | The rejection equivalents of the above. Carries the admin's note. | `THERAPIST` / therapist id |
+| `RATE_CHANGE_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /rate-change/{id}/approve`. Names the new rate. | `RATE_CHANGE` / request id |
+| `RATE_CHANGE_REJECTED` | `ACCOUNT` | **Therapist** | `PUT /rate-change/{id}/reject`. Carries admin notes. | `RATE_CHANGE` / request id |
+| `LEAVE_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/approve`. Names the date span. | `LEAVE` / request id |
+| `LEAVE_REJECTED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/reject`. | `LEAVE` / request id |
 
 > **Visibility caveat.** A therapist whose account is not `APPROVED` cannot
 > authenticate (`get_current_user` rejects them), so `APPLICATION_REJECTED` is
@@ -113,17 +116,17 @@ Notes:
 
 ### Care record
 
-| `type` | Recipient | Raised when | `refType` / `refId` |
-|---|---|---|---|
-| `REPORT_UPLOADED` | **Patient** | `POST /reports` (multipart) files a report or exercise plan for them. Names the therapist and the report title. | `REPORT` / report id |
+| `type` | Category | Recipient | Raised when | `refType` / `refId` |
+|---|---|---|---|---|
+| `REPORT_UPLOADED` | `ACCOUNT` | **Patient** | `POST /reports` (multipart) files a report or exercise plan for them. Names the therapist and the report title. | `REPORT` / report id |
 
 ### Rewards
 
-| `type` | Recipient | Raised when | `refType` / `refId` |
-|---|---|---|---|
-| `REFERRAL_JOINED` | **Referrer** | `POST /auth/signup` with a valid referral code attributes a new user to them. | `REFERRAL` / the **new user's** id |
-| `REFERRAL_REWARDED` | **Referrer** (and referee, if `referralAwardsBothSides` is on) | A referred patient's first session is completed and the ledger pays out. | `REFERRAL` / the **PointTransaction** id |
-| `POINTS_MATURED` | **Owner of the points** | Held points clear their hold and become spendable. Maturation happens lazily on a balance read. | `POINTS` / *none* |
+| `type` | Category | Recipient | Raised when | `refType` / `refId` |
+|---|---|---|---|---|
+| `REFERRAL_JOINED` | `REWARDS` | **Referrer** | `POST /auth/signup` with a valid referral code attributes a new user to them. | `REFERRAL` / the **new user's** id |
+| `REFERRAL_REWARDED` | `REWARDS` | **Referrer** (and referee, if `referralAwardsBothSides` is on) | A referred patient's first session is completed and the ledger pays out. | `REFERRAL` / the **PointTransaction** id |
+| `POINTS_MATURED` | `REWARDS` | **Owner of the points** | Held points clear their hold and become spendable. Maturation happens lazily on a balance read. | `POINTS` / *none* |
 
 ## Idempotency
 
@@ -155,6 +158,10 @@ FastAPI `BackgroundTasks`. The one exception is `DELETE /sessions/{id}`, where
 the producer runs inline *before* the row is deleted — a background task would
 find nothing left to describe. It is still swallowed, so the delete cannot
 fail because of it.
+
+A push is sent after the feed row is written, off the response path, and its
+failure never reaches the caller either. See
+[push_notifications.md](push_notifications.md).
 
 ## Not produced (and why)
 
