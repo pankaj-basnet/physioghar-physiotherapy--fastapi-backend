@@ -215,7 +215,9 @@ ahead gets its confirmation and then the `1H` reminder.
 app lifespan (after the database connects, stopped on shutdown). It runs
 `run_reminder_pass` (`app/services/reminders.py`) every 60 seconds, starting
 immediately. A pass that raises is logged and the loop continues.
-`REMINDERS_ENABLED=false` keeps it from starting.
+`REMINDERS_ENABLED=false` keeps it from starting. The loop lives inside the API
+process, so reminders need an API process that is always on: a host that puts
+the service to sleep when idle misses the windows it sleeps through.
 
 **Claim table.** A pass loads `SCHEDULED` sessions dated today and tomorrow in
 one query and works out which are due. It reads the claims that already exist
