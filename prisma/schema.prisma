@@ -311,6 +311,7 @@ model Session {
   updatedAt       DateTime      @updatedAt
 
   review Review?
+  reminders SessionReminder[]
 
   @@index([patientId])
   @@index([therapistId])
@@ -480,6 +481,23 @@ model DeviceToken {
   createdAt  DateTime @default(now())
 
   @@index([userId])
+}
+
+/// One reminder claimed for one visit slot. The row is the claim: inserting it
+/// first, and treating a unique violation as "already sent", is what stops two
+/// API processes (or a restart) from reminding twice. `slotKey` is the slot's
+/// date and time, so a rescheduled visit is reminded afresh.
+model SessionReminder {
+  id        String   @id @default(cuid())
+  sessionId String
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// "H24" or "H1".
+  kind      String
+  slotKey   String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, kind, slotKey])
+  @@index([createdAt])
 }
 
 /// A category of push the user has a say in. A missing row means on; locked

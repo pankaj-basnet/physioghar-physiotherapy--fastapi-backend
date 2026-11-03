@@ -798,6 +798,37 @@ async def notify_session_status_change(
     # begun, which is worth a line in their feed.
 
 
+# ── Reminders ──────────────────────────────────────────────────────────────
+
+
+async def notify_session_reminder(
+    db: Prisma, session_id: str, type: NotificationType
+) -> None:
+    """Remind both sides of a visit that it is coming up.
+
+    Not `notify_once`: the caller (`reminders.py`) has already claimed this
+    reminder for this slot, and a rescheduled visit is reminded again.
+    """
+    ctx = await _session_context(db, session_id)
+    if not ctx:
+        return
+
+    for user_id, audience in (
+        (ctx.patient_user_id, Audience.PATIENT),
+        (ctx.therapist_user_id, Audience.THERAPIST),
+    ):
+        await _announce(
+            db,
+            user_id,
+            type=type,
+            audience=audience,
+            values=ctx.values,
+            ref_type=RefType.SESSION,
+            ref_id=session_id,
+            once=False,
+        )
+
+
 # ── Money ──────────────────────────────────────────────────────────────────
 
 
