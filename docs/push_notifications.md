@@ -119,7 +119,9 @@ renders as an empty string and the gap around it closes to one space. Spaces
 inside a value are never changed.
 Substitution is a plain whole-token replace, never `str.format`. Only the names
 listed for the type are allowed; saving anything else is a `422`
-`{"detail": {"message": "...", "unknownPlaceholders": ["x"]}}`. A `{` or `}`
+`{"detail": {"message": "...", "unknownPlaceholders": ["x"]}}` (the API's usual
+error envelope `success`, `message`, `requestId`, `timestamp` is sent alongside,
+with `message` repeated at the top level). A `{` or `}`
 that is not part of a plain `{name}` token (`{ when }`, `{when`, a stray `}`) is
 also a `422`: the offending fragment is in `message` and `unknownPlaceholders`
 is empty. Some values are
