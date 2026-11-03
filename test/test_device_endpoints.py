@@ -167,7 +167,7 @@ class TestPurge:
         mock_db.devicetoken.delete_many.assert_not_awaited()
 
     @patch("app.routers.auth.verify_password", return_value=True)
-    def test_change_password_deletes_the_users_devices(
+    def test_change_password_keeps_the_users_devices(
         self, _verify, patient_client, mock_db
     ):
         mock_db.user.update.return_value = MOCK_PATIENT
@@ -178,9 +178,7 @@ class TestPurge:
         )
 
         assert response.status_code == 204
-        mock_db.devicetoken.delete_many.assert_awaited_once_with(
-            where={"userId": MOCK_PATIENT.id}
-        )
+        mock_db.devicetoken.delete_many.assert_not_awaited()
 
     @patch("app.routers.auth.verify_password", return_value=False)
     def test_a_rejected_password_change_keeps_devices(

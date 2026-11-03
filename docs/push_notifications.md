@@ -44,9 +44,11 @@ All need a Bearer token. `ADMIN` gets `403`.
 A user keeps at most 10 devices: registering another deletes the one with the
 oldest `lastSeenAt`.
 
-A user's tokens are all deleted on `POST /auth/logout-all` and when the
-password is changed (`/auth/change-password`, `/auth/reset-password`).
-`POST /auth/logout` leaves them alone: the app unregisters its own token first.
+A user's tokens are all deleted on `POST /auth/logout-all` and on a password
+reset (`/auth/reset-password`). `POST /auth/logout` leaves them alone: the app
+unregisters its own token first. `/auth/change-password` leaves them alone too:
+it keeps every session alive, so purging would silently stop push on the phone
+in use.
 
 ## Preferences
 

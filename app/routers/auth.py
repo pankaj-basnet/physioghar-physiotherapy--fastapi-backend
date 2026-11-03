@@ -403,7 +403,6 @@ async def change_password(
         current_user.id,
         {"password": hash_password(data.new_password), "mustChangePassword": False},
     )
-    await delete_user_devices(db, current_user.id)
 
 
 @router.post("/delete-account", status_code=status.HTTP_204_NO_CONTENT)
