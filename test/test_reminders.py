@@ -67,7 +67,7 @@ class TestDueKind:
         assert due_kind(visit, datetime(2026, 11, 4, 23, 20)) is H1
         assert due_kind(visit, datetime(2026, 11, 4, 23, 45)) is None
 
-    def test_a_visit_booked_inside_the_window_gets_only_the_later_reminder(self):
+    def test_a_visit_five_hours_out_waits_for_its_one_hour_window(self):
         visit = NOW + timedelta(hours=5)
 
         assert due_kind(visit, NOW) is None
@@ -251,6 +251,23 @@ class TestRunReminderPass:
         await run_reminder_pass(mock_db, now=NOW)
 
         mock_db.sessionreminder.find_many.assert_not_awaited()
+
+    async def test_a_visit_first_seen_inside_a_window_is_reminded_on_the_next_pass(
+        self, mock_db, notify
+    ):
+        booked_inside_the_h24_window = _session(
+            day=datetime(2026, 11, 5), time="09:30"
+        )
+        mock_db.session.find_many.return_value = []
+        assert await run_reminder_pass(mock_db, now=NOW - timedelta(minutes=1)) == 0
+
+        mock_db.session.find_many.return_value = [booked_inside_the_h24_window]
+        sent = await run_reminder_pass(mock_db, now=NOW)
+
+        assert sent == 1
+        notify.assert_awaited_once_with(
+            mock_db, "session-1", NotificationType.SESSION_REMINDER_24H
+        )
 
     async def test_a_rescheduled_visit_is_reminded_again(self, mock_db, notify):
         claimed = set()

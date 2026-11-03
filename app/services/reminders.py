@@ -15,8 +15,10 @@ already did. That insert is the only lock, so any number of API processes can
 run the pass and a restart cannot repeat a reminder. The cost of claiming first is that a failure after the claim loses
 that reminder rather than repeating it.
 
-A visit booked inside a window simply gets the later reminders only. Moving a
-visit changes its `slotKey`, so the new slot is reminded afresh.
+A visit first seen inside a window is reminded on the next pass, however late in
+the window it was booked, so a visit booked 45 minutes ahead gets its booking
+confirmation and then the 1H reminder. Moving a visit changes its `slotKey`, so
+the new slot is reminded afresh.
 """
 
 import logging

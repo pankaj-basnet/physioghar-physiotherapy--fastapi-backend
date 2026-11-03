@@ -207,8 +207,9 @@ the feed and pushed through the normal path (templates, preferences, category
 Times are the visit's slot on the Nepal wall clock (`app/clock.py`). Only
 `SCHEDULED` sessions qualify: not `PENDING_HOLD`, `CANCELLED`, `IN_PROGRESS`,
 `COMPLETED`, nor ones with a pending `RESCHEDULE_REQUESTED` or
-`DECLINE_REQUESTED`. A visit booked inside a window gets only the later
-reminder(s).
+`DECLINE_REQUESTED`. A visit first seen inside a window is reminded on
+the next pass, however late in the window it was booked: one booked 45 minutes
+ahead gets its confirmation and then the `1H` reminder.
 
 **Scheduler.** `app/services/reminder_scheduler.py` starts an asyncio task in the
 app lifespan (after the database connects, stopped on shutdown). It runs
