@@ -4,7 +4,7 @@ import threading
 
 import anyio.to_thread
 import firebase_admin
-from firebase_admin import credentials, exceptions, messaging
+from firebase_admin import credentials, messaging
 
 from app.services.push.base import PushMessage, PushProvider, PushResult, token_hint
 
@@ -12,12 +12,12 @@ logger = logging.getLogger(__name__)
 
 _APP_NAME = "pvc-push"
 
-# FCM error codes that mean this token is dead. INVALID_ARGUMENT is on the
-# list because FCM answers it for a malformed or foreign registration token.
+# FCM error codes that mean this token is dead. INVALID_ARGUMENT is left out:
+# FCM answers it for a bad payload as well as a bad token, and one bad payload
+# must not wipe every user's device registration.
 _DEAD_TOKEN_ERRORS = (
     messaging.UnregisteredError,
     messaging.SenderIdMismatchError,
-    exceptions.InvalidArgumentError,
 )
 
 

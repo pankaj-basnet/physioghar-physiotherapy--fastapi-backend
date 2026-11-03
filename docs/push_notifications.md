@@ -86,8 +86,9 @@ without Firebase and a bad key only costs the pushes.
   failure.
 - `push_notification` never raises. Provider errors, timeouts and database
   errors are logged and dropped; one failing device does not stop the others.
-- Dead tokens (`UNREGISTERED`, `INVALID_ARGUMENT`, `SENDER_ID_MISMATCH`) are
-  deleted. Quota, network and server errors keep the token.
+- Dead tokens (`UNREGISTERED`, `SENDER_ID_MISMATCH`) are deleted. Quota,
+  network, server and `INVALID_ARGUMENT` errors keep the token (FCM uses
+  `INVALID_ARGUMENT` for bad payloads too).
 - Logs carry at most the first 8 characters of a token, never credentials.
 - Delivery is best effort: there is no retry or queue. A push lost while the
   API restarts is still in the in-app feed.

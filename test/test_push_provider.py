@@ -107,7 +107,6 @@ class TestFcmSend:
         [
             messaging.UnregisteredError("gone"),
             messaging.SenderIdMismatchError("other project"),
-            exceptions.InvalidArgumentError("bad token"),
         ],
     )
     async def test_dead_token_errors_are_reported_as_invalid_token(self, error):
@@ -124,6 +123,7 @@ class TestFcmSend:
         "error",
         [
             exceptions.UnavailableError("fcm down"),
+            exceptions.InvalidArgumentError("bad token or bad payload"),
             messaging.QuotaExceededError("slow down"),
             RuntimeError("boom"),
         ],
