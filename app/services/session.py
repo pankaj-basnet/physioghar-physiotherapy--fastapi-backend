@@ -316,7 +316,9 @@ async def update_session(db: Prisma, session_id: str, data: dict):
 
 
 async def delete_session(db: Prisma, session_id: str):
-    await db.session.delete(where={"id": session_id})
+    await db.session.update(
+        where={"id": session_id}, 
+        data={"status": "CANCELLED"})
 
 
 # ─── Visit timer: start, end, and the one that is running now ────────────────
