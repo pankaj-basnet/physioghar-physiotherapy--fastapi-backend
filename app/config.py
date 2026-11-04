@@ -42,10 +42,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("PORT", "BACKEND_PORT"),
     )
     uvicorn_reload: bool = True
-    root_path:str = Field(
-        default="",
-        validation_alias=AliasChoices("ROOT_PATH","ROOTPATH")
-    )
+    
     redis_url: str = "redis://localhost:6379/0"
     rate_limit_enabled: bool = True
     rate_limit_default_limit: int = 100
