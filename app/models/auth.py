@@ -34,12 +34,13 @@ class VerificationDoc(BaseModel):
 
 
 class SignupRequest(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=30)
     email: EmailStr
     password: str | None = None
     role: Literal["PATIENT", "THERAPIST"] = "PATIENT"
     city: str | None = None
     phone: str | None = None
+    dob: str | None = None
     specialty: str | None = None
     # Code the new user typed, or that arrived on a referral link.
     referralCode: str | None = Field(default=None, max_length=32)
@@ -58,6 +59,26 @@ class SignupRequest(BaseModel):
         if value is None or value == "":
             return value
         return validate_password_strength(value)
+
+
+    ## -------- Validator for the name field--------
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str:
+        if v is None:
+            raise ValueError("Name is required")
+
+        if len(v.strip()) == 0:
+            raise ValueError("Name cannot be empty")
+
+        if len(v) > 30:
+            raise ValueError("Name must be 30 characters or less")
+
+        if not all(ch.isalpha() or ch.isspace() for ch in v):
+            raise ValueError("Name must contain only letters and spaces")
+
+        return v.strip()
+
 
 
 class LoginRequest(BaseModel):
@@ -88,7 +109,7 @@ class UserResponse(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=30)
     city: str | None = None
     phone: str | None = None
     specialty: str | None = None

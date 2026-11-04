@@ -84,6 +84,8 @@ model User {
   email         String     @unique
   password      String
   role          Role       @default(PATIENT)
+  gender        String?
+  dob           DateTime?
   city          String?
   phone         String?
   condition     String?
@@ -292,6 +294,7 @@ model Session {
   landmark        String?
   fee             Float
   notes           String?
+  healthCondition String?
   /// When the therapist actually began the visit (a UTC instant), written once
   /// by POST /sessions/{id}/start. Null until then, and null for every row that
   /// existed before the timer shipped.

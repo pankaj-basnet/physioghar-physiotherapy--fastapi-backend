@@ -13,6 +13,7 @@ class SessionCreate(VisitLocation):
     fee: float = Field(ge=0, le=1000000)
     familyMemberId: str | None = Field(default=None, max_length=64)
     notes: str | None = Field(default=None, max_length=2000)
+    healthCondition: str | None = Field(default=None, max_length=2000)
 
 
 class SessionUpdate(BaseModel):
@@ -20,6 +21,7 @@ class SessionUpdate(BaseModel):
     date: datetime | None = None
     time: str | None = Field(default=None, max_length=10)
     notes: str | None = Field(default=None, max_length=2000)
+    healthCondition: str | None = Field(default=None, max_length=2000)
 
 
 class SessionResponse(BaseModel):
@@ -54,6 +56,7 @@ class SessionResponse(BaseModel):
     landmark: str | None = None
     fee: float
     notes: str | None = None
+    healthCondition: str | None = None
     # The visit's timer. `startedAt`/`endedAt` are UTC instants (render them in
     # Nepal time); `durationMinutes` is the actual length once it has ended.
     # `plannedMinutes` is the booked slot length snapshotted at start, shown as
