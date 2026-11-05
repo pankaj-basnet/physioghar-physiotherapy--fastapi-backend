@@ -18,10 +18,16 @@ from app.rate_limit.access_list import AccessListManager
 from app.rate_limit.log import log_startup
 from app.rate_limit.metrics import MetricsCollector
 from app.rate_limit.middleware import RateLimitMiddleware
+from app.services.push.dispatch import drain_pending
+from app.services.reminder_scheduler import (
+    start_reminder_scheduler,
+    stop_reminder_scheduler,
+)
 
 from app.routers import (
     admin_router,
     admin_extras_router,
+    admin_notification_templates_router,
     auth_router,
     availability_router,
     cart_router,
@@ -57,6 +63,8 @@ async def lifespan(app: FastAPI):
     await db.connect()
     logger.info("database connected")
 
+    start_reminder_scheduler()
+
     if settings.rate_limit_enabled:
         config = build_config(
             enabled=True,
@@ -87,6 +95,8 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("application shutting down")
+    await stop_reminder_scheduler()
+    await drain_pending()
     if _limiter:
         await _limiter.storage.disconnect()
     await db.disconnect()
@@ -139,6 +149,7 @@ app.include_router(cart_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(admin_extras_router, prefix="/api/v1")
+app.include_router(admin_notification_templates_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(uploads_router, prefix="/api/v1")
 app.include_router(reviews_router, prefix="/api/v1")

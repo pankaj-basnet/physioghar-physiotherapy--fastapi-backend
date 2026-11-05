@@ -127,6 +127,8 @@ model User {
   refunds     Refund[]     @relation("PatientRefunds")
   activityLogs ActivityLog[]
   notifications Notification[]
+  deviceTokens  DeviceToken[]
+  notificationPreferences NotificationPreference[]
 
   @@index([role])
   @@index([status])
@@ -322,6 +324,7 @@ model Session {
   updatedAt       DateTime      @updatedAt
 
   review Review?
+  reminders SessionReminder[]
 
   @@index([patientId])
   @@index([therapistId])
@@ -586,6 +589,82 @@ model Notification {
 
   @@index([userId, createdAt])
   @@index([userId, readAt])
+}
+
+model DeviceToken {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// FCM registration token. Unique: a token belongs to exactly one account,
+  /// and is re-assigned when another user signs in on the same device.
+  token      String   @unique
+  platform   String
+  locale     String   @default("en")
+  appVersion String?
+
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// One reminder claimed for one visit slot. The row is the claim: inserting it
+/// first, and treating a unique violation as "already sent", is what stops two
+/// API processes (or a restart) from reminding twice. `slotKey` is the slot's
+/// date and time, so a rescheduled visit is reminded afresh.
+model SessionReminder {
+  id        String   @id @default(cuid())
+  sessionId String
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// "H24" or "H1".
+  kind      String
+  slotKey   String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, kind, slotKey])
+  @@index([createdAt])
+}
+
+/// A category of push the user has a say in. A missing row means on; locked
+/// categories are never stored (see `notification_preferences.py`).
+model NotificationPreference {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category  String
+  push      Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, category])
+}
+
+/// Admin override of one notification's copy. Defaults live in code
+/// (`notification_templates.py`); a row here wins for its locale.
+model NotificationTemplate {
+  id          String   @id @default(cuid())
+  type        String
+  audience    String
+  locale      String
+  title       String
+  body        String
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([type, audience, locale])
+}
+
+/// Per-type push switch. When `pushEnabled` is false the in-app feed row is
+/// still written; only the push is skipped.
+model NotificationTypeSetting {
+  id          String   @id @default(cuid())
+  type        String
+  audience    String
+  pushEnabled Boolean  @default(true)
+  updatedAt   DateTime @updatedAt
+
+  @@unique([type, audience])
 }
 
 model Setting {

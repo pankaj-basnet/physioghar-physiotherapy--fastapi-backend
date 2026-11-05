@@ -25,6 +25,7 @@ from app import (
     create_access_token,
     create_therapist_signup,
     create_user,
+    delete_user_devices,
     find_or_create_google_user,
     generate_referral_code,
     notify_referral_joined,
@@ -413,6 +414,7 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
             "hasPassword": True,
         },
     )
+    await delete_user_devices(db, existing.id)
 
 
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
@@ -474,6 +476,7 @@ async def logout_all_devices(
     db: Prisma = Depends(get_db),
 ):
     await bump_token_version(db, current_user.id)
+    await delete_user_devices(db, current_user.id)
     return None
 
 

@@ -15,8 +15,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
 from app import get_admin_user, get_current_user, get_db
+from app.services.notification_template_store import invalidate_cache
 from app.routers import (
     admin_extras_router,
+    admin_notification_templates_router,
     admin_router,
     availability_router,
     notifications_router,
@@ -66,6 +68,7 @@ _test_app.include_router(coverage_router, prefix="/api/v1")
 _test_app.include_router(earnings_router, prefix="/api/v1")
 _test_app.include_router(settings_router, prefix="/api/v1")
 _test_app.include_router(admin_extras_router, prefix="/api/v1")
+_test_app.include_router(admin_notification_templates_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")
@@ -244,7 +247,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "pointtransaction", "clinic", "therapistservicearea", "setting", "paymentattempt", "paymentevent", "refundtransaction", "paymentauditlog"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting"]
 METHODS = [
     "find_unique",
     "find_many",
@@ -255,6 +258,7 @@ METHODS = [
     "delete",
     "delete_many",
     "count",
+    "upsert",
 ]
 
 
@@ -269,6 +273,14 @@ def _make_table_mock():
     tbl.find_first.return_value = None
     tbl.count.return_value = 0
     return tbl
+
+
+@pytest.fixture(autouse=True)
+def _fresh_template_cache():
+    """Copy overrides are cached per process; no test may see another's."""
+    invalidate_cache()
+    yield
+    invalidate_cache()
 
 
 @pytest.fixture

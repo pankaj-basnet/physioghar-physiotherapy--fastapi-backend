@@ -13,7 +13,13 @@ from app.logging_config import logger
 from app.middleware import request_id_var
 
 
-def _error_response(status: int, message: str, errors: list | None = None, exc: Exception | None = None) -> JSONResponse:
+def _error_response(
+    status: int,
+    message: str,
+    errors: list | None = None,
+    detail: dict | None = None,
+    exc: Exception | None = None,
+) -> JSONResponse:
     body: dict = {
         "success": False,
         "message": message,
@@ -22,12 +28,19 @@ def _error_response(status: int, message: str, errors: list | None = None, exc: 
     }
     if errors:
         body["errors"] = errors
+    if detail is not None:
+        body["detail"] = detail
     return JSONResponse(status_code=status, content=body)
 
 
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if isinstance(exc.detail, dict):
+            # A structured detail (e.g. `unknownPlaceholders`) is part of the
+            # endpoint's contract, so it travels intact next to the message.
+            message = str(exc.detail.get("message", exc.detail))
+            return _error_response(exc.status_code, message, detail=exc.detail)
         return _error_response(exc.status_code, str(exc.detail))
 
     @app.exception_handler(RequestValidationError)
