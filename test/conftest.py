@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
-from app import get_admin_user, get_current_user, get_db
+from app import get_admin_user, get_current_user, get_current_user_lenient, get_db
 from app.services.notification_template_store import invalidate_cache
 from app.routers import (
     admin_extras_router,
@@ -302,8 +302,10 @@ def client(mock_db):
 @pytest.fixture
 def patient_client(client):
     _test_app.dependency_overrides[get_current_user] = lambda: MOCK_PATIENT
+    _test_app.dependency_overrides[get_current_user_lenient] = lambda: MOCK_PATIENT
     yield client
     _test_app.dependency_overrides.pop(get_current_user, None)
+    _test_app.dependency_overrides.pop(get_current_user_lenient, None)
 
 
 @pytest.fixture

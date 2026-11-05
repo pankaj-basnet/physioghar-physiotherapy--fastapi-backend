@@ -282,14 +282,11 @@ async def signup(
         await create_therapist_signup(db, user, payload)
 
     # Therapist applications require admin approval before they can log in to
-    # normal pages, but they need a token to complete onboarding.
+    # normal pages, so no access token is issued at signup.
     if role_val == "THERAPIST":
         background_tasks.add_task(send_application_received_email, user.email, user.name)
-        token = create_access_token(
-        user.id, role=user.role, token_version=user.tokenVersion or 0
-    )
         return TokenResponse(
-            access_token=token,
+            access_token=None,
             user=await _user_with_photo(db, user),
         )
 
