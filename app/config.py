@@ -70,6 +70,17 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
 
+    # --- Push notifications (Firebase Cloud Messaging) ---
+    # Service-account key as a JSON string, or a path to the key file. With
+    # neither set, pushes are logged at debug level and dropped.
+    firebase_credentials_json: str = ""
+    firebase_credentials_file: str = ""
+    push_enabled: bool = True
+
+    # Visit reminders (24 hours and 1 hour before a visit). The loop runs inside
+    # the API process; turn it off for dev and test environments.
+    reminders_enabled: bool = True
+
     upload_dir: str = "./Upload"
 
     # Public base URL of the Next.js frontend — used to build payment gateway
