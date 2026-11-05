@@ -383,7 +383,11 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
     await update_user(
         db,
         existing.id,
-        {"password": hash_password(data.new_password), "mustChangePassword": False},
+        {
+            "password": hash_password(data.new_password),
+            "mustChangePassword": False,
+            "hasPassword": True,
+        },
     )
 
 
@@ -393,15 +397,25 @@ async def change_password(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    if not verify_password(data.current_password, current_user.password):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect",
-        )
+    # A Google-created account's stored password is a random secret the user
+    # never saw, so there is no current password to ask for: the bearer token
+    # is the proof of identity for setting the first one.
+    if getattr(current_user, "hasPassword", True):
+        if not data.current_password or not verify_password(
+            data.current_password, current_user.password
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current password is incorrect",
+            )
     await update_user(
         db,
         current_user.id,
-        {"password": hash_password(data.new_password), "mustChangePassword": False},
+        {
+            "password": hash_password(data.new_password),
+            "mustChangePassword": False,
+            "hasPassword": True,
+        },
     )
 
 

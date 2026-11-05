@@ -7,18 +7,22 @@ from .gateway import (
 
 
 class ManualGateway(PaymentGateway):
-    """Cash-on-visit (and every off-gateway method). Booking is immediately final.
+    """Cash on visit -- the only off-gateway method that is still payable.
 
-    The anti-fraud invariant still holds: for manual methods the "verification"
-    is the transaction literally not happening in a gateway — the session is
-    marked paid on completion of the visit, and this path is only used for the
-    legacy immediate-completion behaviour (cash / card / third-party mocks).
+    No money moves through a gateway, so nothing here can prove a payment.
+    Cash is settled by the visit being completed (cash_payments.py), or by an
+    admin; `verify` is reachable only through the admin-only confirm path.
+    Refunds of cash are handed back in person and recorded by an admin.
     """
 
     name = "manual"
 
-    async def initiate(self, db, payment, payload: dict) -> GatewayInitiation:
+    async def initiate(
+        self, db, payment, payload: dict, *, request_ref: str | None = None
+    ) -> GatewayInitiation:
         return GatewayInitiation(type="manual")
 
-    async def verify(self, db, payment, params: dict) -> GatewayVerification:
+    async def verify(
+        self, db, payment, params: dict, *, expected_ref: str | None = None
+    ) -> GatewayVerification:
         return GatewayVerification(COMPLETED, ref="CASH")

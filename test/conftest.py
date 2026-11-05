@@ -244,7 +244,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "pointtransaction", "clinic", "therapistservicearea", "setting"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "pointtransaction", "clinic", "therapistservicearea", "setting", "paymentattempt", "paymentevent", "refundtransaction", "paymentauditlog"]
 METHODS = [
     "find_unique",
     "find_many",
@@ -262,6 +262,12 @@ def _make_table_mock():
     tbl = MagicMock()
     for m in METHODS:
         setattr(tbl, m, AsyncMock())
+    # Prisma's update_many returns the number of rows it changed. The payment
+    # state machine compares-and-sets with it, so the default is "one row".
+    tbl.update_many.return_value = 1
+    # Lookups that find nothing by default; tests set what they need.
+    tbl.find_first.return_value = None
+    tbl.count.return_value = 0
     return tbl
 
 

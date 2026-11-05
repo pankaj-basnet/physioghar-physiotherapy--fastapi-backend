@@ -114,12 +114,12 @@ async def list_admin_payments(
             "userId": p.userId,
             "userName": user.name if user else "Unknown",
             "userEmail": user.email if user else "",
-            "amount": p.amount,
+            "amount": float(p.amount or 0),
             "method": p.method or "",
             "status": p.status,
             "currency": p.currency or "NPR",
             "sessionId": p.sessionId,
-            "platformFee": p.platformFee or 0,
+            "platformFee": float(p.platformFee or 0),
             "paymentType": p.paymentType or "",
             "createdAt": p.createdAt.isoformat() if p.createdAt else "",
             "therapistId": therapist_id,
@@ -137,7 +137,7 @@ async def admin_payment_stats(
 
     total_payments = await db.payment.count()
     all_completed = await db.payment.find_many(where={"status": "COMPLETED"})
-    total_amount = sum(p.amount for p in all_completed)
+    total_amount = sum(float(p.amount or 0) for p in all_completed)
 
     month_count = await db.payment.count(
         where={"createdAt": {"gte": month_start.replace(tzinfo=None)}}
@@ -148,7 +148,7 @@ async def admin_payment_stats(
             "createdAt": {"gte": month_start.replace(tzinfo=None)},
         }
     )
-    month_amount = sum(p.amount for p in month_completed)
+    month_amount = sum(float(p.amount or 0) for p in month_completed)
 
     return {
         "totalPayments": total_payments,
@@ -165,33 +165,59 @@ async def update_admin_payment(
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
+    """Admin edit of a payment. Status changes go through the state machine
+    (and are audited); the amount of captured money cannot be rewritten."""
+    from app.services.payments.money import quantize
+    from app.services.payments.state import (
+        ALL_STATUSES, CAPTURED_STATUSES, InvalidTransition, status_of, transition_payment,
+    )
+
     existing = await db.payment.find_unique(where={"id": payment_id})
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    update_fields = {}
-    for key in ("status", "method", "amount"):
-        if key in data and data[key] is not None:
-            update_fields[key] = data[key]
-    if "status" in update_fields:
+
+    other_fields = {}
+    if data.get("method") is not None:
+        other_fields["method"] = data["method"]
+    if data.get("amount") is not None:
+        if status_of(existing) in CAPTURED_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The amount of a settled payment cannot be changed; refund it instead.",
+            )
+        try:
+            other_fields["amount"] = quantize(data["amount"])
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid amount")
+
+    updated = existing
+    if data.get("status") is not None:
         # The web's "Paid"/"Refunded" used to be stored verbatim, and a payment
         # whose status is not "COMPLETED" drops out of every revenue sum.
         aliases = {"PAID": "COMPLETED", "REFUND": "REFUNDED"}
-        value = str(update_fields["status"]).upper()
+        value = str(data["status"]).upper()
         value = aliases.get(value, value)
-        if value not in {"PENDING", "COMPLETED", "FAILED", "CANCELLED", "REFUNDED"}:
+        if value not in ALL_STATUSES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="status must be PENDING, COMPLETED, FAILED, CANCELLED or REFUNDED",
+                detail="status must be one of " + ", ".join(ALL_STATUSES),
             )
-        update_fields["status"] = value
-    if not update_fields:
+        try:
+            updated, _changed = await transition_payment(
+                db, existing, value, source="admin", actor_id=_.id,
+                detail=str(data.get("reason") or "admin payment edit")[:300],
+            )
+        except InvalidTransition as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if other_fields:
+        updated = await db.payment.update(where={"id": payment_id}, data=other_fields)
+    if updated is existing and not other_fields:
         return {"id": existing.id, "status": existing.status}
-    updated = await db.payment.update(where={"id": payment_id}, data=update_fields)
     await log_admin_activity(
         db, _.id, "UPDATE_PAYMENT", "Payment", payment_id,
-        {"status": updated.status, "amount": updated.amount},
+        {"status": updated.status, "amount": float(updated.amount or 0)},
     )
-    return {"id": updated.id, "status": updated.status, "amount": updated.amount}
+    return {"id": updated.id, "status": updated.status, "amount": float(updated.amount or 0)}
 
 
 @router.delete("/payments/{payment_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -200,10 +226,23 @@ async def delete_admin_payment(
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
+    """Delete a payment that never captured money. Captured payments are a
+    financial record: they can be refunded, never deleted."""
+    from app.services.payments.state import CAPTURED_STATUSES, status_of
+
     existing = await db.payment.find_unique(where={"id": payment_id})
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    if status_of(existing) in CAPTURED_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A settled payment cannot be deleted; refund it instead.",
+        )
     await db.payment.delete(where={"id": payment_id})
+    await log_admin_activity(
+        db, _.id, "DELETE_PAYMENT", "Payment", payment_id,
+        {"status": existing.status, "amount": float(existing.amount or 0)},
+    )
 
 
 # ── Payouts (derived from completed sessions) ──
@@ -245,12 +284,14 @@ async def list_admin_payouts(
         else []
     )
     payment_method = {p.sessionId: (p.method or "") for p in payments}
+    # A visit whose money went back to the patient earns the therapist nothing.
+    refunded = {p.sessionId for p in payments if str(p.status) == "REFUNDED"}
 
     monthly: dict = defaultdict(
         lambda: {"earnings": 0.0, "sessions": 0, "methods": set(), "therapist": ""}
     )
     for s in sessions:
-        if not s.date:
+        if not s.date or s.id in refunded:
             continue
         month = s.date.strftime("%Y-%m")
         key = (s.therapistId, month)
@@ -838,9 +879,9 @@ async def admin_analytics_stats(
             continue
         created = p.createdAt.replace(tzinfo=timezone.utc)
         if created >= period_start:
-            revenue_mtd += p.amount or 0
+            revenue_mtd += float(p.amount or 0)
         elif prev_start <= created < period_start:
-            revenue_last += p.amount or 0
+            revenue_last += float(p.amount or 0)
 
     def _fmt_revenue(amount: float) -> str:
         if amount >= 100000:
@@ -986,7 +1027,7 @@ async def revenue_trend(
     monthly = defaultdict(float)
     for p in payments:
         key = to_nepal(p.createdAt).strftime("%Y-%m") if p.createdAt else "unknown"
-        monthly[key] += p.amount
+        monthly[key] += float(p.amount or 0)
 
     month_labels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 

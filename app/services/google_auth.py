@@ -126,8 +126,9 @@ async def find_or_create_google_user(
         "name": google_user.get("name") or email.split("@")[0],
         "email": email,
         # The account is accessed via Google/OTP; this secret is never shared.
-        # The user can set a real password through forgot-password.
+        # hasPassword=False lets the user set a real one from their settings.
         "password": hash_password(generate_temp_password(32)),
+        "hasPassword": False,
         "role": Role.PATIENT,
         "status": "APPROVED",
         "googleId": google_id,

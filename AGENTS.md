@@ -98,12 +98,15 @@ Three-layer: **routers → services → Prisma**
 - **Account linking**: lookup by `User.googleId` (Google `sub`, unique), then by email — first Google sign-in links `googleId`. An email already linked to a *different* `googleId` → **409**.
 - **Creation**: only PATIENT accounts (auto-APPROVED, referral attribution same as `/signup`). `role=THERAPIST` with no existing account → 400 (therapists use the application flow). Pending/rejected therapists → 403, like `/login`.
 
-### Payment gateways (eSewa / Khalti)
+### Payment gateways — see `docs/payments.md`
 
-- **Selection** (`app/services/payments/gateway.py`): `GATEWAY_METHODS = ("esewa", "khalti")`. Anything else (cash, card, connectips, …) falls back to the **manual** path — payment is `COMPLETED` immediately on booking. `connectips` stays manual until the NCHL rail (Phase 2) is implemented, else bookings would be left `PENDING` with no gateway. Legacy `imepay` values are aliased to `khalti` (`_METHOD_ALIASES`).
-- **Initiation**: `POST /payments/process` creates the session + payment (`PENDING` for gateway methods), then `gateway.initiate()` returns a `GatewayInitiation` (`type: "redirect" | "form" | "manual"`, url, signed `form_fields`). Missing credentials → `GatewayConfigError` → **HTTP 503** (never silently marks a booking as paid).
-- **Verification**: `POST /payments/{id}/confirm` calls `gateway.verify()`; a transition to `COMPLETED` logs the admin notification once. Idempotent (`already_completed`). Gateways live in `app/services/payments/{esewa,khalti,manual}.py` behind the `PaymentGateway` interface, registered in `registry.py` (uses `settings.ESEWA_SECRET_KEY`, `settings.KHALTI_SECRET_KEY`).
-- **Payment intent for gateways never comes from the browser** — the frontend webhook (`app/api/webhooks/payments/[vendor]/route.ts` on the Next.js side) triggers `confirm`; a plain `GET /payments/{id}/status` only polls the stored status.
+- **Payable methods** (`registry.is_payable_method`): cash, or a *configured* gateway (`esewa`, `khalti`). `fonepay` and `stripe` have registry slots but refuse everything (onboarding pending). card/paypal/googlepay/applepay/connectips resolve to `UnsupportedMethodGateway` and `/payments/process` answers **400** — they used to settle `COMPLETED` with nothing charged. `imepay` aliases to `khalti`.
+- **State machine** (`app/services/payments/state.py`): `Payment.status` changes only via `transition_payment()` (compare-and-set with `update_many` + `PaymentAuditLog`). Statuses: PENDING, COMPLETED, FAILED, CANCELLED, REFUND_PENDING, PARTIALLY_REFUNDED, REFUNDED. Captured payments can't be deleted or have their amount edited.
+- **Money is Decimal** (`money.py`, `numeric(12,2)` columns, `enable_experimental_decimal` in the Prisma generator). NPR gateway totals are whole rupees, rounded once at booking.
+- **Flow**: `/process` (optional `Idempotency-Key`) → `PaymentAttempt` via `service.start_attempt()` → gateway redirect → web route → public `POST /payments/callback/{provider}` → `PaymentEvent` persisted → provider verification → `service.process_verification()` (promotes the hold exactly once). `POST /payments/{id}/retry` = new attempt, same payment/hold. `/confirm` kept for old clients.
+- **Refunds** (`payments/refunds.py`): approving a linked refund starts execution (PROCESSING → COMPLETED/FAILED). Khalti via API; eSewa/cash are executed by hand then `mark-completed`. Capped at captured − refunded.
+- **Reconciliation**: `scripts/reconcile-payments.py` (cron) / `POST /payments/reconcile` (admin).
+- **Tests**: `test/test_payment_gateways.py` uses the stateful `test/payment_fakes.FakeDB`; conftest's mock tables default `update_many` to 1 (rows changed).
 
 ### Session statuses
 
@@ -176,6 +179,7 @@ All seed scripts (12 total):
 - `seed-referral-codes.py` — referral codes
 - `seed-patient-profiles.py` — patient profiles
 - `seed-refunds.py` — refund records
+- `reconcile-payments.py` — not a seed: re-checks unsettled gateway payments (run from cron)
 
 Docker prod entrypoint runs `seed-all.py` automatically.
 

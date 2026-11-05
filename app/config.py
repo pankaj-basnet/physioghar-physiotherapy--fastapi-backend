@@ -93,6 +93,24 @@ class Settings(BaseSettings):
     khalti_public_key: str = ""
     khalti_return_url: str = "http://localhost:3000/api/webhooks/payments/khalti"
 
+    # --- Payment Gateway: Fonepay — pending merchant onboarding ---
+    # The rail refuses every payment until the official integration ships;
+    # these are declared so a filled-in .env does not fail extra="forbid".
+    fonepay_env: str = "test"
+    fonepay_merchant_code: str = ""
+    fonepay_secret_key: str = ""
+    fonepay_return_url: str = "http://localhost:3000/api/webhooks/payments/fonepay"
+
+    # --- Payment Gateway: Stripe — pending merchant eligibility ---
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_success_url: str = "http://localhost:3000/book/confirmation"
+    stripe_cancel_url: str = "http://localhost:3000/book/confirmation?status=cancelled"
+
+    # Gateway payments still PENDING after this many minutes are re-checked
+    # with the provider by reconciliation.
+    payment_reconcile_after_minutes: int = 10
+
     # --- Payment Gateway: ConnectIPS (NCHL) — Phase 2 ---
     connectips_env: str = "uat"
     connectips_merchant_id: str = ""

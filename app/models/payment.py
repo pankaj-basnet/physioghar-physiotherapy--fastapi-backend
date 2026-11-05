@@ -31,6 +31,11 @@ class PaymentResponse(BaseModel):
     cardLast4: str | None = None
     walletMobile: str | None = None
     billingCountry: str | None = None
+    #: Which rail settles it ("esewa", "khalti", "manual"). Null on old rows.
+    provider: str | None = None
+    #: Refunds the provider has executed against this payment.
+    amountRefunded: float = 0
+    paidAt: datetime | None = None
     createdAt: datetime
     updatedAt: datetime
 
@@ -115,3 +120,8 @@ class PaymentConfirmRequest(BaseModel):
 class PaymentConfirmResponse(BaseModel):
     payment: PaymentResponse
     result: str
+
+
+class PaymentRetryResponse(BaseModel):
+    payment: PaymentResponse
+    initiation: GatewayInitiationResponse

@@ -107,6 +107,12 @@ from app.services.service_area import (
     update_service_area,
 )
 from app.models.session import SessionResponse
+from app.services.payments.refunds import (
+    RefundError,
+    execute_refund,
+    mark_refund_completed,
+    mark_refund_failed,
+)
 from app.models.refund import (
     AssignRequest,
     ManualCaseCreate,
@@ -116,6 +122,10 @@ from app.models.refund import (
     RefundResponse,
     RefundStatsResponse,
     RefundUpdate,
+    RefundCompleteRequest,
+    RefundExecutionResponse,
+    RefundFailRequest,
+    RefundTransactionResponse,
 )
 from app.services.refund import (
     assign_refund,
@@ -1262,7 +1272,21 @@ async def update_refund_by_id(
     db: Prisma = Depends(get_db),
 ):
     existing = await get_or_404(db, "refund", refund_id)
-    updated = await update_refund(db, refund_id, data.model_dump(exclude_none=True))
+    fields = data.model_dump(exclude_none=True)
+    # Approving a refund linked to a payment *starts* the refund: the case goes
+    # to PROCESSING and the provider is asked to return the money. It is only
+    # COMPLETED once the provider (or, for rails without a refund API, an
+    # admin) confirms it. Unlinked legacy cases keep the old APPROVED status.
+    execute = data.status == "Approved" and getattr(existing, "paymentId", None)
+    if execute:
+        fields.pop("status")
+    updated = await update_refund(db, refund_id, fields)
+    if execute:
+        try:
+            await execute_refund(db, refund_id, actor_id=current_user.id)
+        except RefundError as exc:
+            raise HTTPException(status_code=exc.code, detail=str(exc))
+        updated = await get_refund(db, refund_id)
     action = "UPDATE_REFUND"
     if data.status:
         if data.status == "Approved":
@@ -1290,6 +1314,77 @@ async def update_refund_by_id(
     return RefundResponse(**updated)
 
 
+async def _refund_execution(db, refund_id: str, action: str, admin_id: str, run) -> RefundExecutionResponse:
+    await get_or_404(db, "refund", refund_id)
+    try:
+        execution = await run()
+    except RefundError as exc:
+        raise HTTPException(status_code=exc.code, detail=str(exc))
+    await log_admin_activity(db, admin_id, action, "Refund", refund_id, {"status": execution.get("status")})
+    return RefundExecutionResponse(
+        refund=RefundResponse(**(await get_refund(db, refund_id))),
+        execution=execution,
+    )
+
+
+@router.post("/refunds/{refund_id}/execute", response_model=RefundExecutionResponse)
+async def execute_refund_by_id(
+    refund_id: str,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Send an approved (or failed) refund to the provider again."""
+    return await _refund_execution(
+        db, refund_id, "EXECUTE_REFUND", current_user.id,
+        lambda: execute_refund(db, refund_id, actor_id=current_user.id),
+    )
+
+
+@router.post("/refunds/{refund_id}/mark-completed", response_model=RefundExecutionResponse)
+async def mark_refund_completed_by_id(
+    refund_id: str,
+    body: RefundCompleteRequest,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Record that a refund in processing went through outside the API
+    (eSewa merchant panel, cash handed back, or a timed-out call checked by hand)."""
+    return await _refund_execution(
+        db, refund_id, "COMPLETE_REFUND", current_user.id,
+        lambda: mark_refund_completed(
+            db, refund_id, actor_id=current_user.id, provider_refund_id=body.providerRefundId
+        ),
+    )
+
+
+@router.post("/refunds/{refund_id}/mark-failed", response_model=RefundExecutionResponse)
+async def mark_refund_failed_by_id(
+    refund_id: str,
+    body: RefundFailRequest,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Record that a refund in processing did not go through; it can be retried."""
+    return await _refund_execution(
+        db, refund_id, "FAIL_REFUND", current_user.id,
+        lambda: mark_refund_failed(db, refund_id, actor_id=current_user.id, reason=body.reason),
+    )
+
+
+@router.get("/refunds/{refund_id}/transactions", response_model=list[RefundTransactionResponse])
+async def list_refund_transactions(
+    refund_id: str,
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Every provider execution of this refund case, newest first."""
+    await get_or_404(db, "refund", refund_id)
+    rows = await db.refundtransaction.find_many(
+        where={"refundId": refund_id}, order={"createdAt": "desc"}
+    )
+    return [RefundTransactionResponse.model_validate(r) for r in rows or []]
+
+
 @router.put("/refunds/{refund_id}/assign", response_model=RefundResponse)
 async def assign_refund_to_admin(
     refund_id: str,
@@ -1309,7 +1404,13 @@ async def delete_refund_by_id(
     current_user=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    await get_or_404(db, "refund", refund_id)
+    existing = await get_or_404(db, "refund", refund_id)
+    # A refund that reached the provider is part of the payment's history.
+    if str(getattr(existing.status, "value", existing.status)) in ("PROCESSING", "COMPLETED"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A refund that was sent to the provider cannot be deleted.",
+        )
     await delete_refund(db, refund_id)
     await log_admin_activity(db, current_user.id, "DELETE_REFUND", "Refund", refund_id)
 

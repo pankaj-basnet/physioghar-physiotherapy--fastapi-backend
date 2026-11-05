@@ -69,10 +69,13 @@ from app.services.payments import (
     REFUNDED,
     GatewayConfigError,
     GatewayError,
+    InvalidTransition,
     get_gateway,
     is_gateway_method,
+    is_payable_method,
     normalize_method,
     shutdown_gateway_clients,
+    transition_payment,
 )
 from app.services.coverage import (
     clinics_in_area,

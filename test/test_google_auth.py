@@ -14,7 +14,9 @@ from app.services.google_auth import (
     verify_google_credential,
 )
 
-from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER, NOW
+from app import get_current_user, get_current_user_lenient
+
+from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER, NOW, _test_app
 
 GOOGLE_USER = {
     "email": "new@gmail.com",
@@ -144,6 +146,8 @@ class TestFindOrCreateGoogleUser:
         assert data["googleId"] == "google-sub-1"
         assert data["referralCode"]
         assert data["password"].startswith("$2")  # stored hashed
+        # The random password is unknown to the user, so they may set one.
+        assert data["hasPassword"] is False
 
     async def test_new_therapist_via_google_is_refused(self, mock_db):
         mock_db.user.find_unique.return_value = None
@@ -278,3 +282,64 @@ class TestGoogleAuthEndpoint:
 
     def test_empty_credential_is_422(self, client):
         assert client.post(self.URL, json={"credential": ""}).status_code == 422
+
+
+class TestSetPasswordWithoutCurrent:
+    """Google-created accounts (hasPassword=False) set a first password from
+    settings without a current one; everyone else must still supply it."""
+
+    URL = "/api/v1/auth/change-password"
+
+    @pytest.fixture
+    def google_user_client(self, client):
+        user = _user(googleId="google-sub-1", hasPassword=False)
+        # /auth/me resolves the user through the lenient variant.
+        for dep in (get_current_user, get_current_user_lenient):
+            _test_app.dependency_overrides[dep] = lambda: user
+        yield client
+        for dep in (get_current_user, get_current_user_lenient):
+            _test_app.dependency_overrides.pop(dep, None)
+
+    def test_google_user_sets_password_without_current(self, google_user_client, mock_db):
+        response = google_user_client.post(self.URL, json={"new_password": "Newpass456!"})
+
+        assert response.status_code == 204
+        data = mock_db.user.update.await_args.kwargs["data"]
+        assert data["hasPassword"] is True
+        assert data["password"].startswith("$2")
+        assert data["password"] != "Newpass456!"
+
+    def test_google_user_ignores_bogus_current_password(self, google_user_client, mock_db):
+        response = google_user_client.post(
+            self.URL, json={"current_password": "whatever", "new_password": "Newpass456!"}
+        )
+
+        assert response.status_code == 204
+
+    def test_google_user_still_gets_strength_check(self, google_user_client, mock_db):
+        response = google_user_client.post(self.URL, json={"new_password": "weak"})
+
+        assert response.status_code == 422
+        mock_db.user.update.assert_not_awaited()
+
+    def test_password_user_must_give_current(self, patient_client, mock_db):
+        response = patient_client.post(self.URL, json={"new_password": "Newpass456!"})
+
+        assert response.status_code == 400
+        assert "incorrect" in response.text
+        mock_db.user.update.assert_not_awaited()
+
+    @patch("app.routers.auth.verify_password", return_value=True)
+    def test_password_change_keeps_has_password_true(self, mock_verify, patient_client, mock_db):
+        response = patient_client.post(
+            self.URL, json={"current_password": "Oldpass123!", "new_password": "Newpass456!"}
+        )
+
+        assert response.status_code == 204
+        assert mock_db.user.update.await_args.kwargs["data"]["hasPassword"] is True
+
+    def test_me_reports_has_password_false(self, google_user_client):
+        response = google_user_client.get("/api/v1/auth/me")
+
+        assert response.status_code == 200
+        assert response.json()["hasPassword"] is False

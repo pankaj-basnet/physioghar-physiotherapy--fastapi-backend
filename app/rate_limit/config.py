@@ -68,6 +68,10 @@ DEFAULT_ENDPOINT_RULES: dict[str, RateLimitRule] = {
     "/api/v1/sessions": RateLimitRule(limit=100, window=60),
     "/api/v1/admin/*": RateLimitRule(limit=500, window=60),
     "/api/v1/payments": RateLimitRule(limit=30, window=60),
+    # Public gateway callbacks and checkout start: each one costs a provider
+    # round-trip, so they are capped per client like the auth flows.
+    "/api/v1/payments/callback/*": RateLimitRule(limit=30, window=60),
+    "/api/v1/payments/process": RateLimitRule(limit=20, window=60),
     "/api/v1/cart": RateLimitRule(limit=60, window=60),
 }
 

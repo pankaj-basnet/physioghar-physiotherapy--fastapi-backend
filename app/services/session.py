@@ -554,10 +554,13 @@ async def reset_session_to_scheduled(
         pending_payments = await db.payment.find_many(
             where={"sessionId": session_id, "status": "PENDING"}
         )
+        from app.services.payments.state import transition_payment
+
         for payment in pending_payments:
             try:
-                await db.payment.update(
-                    where={"id": payment.id}, data={"status": "CANCELLED"}
+                await transition_payment(
+                    db, payment, "CANCELLED", source="admin",
+                    actor_id=admin_user_id, detail="visit reset",
                 )
             except Exception:
                 logger.warning("Reset: could not void payment %s", payment.id, exc_info=True)
