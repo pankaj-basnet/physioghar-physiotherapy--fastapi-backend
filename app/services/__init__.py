@@ -69,10 +69,13 @@ from app.services.payments import (
     REFUNDED,
     GatewayConfigError,
     GatewayError,
+    InvalidTransition,
     get_gateway,
     is_gateway_method,
+    is_payable_method,
     normalize_method,
     shutdown_gateway_clients,
+    transition_payment,
 )
 from app.services.coverage import (
     clinics_in_area,
@@ -261,7 +264,12 @@ from app.services.package import (
     get_packages,
     update_package,
 )
-from app.services.google_auth import verify_google_credential, find_or_create_google_user
+from app.services.google_auth import (
+    GoogleAccountConflictError,
+    GoogleAuthUnavailableError,
+    find_or_create_google_user,
+    verify_google_credential,
+)
 from app.services.onboarding import (
     complete_onboarding,
     get_onboarding_status,

@@ -175,13 +175,21 @@ def _starts_in_past(date_value, time_str: str) -> bool:
 
 
 async def create_session(db: Prisma, data: dict):
+    therapist_id = data.get("therapistId")
+    if not therapist_id:
+        raise ValueError("Invalid therapist selected")
+
+    # A missing or stale therapist ID is a bad foreign-key value and will make
+    # Prisma reject the insert with a database-level error. Fail fast here so
+    # clients get a clean validation error instead of a 500.
+    therapist = await db.therapist.find_unique(where={"id": therapist_id})
+    if therapist is None:
+        raise ValueError("Invalid therapist selected")
+
     # An INFO_ONLY therapist is a directory entry visited at their workplace,
     # with no slots to book. Enforced here rather than only in the UI, so a
     # deep link or a stale client cannot create the session anyway.
-    therapist = await db.therapist.find_unique(
-        where={"id": data["therapistId"]}
-    )
-    if therapist and therapist.listingType == "INFO_ONLY":
+    if therapist.listingType == "INFO_ONLY":
         raise ValueError(
             "This therapist is listed for information only and cannot be "
             "booked through the app."
@@ -208,6 +216,7 @@ async def create_session(db: Prisma, data: dict):
         "address": data["address"],
         "fee": data["fee"],
         "notes": data.get("notes"),
+        "healthCondition": data.get("healthCondition"),
     }
     # A clinic visit happens at the clinic, so a pinned home point on one would
     # only send the therapist to the wrong place.
@@ -307,7 +316,9 @@ async def update_session(db: Prisma, session_id: str, data: dict):
 
 
 async def delete_session(db: Prisma, session_id: str):
-    await db.session.delete(where={"id": session_id})
+    await db.session.update(
+        where={"id": session_id}, 
+        data={"status": "CANCELLED"})
 
 
 # ─── Visit timer: start, end, and the one that is running now ────────────────
@@ -554,10 +565,13 @@ async def reset_session_to_scheduled(
         pending_payments = await db.payment.find_many(
             where={"sessionId": session_id, "status": "PENDING"}
         )
+        from app.services.payments.state import transition_payment
+
         for payment in pending_payments:
             try:
-                await db.payment.update(
-                    where={"id": payment.id}, data={"status": "CANCELLED"}
+                await transition_payment(
+                    db, payment, "CANCELLED", source="admin",
+                    actor_id=admin_user_id, detail="visit reset",
                 )
             except Exception:
                 logger.warning("Reset: could not void payment %s", payment.id, exc_info=True)

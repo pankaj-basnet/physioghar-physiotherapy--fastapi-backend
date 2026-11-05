@@ -107,7 +107,6 @@ app = FastAPI(
     description="Backend API for the Sahayatri Physiotherapy platform.",
     version="0.1.0",
     lifespan=lifespan,
-    root_path=settings.root_path
 )
 
 register_exception_handlers(app)

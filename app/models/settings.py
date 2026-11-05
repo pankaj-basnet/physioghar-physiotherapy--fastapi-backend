@@ -28,6 +28,9 @@ class PaymentMethod(BaseModel):
     icon: str
     type: str
     subtype: str | None = None
+    #: Admin switch. A method is offered to patients only when it is enabled
+    #: *and* the server can actually take money through it.
+    enabled: bool = True
 
 
 class PaymentMethodsPayload(BaseModel):

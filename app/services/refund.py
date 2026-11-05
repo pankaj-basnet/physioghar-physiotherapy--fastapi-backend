@@ -16,6 +16,11 @@ STATUS_MAP = {
     "Pending": "PENDING",
     "Approved": "APPROVED",
     "Denied": "DENIED",
+    # Execution states (payments/refunds.py): approval and the money going
+    # back are separate steps.
+    "Processing": "PROCESSING",
+    "Completed": "COMPLETED",
+    "Failed": "FAILED",
 }
 
 STATUS_REVERSE = {v: k for k, v in STATUS_MAP.items()}
@@ -37,6 +42,7 @@ def _build_refund_response(r) -> dict:
         "source": getattr(r, "source", None),
         "complaintId": getattr(r, "complaintId", None),
         "notes": getattr(r, "notes", None),
+        "paymentId": getattr(r, "paymentId", None),
     }
 
 
@@ -101,7 +107,50 @@ async def get_refunds(
     return [_build_refund_response(r) for r in items], total
 
 
+async def link_payment(db: Prisma, patient_id: str, booking_id: str, payment_id: str | None):
+    """The payment a refund case is for. An explicit id must belong to the
+    patient; otherwise the booking's single settled payment is used. Returns
+    the payment or None (a case can still be filed unlinked and resolved by
+    hand)."""
+    if payment_id:
+        payment = await db.payment.find_unique(where={"id": payment_id})
+        if not payment or payment.userId != patient_id:
+            raise HTTPException(404, "Payment not found for this patient")
+        return payment
+    settled = await db.payment.find_many(
+        where={
+            "sessionId": booking_id,
+            "userId": patient_id,
+            "status": {"in": ["COMPLETED", "PARTIALLY_REFUNDED"]},
+        }
+    )
+    if isinstance(settled, list) and len(settled) == 1:
+        return settled[0]
+    return None
+
+
+async def check_refund_amount(db: Prisma, payment, amount) -> None:
+    """A refund can never ask for more than is still refundable."""
+    from app.services.payments.money import quantize
+    from app.services.payments.refunds import refundable_amount
+
+    available = await refundable_amount(db, payment)
+    if quantize(amount) > available:
+        raise HTTPException(
+            400, f"Refund of {quantize(amount)} exceeds the refundable {available} on this payment"
+        )
+
+
 async def create_refund(db: Prisma, data: dict):
+    from app.services.payments.money import quantize
+
+    payment = await link_payment(
+        db, data["patientId"], data["bookingId"], data.pop("paymentId", None)
+    )
+    if payment is not None:
+        await check_refund_amount(db, payment, data["amount"])
+        data["paymentId"] = payment.id
+    data["amount"] = quantize(data["amount"])
     data["reason"] = REASON_MAP.get(data["reason"], data["reason"])
     if "status" in data and data["status"]:
         data["status"] = STATUS_MAP.get(data["status"], data["status"])
@@ -129,6 +178,18 @@ async def get_refund(db: Prisma, refund_id: str):
 
 
 async def update_refund(db: Prisma, refund_id: str, data: dict):
+    if data.get("amount") is not None:
+        from app.services.payments.money import quantize
+        from app.services.payments.state import status_of
+
+        existing = await db.refund.find_unique(where={"id": refund_id})
+        if existing and status_of(existing) not in ("PENDING", "FAILED"):
+            raise HTTPException(409, "The amount of a refund in progress or decided cannot change")
+        if existing and getattr(existing, "paymentId", None):
+            payment = await db.payment.find_unique(where={"id": existing.paymentId})
+            if payment:
+                await check_refund_amount(db, payment, data["amount"])
+        data["amount"] = quantize(data["amount"])
     if "reason" in data and data["reason"]:
         data["reason"] = REASON_MAP.get(data["reason"], data["reason"])
     if "status" in data and data["status"]:
@@ -165,6 +226,14 @@ async def create_manual_case(db: Prisma, payload: dict, admin_id: str):
         if not payload.get("disputeCategory"):
             raise HTTPException(422, "disputeCategory is required when alsoCreateDispute is true")
 
+    from app.services.payments.money import quantize
+
+    payment = await link_payment(
+        db, payload["patientId"], payload["bookingId"], payload.get("paymentId")
+    )
+    if payment is not None:
+        await check_refund_amount(db, payment, payload["amount"])
+
     complaint = None
     refund = None
 
@@ -193,7 +262,8 @@ async def create_manual_case(db: Prisma, payload: dict, admin_id: str):
             data={
                 "patientId": payload["patientId"],
                 "bookingId": payload["bookingId"],
-                "amount": payload["amount"],
+                "paymentId": payment.id if payment is not None else None,
+                "amount": quantize(payload["amount"]),
                 "reason": REASON_MAP.get(payload["reason"], payload["reason"]),
                 "status": "PENDING",
                 "assigneeId": payload.get("assigneeId"),
@@ -219,7 +289,7 @@ async def create_manual_case(db: Prisma, payload: dict, admin_id: str):
         metadata={
             "linkedComplaintId": complaint.id if complaint else None,
             "source": "ADMIN_MANUAL",
-            "amount": payload["amount"],
+            "amount": float(payload["amount"]),
         },
     )
 
@@ -247,7 +317,10 @@ async def get_refund_stats(db: Prisma):
     now = datetime.now(timezone.utc)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     refunded_this_month = await db.refund.count(
-        where={"status": "APPROVED", "createdAt": {"gte": month_start}}
+        where={
+            "status": {"in": ["APPROVED", "PROCESSING", "COMPLETED"]},
+            "createdAt": {"gte": month_start},
+        }
     )
 
     total_refunds = await db.refund.count()
@@ -255,7 +328,7 @@ async def get_refund_stats(db: Prisma):
     dispute_rate = round((denied / total_refunds * 100) if total_refunds > 0 else 0.0, 1)
 
     resolved = await db.refund.find_many(
-        where={"status": {"in": ["APPROVED", "DENIED"]}, "resolvedAt": {"not": None}},
+        where={"status": {"in": ["APPROVED", "DENIED", "COMPLETED"]}, "resolvedAt": {"not": None}},
         include={"patient": True},
     )
     if resolved:

@@ -6,14 +6,19 @@ from .gateway import (
     GatewayConfigError,
     GatewayError,
     GatewayInitiation,
+    GatewayRefund,
+    GatewayUnsupported,
     GatewayVerification,
+    PARTIALLY_REFUNDED,
     PENDING,
     PaymentGateway,
+    REFUND_PENDING,
     REFUNDED,
     is_gateway_method,
     normalize_method,
 )
-from .registry import get_gateway, shutdown_gateway_clients
+from .registry import all_gateways, get_gateway, is_payable_method, shutdown_gateway_clients
+from .state import InvalidTransition, can_transition, transition_payment
 
 __all__ = [
     "CANCELLED",
@@ -23,12 +28,21 @@ __all__ = [
     "GatewayConfigError",
     "GatewayError",
     "GatewayInitiation",
+    "GatewayRefund",
+    "GatewayUnsupported",
     "GatewayVerification",
+    "InvalidTransition",
+    "PARTIALLY_REFUNDED",
     "PENDING",
     "PaymentGateway",
+    "REFUND_PENDING",
     "REFUNDED",
+    "all_gateways",
+    "can_transition",
     "get_gateway",
     "is_gateway_method",
+    "is_payable_method",
     "normalize_method",
     "shutdown_gateway_clients",
+    "transition_payment",
 ]

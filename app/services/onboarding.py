@@ -55,7 +55,11 @@ async def save_onboarding_progress(db: Prisma, user_id: str, step: str, data: di
             raise ValueError(err)
         await db.user.update(
             where={"id": user_id},
-            data={"password": hash_password(password), "mustChangePassword": False},
+            data={
+                "password": hash_password(password),
+                "mustChangePassword": False,
+                "hasPassword": True,
+            },
         )
 
     update_fields: dict = {"onboardingStep": step}

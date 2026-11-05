@@ -225,6 +225,27 @@ class AdminPerformanceUpdate(BaseModel):
     linkedComplaints: int | None = None
     status: str | None = None
 
+### This is the model for the admin to view the therapist report sent to the patient
+
+
+class AdminReportData(_CamelModel):
+    id: str
+    patient_id: str | None = None
+    patient_name: str | None = None
+    therapist_id: str | None = None
+    therapist_name: str | None = None
+    session_id: str | None = None
+    title: str
+    content: str
+    file_url: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class AdminReportListResponse(_CamelModel):
+    items: list[AdminReportData]
+    total: int
+
 
 class ScheduleReviewRequest(BaseModel):
     date: str

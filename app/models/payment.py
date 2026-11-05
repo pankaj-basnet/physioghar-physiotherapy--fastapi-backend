@@ -31,6 +31,11 @@ class PaymentResponse(BaseModel):
     cardLast4: str | None = None
     walletMobile: str | None = None
     billingCountry: str | None = None
+    #: Which rail settles it ("esewa", "khalti", "manual"). Null on old rows.
+    provider: str | None = None
+    #: Refunds the provider has executed against this payment.
+    amountRefunded: float = 0
+    paidAt: datetime | None = None
     createdAt: datetime
     updatedAt: datetime
 
@@ -51,6 +56,7 @@ class BookingPaymentRequest(VisitLocation):
     address: str = Field(min_length=1, max_length=500)
     fee: float = Field(ge=0, le=1000000)
     notes: str | None = Field(default=None, max_length=2000)
+    healthCondition: str | None = Field(default=None, max_length=2000)
     familyMemberId: str | None = Field(default=None, max_length=64)
     currency: str = Field(default="NPR", max_length=8)
     paymentMethod: str = Field(default="CASH", max_length=32)
@@ -115,3 +121,8 @@ class PaymentConfirmRequest(BaseModel):
 class PaymentConfirmResponse(BaseModel):
     payment: PaymentResponse
     result: str
+
+
+class PaymentRetryResponse(BaseModel):
+    payment: PaymentResponse
+    initiation: GatewayInitiationResponse

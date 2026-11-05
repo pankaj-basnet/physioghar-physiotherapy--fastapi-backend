@@ -564,7 +564,7 @@ async def get_admin_earnings(db: Prisma) -> dict:
     # The platform's own money is the platform fee on each payment. Summing
     # the whole amount reported therapists' session fees (and, before amounts
     # were held in rupees, other currencies) as platform earnings.
-    total = sum((getattr(p, "platformFee", None) or 0) for p in payments)
+    total = sum(float(getattr(p, "platformFee", None) or 0) for p in payments)
 
     return {
         "platform_earnings": total,
@@ -588,7 +588,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     daily = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            daily[to_nepal(p.createdAt).date().isoformat()] += p.amount
+            daily[to_nepal(p.createdAt).date().isoformat()] += float(p.amount or 0)
     daily_points = []
     for i in range(13, -1, -1):
         day = (now - timedelta(days=i)).date()
@@ -605,7 +605,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
         start = monday - timedelta(weeks=i)
         end = start + timedelta(days=7)
         total = sum(
-            p.amount
+            float(p.amount or 0)
             for p in payments
             if p.createdAt and start <= to_nepal(p.createdAt).date() < end
         )
@@ -615,7 +615,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     monthly = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += p.amount
+            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += float(p.amount or 0)
     monthly_points = []
     for i in range(5, -1, -1):
         d = now.replace(day=1) - timedelta(days=i * 31)

@@ -9,7 +9,9 @@ from app import (
     ChangePasswordRequest,
     DeleteAccountRequest,
     ForgotPasswordRequest,
+    GoogleAccountConflictError,
     GoogleAuthRequest,
+    GoogleAuthUnavailableError,
     LoginRequest,
     ResetPasswordRequest,
     SendOtpRequest,
@@ -34,6 +36,7 @@ from app import (
     hash_password,
     set_temporary_password,
     update_user,
+    upsert_patient_profile,
     verify_google_credential,
     verify_password,
 )
@@ -241,6 +244,29 @@ async def signup(
 
     user = await create_user(db, user_data)
 
+    if role_val == "PATIENT":
+        dob_value = payload.get("dob")
+        if dob_value:
+            try:
+                dob_value = datetime.fromisoformat(dob_value)
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid dob format. Use YYYY-MM-DD.",
+                )
+
+        await upsert_patient_profile(
+            db,
+            user.id,
+            {
+                "name": user.name,
+                "phone": user.phone or "",
+                "city": user.city or "Kathmandu",
+                "gender": payload.get("gender") or "Any",
+                "dob": dob_value,
+            },
+        )
+
     # The referrer has no other way to learn their code was used: the payout
     # only comes much later, when the new patient completes a first session.
     if user_data.get("referredById"):
@@ -382,7 +408,11 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
     await update_user(
         db,
         existing.id,
-        {"password": hash_password(data.new_password), "mustChangePassword": False},
+        {
+            "password": hash_password(data.new_password),
+            "mustChangePassword": False,
+            "hasPassword": True,
+        },
     )
     await delete_user_devices(db, existing.id)
 
@@ -393,15 +423,25 @@ async def change_password(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    if not verify_password(data.current_password, current_user.password):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect",
-        )
+    # A Google-created account's stored password is a random secret the user
+    # never saw, so there is no current password to ask for: the bearer token
+    # is the proof of identity for setting the first one.
+    if getattr(current_user, "hasPassword", True):
+        if not data.current_password or not verify_password(
+            data.current_password, current_user.password
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current password is incorrect",
+            )
     await update_user(
         db,
         current_user.id,
-        {"password": hash_password(data.new_password), "mustChangePassword": False},
+        {
+            "password": hash_password(data.new_password),
+            "mustChangePassword": False,
+            "hasPassword": True,
+        },
     )
 
 
@@ -446,19 +486,42 @@ async def google_auth(
     background_tasks: BackgroundTasks,
     db: Prisma = Depends(get_db),
 ):
-    google_user = await verify_google_credential(data.credential)
-    if not google_user or not google_user.get("email"):
+    try:
+        google_user = await verify_google_credential(data.credential)
+    except GoogleAuthUnavailableError as e:
+        # Misconfiguration or Google outage — not the caller's fault.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e),
+        )
+    if not google_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Google credential",
         )
 
     try:
-        user, created = await find_or_create_google_user(db, google_user, data.role)
+        user, created = await find_or_create_google_user(
+            db, google_user, role=data.role, referral_code=data.referralCode
+        )
+    except GoogleAccountConflictError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        )
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
+        )
+
+    if created and getattr(user, "referredById", None):
+        background_tasks.add_task(
+            notify_referral_joined,
+            db,
+            referrer_user_id=user.referredById,
+            joiner_name=user.name,
+            joiner_user_id=user.id,
         )
 
     if user.role == "THERAPIST" and user.status != "APPROVED":
