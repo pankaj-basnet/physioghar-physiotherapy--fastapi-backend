@@ -81,8 +81,10 @@ class TestSettling:
         settled = await settle_on_session_status(mock_db, "session-1", "COMPLETED")
 
         assert settled == ["p1"]
-        data = mock_db.payment.update.await_args.kwargs["data"]
-        assert data["status"] == "COMPLETED"
+        call = mock_db.payment.update_many.await_args.kwargs
+        # Compare-and-set: only a payment still PENDING is moved.
+        assert call["where"] == {"id": "p1", "status": "PENDING"}
+        assert call["data"]["status"] == "COMPLETED"
 
     async def test_completing_leaves_an_unpaid_gateway_payment_alone(self, mock_db):
         # Only eSewa/Khalti can say an eSewa/Khalti payment went through.
@@ -91,7 +93,7 @@ class TestSettling:
         settled = await settle_on_session_status(mock_db, "session-1", "COMPLETED")
 
         assert settled == []
-        mock_db.payment.update.assert_not_awaited()
+        mock_db.payment.update_many.assert_not_awaited()
 
     @pytest.mark.parametrize("method", ["CASH", "ESEWA"])
     async def test_cancelling_cancels_whatever_was_unpaid(self, mock_db, method):
@@ -100,7 +102,7 @@ class TestSettling:
         settled = await settle_on_session_status(mock_db, "session-1", "CANCELLED")
 
         assert settled == []
-        data = mock_db.payment.update.await_args.kwargs["data"]
+        data = mock_db.payment.update_many.await_args.kwargs["data"]
         assert data == {"status": "CANCELLED"}
 
     async def test_only_pending_payments_are_looked_at(self, mock_db):
@@ -152,7 +154,7 @@ class TestThroughTheSessionEndpoint:
 
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "COMPLETED"
-        assert mock_db.payment.update.await_args.kwargs["data"]["status"] == "COMPLETED"
+        assert mock_db.payment.update_many.await_args.kwargs["data"]["status"] == "COMPLETED"
         notified.assert_called_once()
         assert notified.call_args.args[1] == "p1"
 
@@ -170,7 +172,7 @@ class TestThroughTheSessionEndpoint:
         )
 
         assert response.status_code == 200, response.text
-        assert mock_db.payment.update.await_args.kwargs["data"] == {
+        assert mock_db.payment.update_many.await_args.kwargs["data"] == {
             "status": "CANCELLED"
         }
 

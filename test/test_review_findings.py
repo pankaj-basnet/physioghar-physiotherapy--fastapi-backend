@@ -189,7 +189,8 @@ class TestPayments:
             "/api/v1/payments",
             json={"amount": 999999, "method": "CASH", "sessionId": "session-1"},
         )
-        assert response.status_code == 404
+        # Payment rows are admin-only now; nobody else can attach one anywhere.
+        assert response.status_code == 403
         mock_db.payment.create.assert_not_awaited()
 
     def test_admin_status_edits_keep_to_real_statuses(self, admin_client, mock_db):
@@ -208,7 +209,7 @@ class TestPayments:
             "/api/v1/admin/payments/payment-1", json={"status": "Paid"}
         )
         assert response.status_code == 200
-        assert mock_db.payment.update.await_args.kwargs["data"]["status"] == "COMPLETED"
+        assert mock_db.payment.update_many.await_args.kwargs["data"]["status"] == "COMPLETED"
 
 
 class TestPoints:
@@ -270,7 +271,9 @@ class TestPaidForAGoneHold:
         from app.services.payments.gateway import COMPLETED, GatewayVerification
 
         fake_gateway = SimpleNamespace(
-            verify=AsyncMock(return_value=GatewayVerification(COMPLETED, ref="ref-1"))
+            name="esewa",
+            callback_reference=lambda params: None,
+            verify=AsyncMock(return_value=GatewayVerification(COMPLETED, ref="ref-1")),
         )
         with patch("app.routers.payments.get_gateway", return_value=fake_gateway):
             response = patient_client.post(
@@ -298,7 +301,7 @@ class TestDelete:
         mock_db.review.find_unique.return_value = None
         response = patient_client.delete("/api/v1/sessions/session-1")
         assert response.status_code == 204
-        assert mock_db.payment.update.await_args.kwargs["data"] == {"status": "CANCELLED"}
+        assert mock_db.payment.update_many.await_args.kwargs["data"] == {"status": "CANCELLED"}
 
 
 class TestSlotGrids:

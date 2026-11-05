@@ -37,7 +37,7 @@ async def set_temporary_password(db: Prisma, user_id: str) -> str:
     temp = generate_temp_password()
     await db.user.update(
         where={"id": user_id},
-        data={"password": hash_password(temp), "mustChangePassword": True},
+        data={"password": hash_password(temp), "mustChangePassword": True, "hasPassword": True},
     )
     return temp
 

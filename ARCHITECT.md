@@ -150,14 +150,21 @@ All endpoints under `/api/v1/`. See Swagger UI at `/docs` or ReDoc at `/redoc`.
 | DEL  | `/cart/{item_id}` | Patient |
 | DEL  | `/cart` | Patient (clear) |
 
-### Payments
+### Payments (details: `docs/payments.md`)
 | Method | Path | Access |
 |---|---|---|
-| POST | `/payments/process` | Patient (booking+payment combo) |
-| POST | `/payments` | Authenticated |
+| POST | `/payments/process` | Patient (booking+payment combo, `Idempotency-Key` supported) |
+| POST | `/payments/{id}/retry` | Owner (new checkout attempt, same booking) |
+| POST | `/payments/callback/{provider}` | Public (gateway redirect params; verified with the provider) |
+| POST | `/payments/{id}/confirm` | Owner/Admin (legacy verification) |
+| GET  | `/payments/{id}/status` | Owner/Admin |
+| POST | `/payments/webhooks/stripe` | Stripe (503 until enabled) |
+| POST | `/payments/reconcile` | Admin |
+| GET  | `/payments/refunds/mine` | Authenticated |
+| POST | `/payments` | Admin |
 | GET  | `/payments` | User (own) / Admin (all) |
 | GET  | `/payments/{id}` | Authenticated |
-| PUT  | `/payments/{id}/status` | Admin |
+| PUT  | `/payments/{id}/status` | Admin (within the payment state machine) |
 
 ### Reports
 | Method | Path | Access |
@@ -262,7 +269,11 @@ Includes: users CRUD, therapist management (list, create, approve, reject, suspe
 | `Session` | Booked therapy sessions with status tracking |
 | `Review` | Patient reviews (unique per session) |
 | `Report` | Patient reports with optional file attachments |
-| `Payment` | Payment records (sessions + product purchases) |
+| `Payment` | Payment records (Decimal amounts; status via the state machine in `services/payments/state.py`) |
+| `PaymentAttempt` | One gateway hand-off per checkout attempt (retries reuse the payment) |
+| `PaymentEvent` | Persisted inbox of gateway callbacks/webhooks and reconciliation checks (deduplicated) |
+| `PaymentAuditLog` | Every payment status change: from, to, source, actor |
+| `RefundTransaction` | A provider-side execution of a refund case |
 | `CartItem` | Shopping cart items |
 | `Setting` | Key-value store (design tokens, currencies, working hours) |
 | `AvailabilitySlot` | Therapist time slots (unique per therapist+date+time) |
@@ -271,7 +282,7 @@ Includes: users CRUD, therapist management (list, create, approve, reject, suspe
 | `AuditLogEntry` | Availability change audit trail |
 | `ScheduleBlockRequest` | Therapist requests for admin-approved time blocks |
 | `Complaint` | Complaint/dispute records (`evidenceUrls` comma-separated attachment URLs, `preferredOutcome`, `adminNotes`, `source`) |
-| `Refund` | Refund requests and tracking |
+| `Refund` | Refund cases (linked to `Payment`; approval and execution are separate: PENDING → PROCESSING → COMPLETED/FAILED) |
 | `ServiceArea` | Geographic service areas |
 | `TherapistServiceArea` | M2M linking therapists to service areas |
 | `ActivityLog` | Admin activity audit trail |

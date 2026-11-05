@@ -103,6 +103,9 @@ class UserResponse(BaseModel):
     status: str
     photo: str | None = None
     mustChangePassword: bool = False
+    # False for Google-created accounts that have not set a password yet; the
+    # UI then offers "set password" without asking for a current one.
+    hasPassword: bool = True
 
     class Config:
         from_attributes = True
@@ -116,7 +119,8 @@ class UserUpdate(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
+    # Required unless the account has no user-chosen password yet (hasPassword).
+    current_password: str | None = None
     new_password: str
 
     @field_validator("new_password")

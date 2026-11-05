@@ -76,4 +76,30 @@ async def after_status_change(db: Prisma, session_id: str, new_status) -> list[s
             await refund_redeemed_points(db, session_id)
         except Exception:
             logger.exception("Could not refund points for session %s", session_id)
+        await open_refund_cases_for_paid_session(db, session_id, patient_id)
     return settled
+
+
+async def open_refund_cases_for_paid_session(
+    db: Prisma, session_id: str, patient_id: str | None
+) -> None:
+    """A booking that was already paid for is cancelled (or deleted): the
+    money is captured and nothing would ever return it. Open a refund case
+    per captured payment for an admin to decide on. Cash is excluded -- a
+    cancelled cash booking never collected anything. Never raises.
+    """
+    from app.services.cash_payments import is_cash
+    from app.services.payments.booking import open_refund_case
+
+    where: dict = {"sessionId": session_id, "status": "COMPLETED"}
+    if patient_id:
+        where["userId"] = patient_id
+    try:
+        paid = await db.payment.find_many(where=where)
+    except Exception:
+        logger.exception("Paid payment lookup failed for session %s", session_id)
+        return
+    for payment in paid or []:
+        if is_cash(payment.method):
+            continue
+        await open_refund_case(db, payment, note="Paid booking was cancelled")

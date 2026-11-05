@@ -8,6 +8,9 @@ class RefundCreate(BaseModel):
     bookingId: str = Field(min_length=1, max_length=64)
     amount: float = Field(gt=0)
     reason: str = Field(min_length=1, max_length=32)
+    #: The payment being refunded. Optional: when omitted, the booking's single
+    #: settled payment is linked automatically if there is exactly one.
+    paymentId: str | None = Field(default=None, max_length=64)
 
 
 class RefundUpdate(BaseModel):
@@ -54,6 +57,7 @@ class RefundResponse(BaseModel):
     source: str | None = None
     complaintId: str | None = None
     notes: str | None = None
+    paymentId: str | None = None
 
     class Config:
         from_attributes = True
@@ -62,6 +66,35 @@ class RefundResponse(BaseModel):
 class RefundListResponse(BaseModel):
     items: list[RefundResponse]
     total: int
+
+
+class RefundCompleteRequest(BaseModel):
+    """An admin recording a refund executed outside the API (eSewa merchant
+    panel, cash handed back)."""
+    providerRefundId: str | None = Field(default=None, max_length=128)
+
+
+class RefundFailRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class RefundExecutionResponse(BaseModel):
+    refund: RefundResponse
+    execution: dict
+
+
+class RefundTransactionResponse(BaseModel):
+    id: str
+    provider: str
+    providerRefundId: str | None = None
+    amount: float
+    currency: str
+    status: str
+    failureReason: str | None = None
+    createdAt: datetime
+
+    class Config:
+        from_attributes = True
 
 
 class RefundStatsResponse(BaseModel):
