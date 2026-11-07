@@ -192,11 +192,12 @@ async def find_sms_account(db: Prisma, phone_e164: str):
     )
 
 
-async def verify(db: Prisma, phone_e164: str, purpose: str, code: str) -> bool:
-    """Spend the latest unused code for the phone and purpose. A wrong guess
-    counts against the attempt limit; a right one works once."""
+async def verify(db: Prisma, phone_e164: str, purpose: str, code: str, user_id: str) -> bool:
+    """Spend the latest unused code for the phone and purpose that was issued to
+    `user_id`: a code is not valid for whoever holds the number later. A wrong
+    guess counts against the attempt limit; a right one works once."""
     record = await db.phoneotp.find_first(
-        where={"phoneE164": phone_e164, "purpose": purpose, "usedAt": None},
+        where={"phoneE164": phone_e164, "purpose": purpose, "userId": user_id, "usedAt": None},
         order={"createdAt": "desc"},
     )
     now = datetime.now(UTC)

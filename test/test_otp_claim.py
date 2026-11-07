@@ -61,7 +61,7 @@ async def test_the_winner_of_a_burst_keeps_a_usable_code():
     issued = [i for i in await asyncio.gather(*(attempt() for _ in range(5))) if i]
 
     assert len(issued) == 1
-    assert await verify(db, PHONE, "login", issued[0].code)
+    assert await verify(db, PHONE, "login", issued[0].code, "patient-1")
 
 
 async def test_a_lost_claim_is_reported_as_a_cooldown():

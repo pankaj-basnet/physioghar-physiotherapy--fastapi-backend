@@ -133,7 +133,7 @@ async def verify_phone(
     db: Prisma = Depends(get_db),
 ):
     phone = current_user.phoneE164
-    if not phone or not await verify(db, phone, PHONE_VERIFY, data.code):
+    if not phone or not await verify(db, phone, PHONE_VERIFY, data.code, current_user.id):
         raise _invalid_code()
     try:
         # The guard also fails when the number changed since the code was sent.
@@ -213,7 +213,7 @@ async def send_reset_code(
 async def login_with_phone(data: PhoneLoginRequest, db: Prisma = Depends(get_db)):
     normalized = normalize_nepal_mobile(data.phone)
     user = await find_sms_account(db, normalized.e164) if normalized else None
-    if user is None or not await verify(db, normalized.e164, LOGIN, data.code):
+    if user is None or not await verify(db, normalized.e164, LOGIN, data.code, user.id):
         raise _invalid_code()
     return await token_response(db, user)
 
@@ -224,7 +224,7 @@ async def reset_password_with_phone(
 ):
     normalized = normalize_nepal_mobile(data.phone)
     user = await find_sms_account(db, normalized.e164) if normalized else None
-    if user is None or not await verify(db, normalized.e164, PASSWORD_RESET, data.code):
+    if user is None or not await verify(db, normalized.e164, PASSWORD_RESET, data.code, user.id):
         raise _invalid_code()
     await update_user(
         db,

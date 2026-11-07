@@ -203,6 +203,10 @@ consumption are conditional writes (guard in `where`, count checked), so
 concurrent requests cannot beat the limits. Expired rows older than a day are
 deleted when a code is issued. `login` and `reset-password` consume only a code
 of their own purpose (`login`, `password_reset`); `phone_verify` is a third.
+A code is also bound to the account it was issued to (`PhoneOtp.userId`): it is
+looked up with the account's id, so one issued while account A held the number
+cannot sign in or reset account B if B verifies that number within the code's
+lifetime, and B's guesses do not burn A's attempts.
 
 ### One code per cooldown window
 

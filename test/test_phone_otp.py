@@ -52,8 +52,8 @@ class TestIssue:
 
         issued = await issue(db, PHONE, "login", "patient-1")
 
-        assert await verify(db, PHONE, "login", "111111") is False
-        assert await verify(db, PHONE, "login", issued.code) is True
+        assert await verify(db, PHONE, "login", "111111", "patient-1") is False
+        assert await verify(db, PHONE, "login", issued.code, "patient-1") is True
 
     async def test_other_purposes_keep_their_codes(self):
         reset = phone_otp_row("222222", purpose="password_reset", createdAt=_past(10))
@@ -61,7 +61,7 @@ class TestIssue:
 
         await issue(db, PHONE, "login", "patient-1")
 
-        assert await verify(db, PHONE, "password_reset", "222222") is True
+        assert await verify(db, PHONE, "password_reset", "222222", "patient-1") is True
 
     async def test_cooldown_refuses_and_says_how_long(self):
         db = phone_otp_db(phone_otp_row(createdAt=_past(1)))
@@ -182,13 +182,22 @@ class TestVerify:
     async def test_right_code_passes_once(self):
         db = phone_otp_db(phone_otp_row("123456"))
 
-        assert await verify(db, PHONE, "login", "123456") is True
-        assert await verify(db, PHONE, "login", "123456") is False
+        assert await verify(db, PHONE, "login", "123456", "patient-1") is True
+        assert await verify(db, PHONE, "login", "123456", "patient-1") is False
+
+    async def test_a_code_is_valid_only_for_the_account_it_was_issued_to(self):
+        db = phone_otp_db(phone_otp_row("123456", userId="patient-1"))
+
+        assert await verify(db, PHONE, "login", "123456", "patient-2") is False
+        assert await verify(db, PHONE, "login", "000000", "patient-2") is False
+
+        assert db.phoneotp.rows[0].attempts == 0
+        assert await verify(db, PHONE, "login", "123456", "patient-1") is True
 
     async def test_wrong_code_fails_and_counts_an_attempt(self):
         db = phone_otp_db(phone_otp_row("123456"))
 
-        assert await verify(db, PHONE, "login", "000000") is False
+        assert await verify(db, PHONE, "login", "000000", "patient-1") is False
 
         assert db.phoneotp.rows[0].attempts == 1
 
@@ -196,49 +205,49 @@ class TestVerify:
         db = phone_otp_db(phone_otp_row("123456"))
 
         for _ in range(settings.otp_max_attempts):
-            assert await verify(db, PHONE, "login", "000000") is False
+            assert await verify(db, PHONE, "login", "000000", "patient-1") is False
 
-        assert await verify(db, PHONE, "login", "123456") is False
+        assert await verify(db, PHONE, "login", "123456", "patient-1") is False
         assert db.phoneotp.rows[0].attempts == settings.otp_max_attempts
 
     async def test_expired_code_fails(self):
         db = phone_otp_db(phone_otp_row("123456", expiresAt=_past(1)))
 
-        assert await verify(db, PHONE, "login", "123456") is False
+        assert await verify(db, PHONE, "login", "123456", "patient-1") is False
 
     async def test_purpose_and_phone_must_match(self):
         db = phone_otp_db(phone_otp_row("123456", purpose="login"))
 
-        assert await verify(db, PHONE, "password_reset", "123456") is False
-        assert await verify(db, "+9779811111111", "login", "123456") is False
+        assert await verify(db, PHONE, "password_reset", "123456", "patient-1") is False
+        assert await verify(db, "+9779811111111", "login", "123456", "patient-1") is False
 
     async def test_no_code_at_all_fails(self):
-        assert await verify(phone_otp_db(), PHONE, "login", "123456") is False
+        assert await verify(phone_otp_db(), PHONE, "login", "123456", "patient-1") is False
 
     async def test_non_ascii_digits_are_just_a_wrong_code(self):
         db = phone_otp_db(phone_otp_row("123456"))
 
-        assert await verify(db, PHONE, "login", "\u0661\u0662\u0663\u0664\u0665\u0666") is False
+        assert await verify(db, PHONE, "login", "\u0661\u0662\u0663\u0664\u0665\u0666", "patient-1") is False
 
     async def test_concurrent_requests_cannot_spend_one_code_twice(self):
         db = phone_otp_db(phone_otp_row("123456"))
 
-        results = await asyncio.gather(*(verify(db, PHONE, "login", "123456") for _ in range(10)))
+        results = await asyncio.gather(*(verify(db, PHONE, "login", "123456", "patient-1") for _ in range(10)))
 
         assert results.count(True) == 1
 
     async def test_concurrent_guesses_cannot_exceed_the_attempt_cap(self):
         db = phone_otp_db(phone_otp_row("123456"))
 
-        await asyncio.gather(*(verify(db, PHONE, "login", "000000") for _ in range(20)))
+        await asyncio.gather(*(verify(db, PHONE, "login", "000000", "patient-1") for _ in range(20)))
 
         assert db.phoneotp.rows[0].attempts == settings.otp_max_attempts
-        assert await verify(db, PHONE, "login", "123456") is False
+        assert await verify(db, PHONE, "login", "123456", "patient-1") is False
 
     async def test_a_row_without_a_salt_never_verifies(self):
         db = phone_otp_db(phone_otp_row("123456", salt=None))
 
-        assert await verify(db, PHONE, "login", "123456") is False
+        assert await verify(db, PHONE, "login", "123456", "patient-1") is False
 
 
 class TestIpLimit:
