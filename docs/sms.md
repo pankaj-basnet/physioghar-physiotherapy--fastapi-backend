@@ -272,6 +272,17 @@ header is present, else the socket peer. It is stored only as a keyed hash.
   security control: the per-phone cap (5 per hour) and the global daily and
   monthly caps are the cost backstop.
 
+## Known tradeoffs
+
+- **Anyone who knows a patient's number can use up their SMS codes.** The 5 codes
+  per hour cap is per phone and shared by login, reset and phone verification, and
+  a code's attempts are spent by whoever guesses. Five requests two minutes apart,
+  or five wrong guesses at the live code, lock the number out of SMS sign-in and
+  reset for the rest of the hour (each request also texts the owner). No account
+  is needed. Email sign-in and reset keep working. Accepted: separate caps per
+  purpose would only move the problem, and the per-phone cap is what bounds SMS
+  cost.
+
 ## What is not built
 
 - Delivery receipts: Sparrow has no API or webhook for them. `sent` means queued.
