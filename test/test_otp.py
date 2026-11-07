@@ -2,12 +2,16 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 from app.config import settings
-from app.services.otp import create_otp, find_verified_otp, redeem_verified_otp, verify_otp
+from app.services.otp import (
+    create_otp,
+    find_verified_otp,
+    redeem_verified_otp,
+    verify_otp,
+)
 
 from .otp_fakes import fake_db, hash_code, otp_row
 
 EMAIL = "patient@test.com"
-NOW_UTC = datetime.now(timezone.utc)
 
 
 class TestCodeStorage:
@@ -92,7 +96,7 @@ class TestConcurrentSubmissions:
 
 class TestRedeemVerifiedOtp:
     async def test_concurrent_redemptions_spend_the_code_once(self):
-        db = fake_db(otp_row("123456", used=True, verifiedAt=NOW_UTC))
+        db = fake_db(otp_row("123456", used=True, verifiedAt=datetime.now(timezone.utc)))
         record = await find_verified_otp(db, EMAIL, "login")
 
         results = await asyncio.gather(
@@ -104,7 +108,7 @@ class TestRedeemVerifiedOtp:
         assert db.emailverification.rows == []
 
     async def test_concurrent_wrong_codes_are_all_counted(self):
-        db = fake_db(otp_row("123456", used=True, verifiedAt=NOW_UTC))
+        db = fake_db(otp_row("123456", used=True, verifiedAt=datetime.now(timezone.utc)))
         record = await find_verified_otp(db, EMAIL, "login")
 
         await asyncio.gather(
@@ -125,7 +129,8 @@ class TestHourlyCap:
                 id=f"old-{i}",
                 purpose=purpose,
                 used=True,
-                createdAt=NOW_UTC - timedelta(minutes=minutes_ago + i),
+                createdAt=datetime.now(timezone.utc)
+                - timedelta(minutes=minutes_ago + i),
             )
             for i in range(n)
         ]
@@ -169,9 +174,16 @@ class TestHourlyCap:
         assert result["created"] is True
 
     async def test_the_cap_is_per_email(self):
-        db = fake_db(*(otp_row(id=f"o{i}", email="other@test.com", used=True,
-                               createdAt=NOW_UTC - timedelta(minutes=10 + i))
-                       for i in range(5)))
+        others = [
+            otp_row(
+                id=f"other-{i}",
+                email="other@test.com",
+                used=True,
+                createdAt=datetime.now(timezone.utc) - timedelta(minutes=10 + i),
+            )
+            for i in range(5)
+        ]
+        db = fake_db(*others)
 
         result = await create_otp(db, EMAIL, purpose="login")
 

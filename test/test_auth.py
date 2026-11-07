@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
 from prisma.enums import Role
@@ -461,7 +462,7 @@ class TestResetPassword:
 class TestResetAttemptCap:
     """One verified reset code must not allow unlimited guesses."""
 
-    BODY = {"email": "patient@test.com", "new_password": "Newpass456!"}
+    BODY: ClassVar = {"email": "patient@test.com", "new_password": "Newpass456!"}
 
     def _verified_table(self, mock_db):
         table = FakeOtpTable(
@@ -529,7 +530,7 @@ class TestSupersededCodes:
     """A code that was replaced by a newer one, or never verified, must not
     authorise a signup or a password reset."""
 
-    RESET_BODY = {"email": "patient@test.com", "new_password": "Newpass456!"}
+    RESET_BODY: ClassVar = {"email": "patient@test.com", "new_password": "Newpass456!"}
 
     def _issue_twice(self, mock_db, email, purpose):
         table = FakeOtpTable()
