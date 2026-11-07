@@ -20,7 +20,7 @@ Invalid non-empty input is HTTP 422 with message `Enter a valid Nepali mobile nu
 
 `set_user_phone(db, user_id, raw, allow_clear=False)` is the only way an existing user's phone changes. It stores `phone` and `phoneE164`, sets `phoneVerifiedAt` to null when the number changed (not when the same number is sent again in another format), and mirrors the number to the patient profile with one `update_many`. Empty input clears the number only when the caller passes `allow_clear=True`.
 
-Creating a user has no row to update, so signup, admin create-therapist and admin invite put `phone_columns(raw, allow_clear=True)` straight into `user.create`.
+Creating a user has no row to update, so signup, admin create-therapist and admin invite put `phone_columns(raw, allow_clear=True)` straight into `user.create`, and `scripts/seed-users.py` puts `phone_columns(phone)` into its `user.create` so seeded accounts get a `phoneE164` too.
 
 | Writer | Route / function | Empty input |
 |---|---|---|
