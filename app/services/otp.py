@@ -17,22 +17,30 @@ OTP_TEMPLATE_PATH = "app/templates/otp_email.html"
 MAX_CODES_PER_HOUR = 5
 
 
-def _generate_code() -> str:
+def generate_code() -> str:
     # secrets (not random) — an OTP is a credential and must be unpredictable.
     return "".join(secrets.choice(string.digits) for _ in range(settings.otp_length))
 
 
-def _hash_code(salt: str, code: str) -> str:
+def new_salt() -> str:
+    return secrets.token_hex(16)
+
+
+def hash_code(salt: str, code: str) -> str:
     return hmac.new(
         settings.secret_key.encode(), (salt + code).encode(), hashlib.sha256
     ).hexdigest()
 
 
-def _code_matches(record, code: str) -> bool:
+def hash_matches(salt: str | None, stored_hash: str, code: str) -> bool:
     # Rows written before codes were hashed carry no salt and are never valid.
-    if not record.salt:
+    if not salt:
         return False
-    return hmac.compare_digest(record.code, _hash_code(record.salt, code))
+    return hmac.compare_digest(stored_hash, hash_code(salt, code))
+
+
+def _code_matches(record, code: str) -> bool:
+    return hash_matches(record.salt, record.code, code)
 
 
 def _render_otp_email(name: str, code: str, purpose: str = "signup") -> str:
@@ -133,12 +141,12 @@ async def create_otp(
         data={"used": True},
     )
 
-    code = _generate_code()
-    salt = secrets.token_hex(16)
+    code = generate_code()
+    salt = new_salt()
     await db.emailverification.create(
         data={
             "email": email,
-            "code": _hash_code(salt, code),
+            "code": hash_code(salt, code),
             "salt": salt,
             "purpose": purpose,
             "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
