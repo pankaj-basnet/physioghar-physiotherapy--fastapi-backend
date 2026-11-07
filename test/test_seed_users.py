@@ -1,5 +1,7 @@
-"""scripts/seed-users.py goes through phone_columns like every other phone writer,
-so seeded accounts get a phoneE164 and can use the phone flows."""
+"""scripts/seed-users.py gives seeded accounts a phoneE164 so they can use the phone
+flows, and stays free of imports from the app package (they register a second
+Prisma client and the script, which docker-entrypoint.sh runs on every start,
+crashes)."""
 
 import asyncio
 import importlib.util
@@ -49,3 +51,10 @@ def test_every_seeded_user_gets_the_normalised_phone_columns(seeded):
     for data in db.created:
         assert len(data["phone"]) == 10
         assert data["phoneE164"] == "+977" + data["phone"]
+
+
+def test_the_script_does_not_import_the_app_package():
+    source = SCRIPT.read_text(encoding="utf-8")
+
+    assert "from app" not in source
+    assert "import app" not in source
