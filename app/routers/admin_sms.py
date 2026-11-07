@@ -9,7 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app import get_admin_user, get_db
 from app.config import settings
 from app.services.phone import mask_phone
-from app.services.sms.send import credits_status, month_usage
+from app.services.sms.send import (
+    cap_reason,
+    credits_status,
+    month_usage,
+    otp_cost,
+    sent_today,
+)
 from prisma import Prisma
 
 router = APIRouter(prefix="/admin/sms", tags=["Admin SMS"])
@@ -40,7 +46,9 @@ async def sms_status(_=Depends(get_admin_user), db: Prisma = Depends(get_db)):
         "sentThisMonth": usage.count,
         "spendThisMonthNpr": usage.spend_npr,
         "monthlyCapNpr": settings.sms_monthly_cap_npr,
-        "capReached": usage.spend_npr >= settings.sms_monthly_cap_npr,
+        "dailyCapCount": settings.sms_daily_cap_count,
+        "sentToday": await sent_today(db),
+        "capReached": await cap_reason(db, otp_cost()) is not None,
     }
 
 

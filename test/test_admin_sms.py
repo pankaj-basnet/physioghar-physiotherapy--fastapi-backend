@@ -1,5 +1,6 @@
 """GET /admin/sms/status and /admin/sms/messages."""
 
+import asyncio
 import base64
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from app.config import settings
 from app.services.sms import send
 
 from .conftest import _test_app
-from .phone_otp_fakes import phone_otp_db
+from .phone_otp_fakes import PHONE, phone_otp_db
 from .sms_fakes import FakeSmsProvider
 
 STATUS = "/api/v1/admin/sms/status"
@@ -57,6 +58,8 @@ class TestStatus:
             "sentThisMonth": 2,
             "spendThisMonthNpr": 6.0,
             "monthlyCapNpr": settings.sms_monthly_cap_npr,
+            "dailyCapCount": settings.sms_daily_cap_count,
+            "sentToday": 2,
             "capReached": False,
         }
 
@@ -65,6 +68,56 @@ class TestStatus:
         db.smsmessage.add(costNpr=settings.sms_monthly_cap_npr)
 
         assert admin_client.get(STATUS).json()["capReached"] is True
+
+    def test_the_monthly_cap_is_reached_when_the_next_message_would_not_fit(self, admin_client, sms, monkeypatch):
+        db, _ = sms
+        monkeypatch.setattr(settings, "sms_monthly_cap_npr", 5001)
+        monkeypatch.setattr(settings, "sms_cost_per_sms_npr", 2.0)
+        db.smsmessage.add(costNpr=4998.0)
+        assert admin_client.get(STATUS).json()["capReached"] is False
+
+        db.smsmessage.add(costNpr=2.0)
+
+        assert admin_client.get(STATUS).json()["capReached"] is True
+
+    def test_the_daily_cap_counts_too(self, admin_client, sms, monkeypatch):
+        db, _ = sms
+        monkeypatch.setattr(settings, "sms_daily_cap_count", 2)
+        db.smsmessage.add(costNpr=2.0)
+        assert admin_client.get(STATUS).json()["capReached"] is False
+
+        db.smsmessage.add(costNpr=2.0)
+
+        body = admin_client.get(STATUS).json()
+        assert (body["sentToday"], body["dailyCapCount"], body["capReached"]) == (2, 2, True)
+
+    def test_timed_out_sends_count_toward_the_day_and_the_flag(self, admin_client, sms, monkeypatch):
+        db, _ = sms
+        monkeypatch.setattr(settings, "sms_daily_cap_count", 1)
+        db.smsmessage.add(status="failed", providerCode="network", costNpr=0)
+
+        body = admin_client.get(STATUS).json()
+
+        assert (body["sentToday"], body["capReached"]) == (1, True)
+
+    @pytest.mark.parametrize(
+        ("daily_cap", "monthly_cap", "spend"),
+        [(500, 5000, 0), (500, 5000, 4998), (500, 5000, 4999), (500, 5001, 5000), (1, 5000, 2), (2, 5000, 2)],
+    )
+    def test_the_flag_agrees_with_what_sending_does(self, admin_client, sms, monkeypatch, daily_cap, monthly_cap, spend):
+        db, _ = sms
+        monkeypatch.setattr(settings, "sms_daily_cap_count", daily_cap)
+        monkeypatch.setattr(settings, "sms_monthly_cap_npr", monthly_cap)
+        monkeypatch.setattr(settings, "sms_cost_per_sms_npr", 2.0)
+        if spend:
+            db.smsmessage.add(costNpr=spend)
+        flag = admin_client.get(STATUS).json()["capReached"]
+
+        outcome = asyncio.run(
+            send.send_sms(db, phone_e164=PHONE, purpose="login", text=send.render_otp_text("123456", 5), idempotency_key="k")
+        )
+
+        assert flag == (outcome.reason in ("daily_cap", "monthly_cap"))
 
     def test_credits_are_null_when_the_provider_cannot_say(self, admin_client, sms):
         _, provider = sms

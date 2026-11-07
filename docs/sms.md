@@ -165,11 +165,15 @@ therapists and admins never use them (email stays their only recovery path).
 | POST | `/auth/phone/login` | none | `{phone, code}` | `TokenResponse`, as `/auth/login-otp` |
 | POST | `/auth/phone/forgot-password` | none | `{phone}` | `202 {resendAfter}` |
 | POST | `/auth/phone/reset-password` | none | `{phone, code, newPassword}` | `204` |
-| GET | `/admin/sms/status` | admin | | `{provider, enabled, creditsAvailable, sentThisMonth, spendThisMonthNpr, monthlyCapNpr, capReached}` |
+| GET | `/admin/sms/status` | admin | | `{provider, enabled, creditsAvailable, sentThisMonth, spendThisMonthNpr, monthlyCapNpr, dailyCapCount, sentToday, capReached}` |
 | GET | `/admin/sms/messages?limit=50&cursor=` | admin | | `{items: [{id, phoneMasked, purpose, status, providerCode, segments, costNpr, createdAt}], nextCursor}` |
 
 `creditsAvailable` is the live Sparrow balance, `null` when unknown.
-`capReached` is `spendThisMonthNpr >= monthlyCapNpr`. The cursor is opaque
+`sentToday` counts messages since Nepal midnight that were sent or timed out, and
+`spendThisMonthNpr` includes timed-out sends at the estimate. `capReached` is
+true when `send_sms` would refuse the next OTP message for a cap: it is computed
+by the same function (`cap_reason`), so it covers the daily count and the monthly
+spend plus that message's cost. The cursor is opaque
 (`createdAt` + `id`); a bad one is a 400. Phones in the log are masked
 (`98****1234`).
 

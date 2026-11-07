@@ -148,6 +148,22 @@ async def month_usage(db: Prisma) -> MonthUsage:
     return MonthUsage(count, spend + segments * settings.sms_cost_per_sms_npr)
 
 
+async def cap_reason(db: Prisma, cost: float) -> str | None:
+    """Why a message costing `cost` NPR may not be sent now: `daily_cap`,
+    `monthly_cap`, or None. `send_sms` and the admin status share this."""
+    if await sent_today(db) >= settings.sms_daily_cap_count:
+        return "daily_cap"
+    if (await month_usage(db)).spend_npr + cost > settings.sms_monthly_cap_npr:
+        return "monthly_cap"
+    return None
+
+
+def otp_cost() -> float:
+    """Estimated cost of the next OTP message."""
+    text = render_otp_text("0" * settings.otp_length, settings.otp_expire_minutes)
+    return sms_segments(text) * settings.sms_cost_per_sms_npr
+
+
 async def credits_status() -> CreditsStatus:
     """The provider and, when it is on, its live credit balance (None if unknown)."""
     provider = get_provider()
@@ -163,11 +179,7 @@ async def _skip_reason(db: Prisma, provider, phone_e164: str, cost: float) -> st
         return "non_nepal"
     if _is_unhealthy():
         return "unhealthy"
-    if await sent_today(db) >= settings.sms_daily_cap_count:
-        return "daily_cap"
-    if (await month_usage(db)).spend_npr + cost > settings.sms_monthly_cap_npr:
-        return "monthly_cap"
-    return None
+    return await cap_reason(db, cost)
 
 
 async def _create(db: Prisma, data: dict):
