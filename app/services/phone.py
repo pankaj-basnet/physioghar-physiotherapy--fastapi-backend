@@ -9,6 +9,9 @@ import re
 from typing import NamedTuple
 
 import phonenumbers
+from fastapi import HTTPException
+
+from prisma import Prisma
 
 COUNTRY_CODE = 977
 INVALID_PHONE_MESSAGE = "Enter a valid Nepali mobile number"
@@ -54,3 +57,50 @@ def mask_phone(value: str) -> str:
         return "****"
     national = digits[-10:]
     return f"{national[:2]}****{national[-4:]}"
+
+
+class InvalidPhoneError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(status_code=422, detail=INVALID_PHONE_MESSAGE)
+
+
+def validate_phone_input(raw: str | None) -> str | None:
+    """Request-model check: the national form of a valid number, an empty value
+    unchanged (each model decides whether empty is allowed), else a 422."""
+    if raw is None or not raw.strip():
+        return raw
+    normalized = normalize_nepal_mobile(raw)
+    if normalized is None:
+        raise InvalidPhoneError()
+    return normalized.national
+
+
+def phone_columns(raw: str | None, *, allow_clear: bool = False) -> dict:
+    """`User.phone` and `User.phoneE164` values for `raw`. Empty input clears
+    both when `allow_clear`, otherwise it is invalid like any other bad number."""
+    if raw is None or not raw.strip():
+        if not allow_clear:
+            raise InvalidPhoneError()
+        return {"phone": None, "phoneE164": None}
+    normalized = normalize_nepal_mobile(raw)
+    if normalized is None:
+        raise InvalidPhoneError()
+    return {"phone": normalized.national, "phoneE164": normalized.e164}
+
+
+async def set_user_phone(db: Prisma, user_id: str, raw: str | None, *, allow_clear: bool = False):
+    """The only way an existing user's phone changes. Stores the normalised
+    number, drops the verification when the number itself changed, and mirrors
+    the number to the patient profile. Returns the user row."""
+    columns = phone_columns(raw, allow_clear=allow_clear)
+    user = await db.user.find_unique(where={"id": user_id})
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.phoneE164 != columns["phoneE164"]:
+        columns["phoneVerifiedAt"] = None
+    if any(getattr(user, key) != value for key, value in columns.items()):
+        user = await db.user.update(where={"id": user_id}, data=columns)
+    await db.patientprofile.update_many(
+        where={"userId": user_id}, data={"phone": columns["phone"] or ""}
+    )
+    return user
