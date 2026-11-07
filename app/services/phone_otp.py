@@ -7,6 +7,7 @@ that must hold under concurrency lives in the write's WHERE clause.
 
 import hashlib
 import hmac
+import logging
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Literal, NamedTuple
@@ -23,8 +24,11 @@ from app.services.otp import (
     new_salt,
     send_otp_email,
 )
+from app.services.phone import mask_phone
 from app.services.sms.send import render_otp_text, send_sms
 from prisma import Prisma
+
+logger = logging.getLogger(__name__)
 
 PHONE_VERIFY = "phone_verify"
 LOGIN = "login"
@@ -181,15 +185,22 @@ async def deliver_otp(
 
 async def find_sms_account(db: Prisma, phone_e164: str):
     """The patient who may sign in or reset a password by SMS code on this
-    number: a verified phone, an active account. Therapists and admins never."""
-    return await db.user.find_first(
-        where={
-            "phoneE164": phone_e164,
-            "phoneVerifiedAt": {"not": None},
-            "role": "PATIENT",
-            "status": {"not": "REJECTED"},
-        }
+    number: the one account with it verified, an active patient. None when the
+    number is unknown or ineligible, and when more than one account has it
+    verified (the unique index is missing): which of them is meant is unknowable."""
+    holders = await db.user.find_many(
+        where={"phoneE164": phone_e164, "phoneVerifiedAt": {"not": None}}, take=2
     )
+    if len(holders) > 1:
+        logger.error(
+            "More than one account has %s verified; SMS sign-in and reset are refused for it",
+            mask_phone(phone_e164),
+        )
+        return None
+    user = holders[0] if holders else None
+    if user and user.role == "PATIENT" and user.status != "REJECTED":
+        return user
+    return None
 
 
 async def verify(db: Prisma, phone_e164: str, purpose: str, code: str, user_id: str) -> bool:

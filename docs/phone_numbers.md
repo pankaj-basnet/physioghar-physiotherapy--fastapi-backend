@@ -37,8 +37,56 @@ Not user phones, so unchanged: clinic phones, `Verification.phone` set from the 
 
 ## Unique on verified
 
-Migration `20261107090000_phone_identity` creates `User_phoneE164_verified_key`, a unique index on `phoneE164` where `phoneVerifiedAt IS NOT NULL`. Two accounts may hold the same unverified number; only one may have it verified. Prisma cannot express a partial index, so it is absent from `schema.prisma`; `prisma migrate dev` will offer to drop it, decline.
+Migration `20261107090000_phone_identity` creates `User_phoneE164_verified_key`, a unique index on `phoneE164` where `phoneVerifiedAt IS NOT NULL`. Two accounts may hold the same unverified number; only one may have it verified. Prisma cannot express a partial index, so it is absent from `schema.prisma`; `prisma migrate dev` will offer to drop it, decline. `POST /auth/phone/verify-otp` also refuses (409) a number another account already has verified, and SMS sign-in and reset treat a number with more than one verified holder as ineligible, so a database without the index cannot pick an account arbitrarily; see "Deploys that use `prisma db push`".
 
 ## Backfill
 
 The same migration rewrites existing rows whose `phone` is clearly a Nepali mobile: after dropping spaces, dashes, dots and parentheses, an optional `+977` (the only place a `+` may be), `977` or `00977`, an optional `0`, then `9[678]` plus 8 digits. Those get `phone` = 10 digits and `phoneE164` set. Every other row is untouched (`phoneE164` null, `phone` as stored). The rule is a subset of the runtime normaliser's: it may skip a number the normaliser would convert (for example `+00977...` or a Unicode space), never convert one it rejects and never to a different number. `test/test_phone_backfill_sql.py` reads the three patterns out of the SQL file and checks that against the normaliser. `PatientProfile.phone` is not backfilled; it follows the user's number on the next write.
+
+## Deploys that use `prisma db push`
+
+`docker-compose.yml` and `docker-compose.prod.yml` start the API with `prisma db push`, not `prisma migrate deploy`. `db push` makes the tables match `schema.prisma` and runs no migration SQL, so the partial unique index and the backfill above never happen, and because the index is not in `schema.prisma`, `db push` treats it as drift and can drop it again on any later start. Without the index two accounts can hold the same number as verified. The API guards against that without the index (verifying a number another account has verified answers 409, and SMS sign-in and reset treat a number with more than one verified holder as unknown and log an ERROR with the masked number), but the index is the real protection.
+
+On such a database run this once, in this order, with `psql` against the API database:
+
+```sql
+-- 1. Verified numbers held by more than one account. Resolve each (set
+--    "phoneVerifiedAt" to NULL on all but the real owner) before step 2, or the
+--    index cannot be created.
+SELECT "phoneE164", count(*) AS accounts, array_agg("id") AS user_ids
+FROM "User"
+WHERE "phoneVerifiedAt" IS NOT NULL AND "phoneE164" IS NOT NULL
+GROUP BY "phoneE164"
+HAVING count(*) > 1;
+
+-- 2. The index.
+CREATE UNIQUE INDEX IF NOT EXISTS "User_phoneE164_verified_key"
+  ON "User" ("phoneE164")
+  WHERE "phoneVerifiedAt" IS NOT NULL;
+
+-- 3. The backfill, the same statement as in the migration.
+UPDATE "User" AS u
+SET "phone" = m."national",
+    "phoneE164" = '+977' || m."national"
+FROM (
+  SELECT "id",
+         regexp_replace(
+           regexp_replace("phone", '[[:space:]().-]', '', 'g'),
+           '^(\+977|977|00977)?0?(9[678][0-9]{8})$',
+           '\2'
+         ) AS "national"
+  FROM "User"
+  WHERE regexp_replace("phone", '[[:space:]().-]', '', 'g')
+        ~ '^(\+977|977|00977)?0?9[678][0-9]{8}$'
+) AS m
+WHERE u."id" = m."id";
+
+-- 4. Rows that have a phone but still no "phoneE164": the backfill left them
+--    alone because they are not clearly a Nepali mobile. The user fixes the
+--    number in the app, or an admin edits it.
+SELECT "id", "role", "phone"
+FROM "User"
+WHERE "phone" IS NOT NULL AND "phone" <> '' AND "phoneE164" IS NULL;
+```
+
+Run step 2 again after any deploy that ran `db push` against a database where the index was dropped (check with `\d "User"`); it is a no-op when the index exists. The lasting fix is to deploy with `prisma migrate deploy`, which needs the database baselined first; moving the compose files over is the owner's decision.

@@ -114,10 +114,12 @@ def phone_user(**over):
 
 
 class FakeUserTable:
-    """db.user with the partial unique index on verified phone numbers."""
+    """db.user with the partial unique index on verified phone numbers. Set
+    `enforce_unique` to False to model a database where the index is missing."""
 
     def __init__(self, *rows):
         self.rows = list(rows)
+        self.enforce_unique = True
 
     def _select(self, where: dict) -> list:
         return [r for r in self.rows if _matches(r, where)]
@@ -130,9 +132,13 @@ class FakeUserTable:
         await asyncio.sleep(0)
         return next(iter(self._select(where)), None)
 
+    async def find_many(self, where: dict, take: int | None = None):
+        await asyncio.sleep(0)
+        return self._select(where)[:take]
+
     def _check_unique(self, row, data: dict) -> None:
         verified = data.get("phoneVerifiedAt")
-        if verified is None:
+        if verified is None or not self.enforce_unique:
             return
         phone = data.get("phoneE164", row.phoneE164)
         if any(o is not row and o.phoneVerifiedAt and o.phoneE164 == phone for o in self.rows):

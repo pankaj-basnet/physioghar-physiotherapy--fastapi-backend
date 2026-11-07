@@ -191,7 +191,12 @@ whether the request was dropped. A cooldown is therefore a silent no-op (no 429)
 on these two endpoints.
 
 Eligible means: role `PATIENT`, `phoneVerifiedAt` set, `phoneE164` equal to the
-normalised input, status not `REJECTED` (how admins deactivate accounts).
+normalised input, status not `REJECTED` (how admins deactivate accounts), and the
+only account with that number verified. If several accounts have it verified
+(the partial unique index is missing, see `docs/phone_numbers.md`), the number is
+treated like an unknown one on all four unauthenticated endpoints and one ERROR
+with the masked number is logged. `verify-otp` also checks for another verified
+holder itself, so it answers 409 without depending on the index.
 
 ## Code lifecycle
 

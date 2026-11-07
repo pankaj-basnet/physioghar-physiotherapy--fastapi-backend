@@ -135,6 +135,12 @@ async def verify_phone(
     phone = current_user.phoneE164
     if not phone or not await verify(db, phone, PHONE_VERIFY, data.code, current_user.id):
         raise _invalid_code()
+    # The unique index is the backstop; a database without it relies on this check.
+    elsewhere = await db.user.find_first(
+        where={"phoneE164": phone, "phoneVerifiedAt": {"not": None}, "id": {"not": current_user.id}}
+    )
+    if elsewhere:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_ALREADY_VERIFIED_ELSEWHERE)
     try:
         # The guard also fails when the number changed since the code was sent.
         marked = await db.user.update_many(
