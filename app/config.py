@@ -1,5 +1,4 @@
 import json
-
 from typing import Literal
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
