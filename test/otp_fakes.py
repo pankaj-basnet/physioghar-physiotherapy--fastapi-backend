@@ -97,7 +97,7 @@ class FakeOtpTable:
 
     async def create(self, data: dict):
         await asyncio.sleep(0)
-        row = otp_row(**{"id": f"otp-{len(self.rows) + 1}", **data})
+        row = otp_row(**{"id": f"otp-{len(self.rows) + 1}", "hashed": False, **data})
         self.rows.append(row)
         return row
 

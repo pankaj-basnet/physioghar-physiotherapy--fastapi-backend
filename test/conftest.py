@@ -269,6 +269,8 @@ def _make_table_mock():
     # Prisma's update_many returns the number of rows it changed. The payment
     # state machine compares-and-sets with it, so the default is "one row".
     tbl.update_many.return_value = 1
+    # Likewise delete_many: compare-and-delete callers expect one row gone.
+    tbl.delete_many.return_value = 1
     # Lookups that find nothing by default; tests set what they need.
     tbl.find_first.return_value = None
     tbl.count.return_value = 0

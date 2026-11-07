@@ -154,7 +154,35 @@ async def verify_otp(db: Prisma, email: str, code: str, purpose: str = "signup")
         )
         return False
 
-    consumed = await db.emailverification.update_many(
-        where={**still_open, "expiresAt": {"gt": now}}, data={"used": True}
+    verified = await db.emailverification.update_many(
+        where={**still_open, "expiresAt": {"gt": now}},
+        data={"used": True, "verifiedAt": now},
     )
-    return consumed == 1
+    return verified == 1
+
+
+async def find_verified_otp(db: Prisma, email: str, purpose: str):
+    """The latest code that was successfully verified and has not expired.
+
+    ``used`` alone is not enough: a code replaced by a newer one is also marked
+    used without ever having been verified.
+    """
+    record = await db.emailverification.find_first(
+        where={"email": email, "purpose": purpose, "verifiedAt": {"not": None}},
+        order={"createdAt": "desc"},
+    )
+    if not record or record.expiresAt < datetime.now(timezone.utc):
+        return None
+    return record
+
+
+async def consume_verified_otp(db: Prisma, record) -> bool:
+    """Spend a verified code. Only one of any number of concurrent callers wins."""
+    deleted = await db.emailverification.delete_many(
+        where={
+            "id": record.id,
+            "verifiedAt": {"not": None},
+            "expiresAt": {"gt": datetime.now(timezone.utc)},
+        }
+    )
+    return deleted == 1

@@ -1,5 +1,5 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
-from datetime import datetime, timezone
+from datetime import datetime
 from prisma import Prisma
 from prisma.enums import Role
 
@@ -40,7 +40,14 @@ from app import (
 )
 from app.media import first_photo_url
 from app.services.email.notifications import send_application_received_email
-from app.services.otp import code_matches, create_otp, send_otp_email, verify_otp
+from app.services.otp import (
+    code_matches,
+    consume_verified_otp,
+    create_otp,
+    find_verified_otp,
+    send_otp_email,
+    verify_otp,
+)
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -177,15 +184,13 @@ async def signup(
             detail="Email already registered",
         )
 
-    last_otp = await db.emailverification.find_first(
-        where={"email": data.email.lower().strip(), "purpose": "signup", "used": True},
-        order={"createdAt": "desc"},
+    not_verified = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Email not verified. Please verify your email first.",
     )
-    if not last_otp or last_otp.expiresAt < datetime.now(timezone.utc):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email not verified. Please verify your email first.",
-        )
+    verified_otp = await find_verified_otp(db, data.email.lower().strip(), "signup")
+    if not verified_otp:
+        raise not_verified
 
     payload = data.model_dump()
 
@@ -239,6 +244,9 @@ async def signup(
         if referrer and referrer.email != data.email and referrer.role == user_data["role"]:
             user_data["referredByCode"] = submitted_code
             user_data["referredById"] = referrer.id
+
+    if not await consume_verified_otp(db, verified_otp):
+        raise not_verified
 
     user = await create_user(db, user_data)
 
@@ -387,19 +395,13 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
     if not existing:
         raise invalid
 
-    record = await db.emailverification.find_first(
-        where={"email": data.email, "purpose": "password_reset", "used": True},
-        order={"createdAt": "desc"},
-    )
-    if (
-        record is None
-        or record.expiresAt < datetime.now(timezone.utc)
-        or not code_matches(record, data.code)
-    ):
+    record = await find_verified_otp(db, data.email, "password_reset")
+    if record is None or not code_matches(record, data.code):
         raise invalid
 
     # Consume the code: one verification authorizes exactly one reset.
-    await db.emailverification.delete(where={"id": record.id})
+    if not await consume_verified_otp(db, record):
+        raise invalid
     await update_user(
         db,
         existing.id,
