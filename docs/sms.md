@@ -48,7 +48,12 @@ raising.
 
 ## Config
 
-All keys are optional; declare new ones in `Settings` (`extra="forbid"`).
+All keys are optional; declare new ones in `Settings` (`extra="forbid"`). Startup
+fails on a value that would silently defeat a cap: `SMS_COST_PER_SMS_NPR` and
+`SMS_TIMEOUT_SECONDS` must be finite and above 0, `SMS_MONTHLY_CAP_NPR`,
+`SMS_DAILY_CAP_COUNT` and `SMS_LOW_CREDIT_THRESHOLD` finite and 0 or more, and
+with `SMS_PROVIDER=sparrow`, `SPARROW_BASE_URL` must start with `https://` (the
+token is sent in the request).
 
 | Key | Default | Meaning |
 |---|---|---|

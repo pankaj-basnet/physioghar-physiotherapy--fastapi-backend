@@ -91,12 +91,12 @@ class Settings(BaseSettings):
     sparrow_token: str = ""
     sparrow_base_url: str = "https://api.sparrowsms.com/v2"
     sms_sender_id: str = ""
-    sms_timeout_seconds: float = 10
+    sms_timeout_seconds: float = Field(10, gt=0, allow_inf_nan=False)
     # Used for estimates and the monthly cap only; Sparrow does not report cost.
-    sms_cost_per_sms_npr: float = 2.0
-    sms_monthly_cap_npr: float = 5000
-    sms_daily_cap_count: int = 500
-    sms_low_credit_threshold: float = 50
+    sms_cost_per_sms_npr: float = Field(2.0, gt=0, allow_inf_nan=False)
+    sms_monthly_cap_npr: float = Field(5000, ge=0, allow_inf_nan=False)
+    sms_daily_cap_count: int = Field(500, ge=0)
+    sms_low_credit_threshold: float = Field(50, ge=0, allow_inf_nan=False)
 
     upload_dir: str = "./Upload"
 
@@ -176,6 +176,13 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "SMS_PROVIDER=sparrow requires SPARROW_TOKEN and SMS_SENDER_ID"
+            )
+        if self.sms_provider == "sparrow" and not self.sparrow_base_url.strip().lower().startswith(
+            "https://"
+        ):
+            raise ValueError(
+                "SPARROW_BASE_URL must start with https:// when SMS_PROVIDER=sparrow "
+                "(the API token travels in the request)"
             )
         if self.sms_provider == "console" and not self.uvicorn_reload:
             raise ValueError(

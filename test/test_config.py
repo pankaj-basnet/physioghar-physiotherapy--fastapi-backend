@@ -111,6 +111,57 @@ def test_sparrow_with_token_and_sender_id_starts():
     assert settings.sms_provider == "sparrow"
 
 
+SPARROW = {"sms_provider": "sparrow", "sparrow_token": "tok", "sms_sender_id": "PhysioGhar"}
+NAN = float("nan")
+INF = float("inf")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("sms_cost_per_sms_npr", 0),
+        ("sms_cost_per_sms_npr", -2),
+        ("sms_cost_per_sms_npr", NAN),
+        ("sms_cost_per_sms_npr", INF),
+        ("sms_monthly_cap_npr", -1),
+        ("sms_monthly_cap_npr", NAN),
+        ("sms_monthly_cap_npr", INF),
+        ("sms_daily_cap_count", -1),
+        ("sms_low_credit_threshold", -1),
+        ("sms_low_credit_threshold", NAN),
+        ("sms_low_credit_threshold", INF),
+        ("sms_timeout_seconds", 0),
+        ("sms_timeout_seconds", -5),
+        ("sms_timeout_seconds", NAN),
+        ("sms_timeout_seconds", INF),
+    ],
+)
+def test_sms_numbers_must_be_finite_and_in_range(field, value):
+    with pytest.raises(ValidationError, match=field):
+        _sms_settings(**{field: value})
+
+
+@pytest.mark.parametrize("field", ["sms_monthly_cap_npr", "sms_daily_cap_count", "sms_low_credit_threshold"])
+def test_a_zero_cap_or_threshold_is_allowed(field):
+    assert getattr(_sms_settings(**{field: 0}), field) == 0
+
+
+@pytest.mark.parametrize(
+    "url", ["http://api.sparrowsms.com/v2", "", "   ", "api.sparrowsms.com/v2", "ftp://api.sparrowsms.com/v2"]
+)
+def test_sparrow_base_url_must_be_https(url):
+    with pytest.raises(ValidationError, match="SPARROW_BASE_URL"):
+        _sms_settings(**SPARROW, sparrow_base_url=url)
+
+
+def test_an_https_sparrow_base_url_is_accepted():
+    assert _sms_settings(**SPARROW, sparrow_base_url="https://sms.example.com/v2").sms_provider == "sparrow"
+
+
+def test_the_base_url_is_not_checked_while_sparrow_is_off():
+    assert _sms_settings(sparrow_base_url="").sms_provider == "none"
+
+
 def test_console_provider_allowed_in_development():
     assert _sms_settings(sms_provider="console", uvicorn_reload=True).sms_provider == "console"
 
