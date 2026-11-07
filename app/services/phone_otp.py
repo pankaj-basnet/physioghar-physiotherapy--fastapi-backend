@@ -29,7 +29,9 @@ LOGIN = "login"
 PASSWORD_RESET = "password_reset"
 
 MAX_CODES_PER_PHONE_PER_HOUR = 5
-MAX_SMS_PER_IP_PER_HOUR = 10
+# Generous on purpose: carrier-grade NAT puts many users behind one public
+# address. The per-phone cap and the daily and monthly caps bound the cost.
+MAX_SMS_PER_IP_PER_HOUR = 30
 MAX_VERIFY_CODES_PER_USER_PER_HOUR = 3
 RETENTION = timedelta(days=1)
 _HOUR = timedelta(hours=1)
@@ -166,6 +168,19 @@ async def deliver_otp(
         await send_otp_email(user.email, user.name, code, otp.purpose)
         return "email"
     return None
+
+
+async def find_sms_account(db: Prisma, phone_e164: str):
+    """The patient who may sign in or reset a password by SMS code on this
+    number: a verified phone, an active account. Therapists and admins never."""
+    return await db.user.find_first(
+        where={
+            "phoneE164": phone_e164,
+            "phoneVerifiedAt": {"not": None},
+            "role": "PATIENT",
+            "status": {"not": "REJECTED"},
+        }
+    )
 
 
 async def verify(db: Prisma, phone_e164: str, purpose: str, code: str) -> bool:

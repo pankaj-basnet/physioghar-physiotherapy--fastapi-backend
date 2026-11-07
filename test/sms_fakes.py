@@ -63,11 +63,17 @@ class FakeSmsTable:
     @staticmethod
     def _matches(row, where: dict) -> bool:
         for field, cond in where.items():
+            if field == "OR":
+                if not any(FakeSmsTable._matches(row, branch) for branch in cond):
+                    return False
+                continue
             value = getattr(row, field)
             if isinstance(cond, dict):
                 if "gte" in cond and not value >= cond["gte"]:
                     return False
                 if "gt" in cond and not value > cond["gt"]:
+                    return False
+                if "lt" in cond and not value < cond["lt"]:
                     return False
                 if "not" in cond and value == cond["not"]:
                     return False
@@ -88,6 +94,14 @@ class FakeSmsTable:
             reverse=newest_first,
         )[skip:]
         return found[0] if found else None
+
+    async def find_many(self, where: dict | None = None, order=None, take: int | None = None):
+        await asyncio.sleep(0)
+        rows = [r for r in self.rows if self._matches(r, where or {})]
+        for clause in reversed(order or []):
+            ((field, direction),) = clause.items()
+            rows.sort(key=lambda r: getattr(r, field), reverse=direction == "desc")
+        return rows[:take] if take is not None else rows
 
     async def count(self, where: dict) -> int:
         await asyncio.sleep(0)

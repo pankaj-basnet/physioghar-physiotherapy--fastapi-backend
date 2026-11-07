@@ -28,6 +28,7 @@ from app.routers import (
     admin_router,
     admin_extras_router,
     admin_notification_templates_router,
+    admin_sms_router,
     auth_router,
     availability_router,
     cart_router,
@@ -35,6 +36,7 @@ from app.routers import (
     earnings_router,
     packages_router,
     notifications_router,
+    phone_auth_router,
     points_router,
     coverage_router,
     patients_router,
@@ -139,6 +141,7 @@ if settings.rate_limit_enabled:
     )
 
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(phone_auth_router, prefix="/api/v1")
 app.include_router(patients_router, prefix="/api/v1")
 app.include_router(therapist_application_router, prefix="/api/v1")
 app.include_router(therapists_router, prefix="/api/v1")
@@ -150,6 +153,7 @@ app.include_router(payments_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(admin_extras_router, prefix="/api/v1")
 app.include_router(admin_notification_templates_router, prefix="/api/v1")
+app.include_router(admin_sms_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(uploads_router, prefix="/api/v1")
 app.include_router(reviews_router, prefix="/api/v1")

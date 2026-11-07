@@ -6,6 +6,7 @@ import pytest
 from app.config import settings
 from app.services.otp import hash_code
 from app.services.phone_otp import (
+    MAX_SMS_PER_IP_PER_HOUR,
     OtpCooldownError,
     OtpLimitError,
     hash_ip,
@@ -243,28 +244,32 @@ class TestVerify:
 class TestIpLimit:
     async def test_ten_sends_an_hour_per_ip(self):
         db = phone_otp_db()
-        for i in range(10):
+        for i in range(MAX_SMS_PER_IP_PER_HOUR):
             db.smsmessage.add(ipHash="h", createdAt=_past(20 + i))
 
         wait = await ip_limit_wait(db, "h")
 
-        # The oldest send (29 minutes old) leaves the window in 31 minutes.
-        assert 30 * 60 <= wait <= 31 * 60
+        # The oldest send is 20 + cap - 1 minutes old and leaves the window after the rest.
+        left = 60 - (20 + MAX_SMS_PER_IP_PER_HOUR - 1)
+        assert left * 60 <= wait <= (left + 1) * 60
+
+    async def test_the_cap_is_thirty_an_hour(self):
+        assert MAX_SMS_PER_IP_PER_HOUR == 30
 
     async def test_below_the_cap_is_no_wait(self):
         db = phone_otp_db()
-        for i in range(9):
+        for _ in range(MAX_SMS_PER_IP_PER_HOUR - 1):
             db.smsmessage.add(ipHash="h", createdAt=_past(20))
 
         assert await ip_limit_wait(db, "h") == 0
 
     async def test_other_ips_skipped_rows_and_old_rows_do_not_count(self):
         db = phone_otp_db()
-        for i in range(4):
+        for _ in range(MAX_SMS_PER_IP_PER_HOUR):
             db.smsmessage.add(ipHash="other", createdAt=_past(5))
             db.smsmessage.add(ipHash="h", createdAt=_past(5), status="skipped")
             db.smsmessage.add(ipHash="h", createdAt=_past(90))
-        for i in range(4):
+        for _ in range(MAX_SMS_PER_IP_PER_HOUR - 1):
             db.smsmessage.add(ipHash="h", createdAt=_past(5))
 
         assert await ip_limit_wait(db, "h") == 0

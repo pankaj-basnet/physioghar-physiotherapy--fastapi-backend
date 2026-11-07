@@ -20,6 +20,7 @@ from app.routers import (
     admin_extras_router,
     admin_notification_templates_router,
     admin_router,
+    admin_sms_router,
     availability_router,
     notifications_router,
     auth_router,
@@ -28,6 +29,7 @@ from app.routers import (
     earnings_router,
     patients_router,
     payments_router,
+    phone_auth_router,
     products_router,
     reports_router,
     reviews_router,
@@ -69,6 +71,8 @@ _test_app.include_router(earnings_router, prefix="/api/v1")
 _test_app.include_router(settings_router, prefix="/api/v1")
 _test_app.include_router(admin_extras_router, prefix="/api/v1")
 _test_app.include_router(admin_notification_templates_router, prefix="/api/v1")
+_test_app.include_router(admin_sms_router, prefix="/api/v1")
+_test_app.include_router(phone_auth_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")

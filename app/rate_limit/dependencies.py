@@ -101,21 +101,23 @@ def _resolve_identifier(request: Request, strategy: str) -> str:
                     return f"user:{user_id}"
             except Exception:
                 pass
-        return f"ip:{_get_client_ip(request)}"
+        return f"ip:{get_client_ip(request)}"
 
     if strategy == "ip":
-        return f"ip:{_get_client_ip(request)}"
+        return f"ip:{get_client_ip(request)}"
 
     if strategy == "api_key":
         api_key = request.headers.get("x-api-key", "")
         if api_key:
             return f"apikey:{api_key}"
-        return f"ip:{_get_client_ip(request)}"
+        return f"ip:{get_client_ip(request)}"
 
-    return f"ip:{_get_client_ip(request)}"
+    return f"ip:{get_client_ip(request)}"
 
 
-def _get_client_ip(request: Request) -> str:
+def get_client_ip(request: Request) -> str:
+    """The caller's address as the rate limiter sees it: the first
+    `X-Forwarded-For` entry when the header is present, else the socket peer."""
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         return forwarded.split(",")[0].strip()

@@ -3,6 +3,9 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from prisma.errors import UniqueViolationError
 
 from app.config import settings
 from app.services.otp import hash_code
@@ -79,5 +82,76 @@ class FakePhoneOtpTable:
         self.rows = [r for r in self.rows if r.id != where["id"]]
 
 
-def phone_otp_db(*rows) -> SimpleNamespace:
-    return SimpleNamespace(phoneotp=FakePhoneOtpTable(*rows), smsmessage=FakeSmsTable())
+def phone_user(**over):
+    """A verified-phone patient, as the database returns a User row."""
+    now = datetime.now(UTC)
+    fields = {
+        "id": "patient-1",
+        "name": "Test Patient",
+        "email": "patient@test.com",
+        "password": "x",
+        "role": "PATIENT",
+        "city": "Kathmandu",
+        "phone": "9812345678",
+        "phoneE164": PHONE,
+        "phoneVerifiedAt": now,
+        "specialty": None,
+        "status": "APPROVED",
+        "mustChangePassword": False,
+        "hasPassword": True,
+        "tokenVersion": 0,
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    fields.update(over)
+    return SimpleNamespace(**fields)
+
+
+class FakeUserTable:
+    """db.user with the partial unique index on verified phone numbers."""
+
+    def __init__(self, *rows):
+        self.rows = list(rows)
+
+    def _select(self, where: dict) -> list:
+        return [r for r in self.rows if _matches(r, where)]
+
+    async def find_unique(self, where: dict):
+        await asyncio.sleep(0)
+        return next(iter(self._select(where)), None)
+
+    async def find_first(self, where: dict):
+        await asyncio.sleep(0)
+        return next(iter(self._select(where)), None)
+
+    def _check_unique(self, row, data: dict) -> None:
+        verified = data.get("phoneVerifiedAt")
+        if verified is None:
+            return
+        phone = data.get("phoneE164", row.phoneE164)
+        if any(o is not row and o.phoneVerifiedAt and o.phoneE164 == phone for o in self.rows):
+            raise UniqueViolationError({"error": "Unique constraint failed"})
+
+    async def update(self, where: dict, data: dict):
+        await asyncio.sleep(0)
+        (row,) = self._select(where)
+        self._check_unique(row, data)
+        _apply(row, data)
+        return row
+
+    async def update_many(self, where: dict, data: dict) -> int:
+        await asyncio.sleep(0)
+        selected = self._select(where)
+        for row in selected:
+            self._check_unique(row, data)
+            _apply(row, data)
+        return len(selected)
+
+
+def phone_otp_db(*rows, users=()) -> SimpleNamespace:
+    return SimpleNamespace(
+        phoneotp=FakePhoneOtpTable(*rows),
+        smsmessage=FakeSmsTable(),
+        user=FakeUserTable(*users),
+        devicetoken=SimpleNamespace(delete_many=AsyncMock(return_value=1)),
+    )
