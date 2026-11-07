@@ -81,11 +81,16 @@ Checked in this order; the first that applies wins and is recorded.
 3. `non_nepal`: not a `+977` mobile. Nothing else ever reaches a provider.
 4. `unhealthy`: the provider reported a misconfiguration or no credit within the
    last 5 minutes (in-process window). One ERROR is logged when the window opens.
-5. `daily_cap`: sent messages since midnight in Nepal (UTC+5:45) reached
-   `SMS_DAILY_CAP_COUNT`.
+5. `daily_cap`: messages since midnight in Nepal (UTC+5:45) that were sent or
+   timed out reached `SMS_DAILY_CAP_COUNT`.
 6. `monthly_cap`: this month's estimated spend plus this message's cost would
    exceed `SMS_MONTHLY_CAP_NPR`. The month is the Gregorian calendar month in
    Nepal time.
+
+Both caps count a `failed` row whose `providerCode` is `network` like a sent one
+(a timeout says nothing about whether Sparrow delivered and billed the message),
+the monthly spend at the estimate (`segments x SMS_COST_PER_SMS_NPR`). Other
+failures, skips and the transient `unknown` row do not count.
 7. Call the provider.
 
 `skipped` rows carry the reason in `error` and cost 0. `failed` rows carry the
@@ -99,14 +104,15 @@ again.
 Segments: GSM-7 text is 1 segment up to 160 septets, else `ceil(n / 153)`
 (extension characters such as `{` or the euro sign count two). Any other
 character makes it UCS-2: 70, else `ceil(n / 67)`. Cost is `segments x
-SMS_COST_PER_SMS_NPR` and is stored only for `sent` rows. A timed-out send that
-did go out is therefore not counted against the monthly cap.
+SMS_COST_PER_SMS_NPR` and is stored only for `sent` rows; a timed-out send is added
+to the monthly spend at that estimate when the caps are checked.
 
 `render_otp_text(code, minutes)` returns the one template for all purposes
 (`{code} is your PhysioGhar code. It expires in {minutes} min. Do not share
 it.`), ASCII, one segment for a 6-digit code and any expiry up to 99.
 
-`month_usage(db)` returns the month's sent count and estimated spend, and
+`month_usage(db)` returns the month's sent count and estimated spend (timed-out
+sends included in the spend), and
 `credits_status()` the provider name, whether it is enabled and its live credit
 balance, for the admin status endpoint.
 
@@ -293,6 +299,12 @@ header is present, else the socket peer. It is stored only as a keyed hash.
   to ask for a new one under the 3 per hour verification cap. Authenticated users
   can also learn that a number is verified elsewhere from the 409 on `send-otp`;
   the contract specifies that answer. Accepted.
+
+- **The caps are checked, then the message is sent.** Concurrent sends for
+  different numbers can all pass the daily and monthly checks before any of them
+  is recorded, so a burst can overshoot a cap by up to its own size. The per-phone
+  cooldown and `claimKey` bound a burst to one SMS per number per window, and the
+  per-address and per-phone hourly caps bound the rest. Accepted.
 
 ## What is not built
 

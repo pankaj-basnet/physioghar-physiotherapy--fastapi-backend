@@ -304,6 +304,62 @@ class TestMonthlyCap:
         assert await send(db) == SmsOutcome("skipped", "daily_cap")
 
 
+class TestAmbiguousFailuresCount:
+    """A timeout may have been delivered and billed, so a `network` failure counts
+    against both caps at the estimated cost; any other failure does not."""
+
+    @staticmethod
+    def timeouts(provider, n=20):
+        provider.results = [SendResult(ok=False, code="network", message="ReadTimeout")] * n
+
+    async def test_timeouts_count_toward_the_daily_cap(self, provider, monkeypatch):
+        monkeypatch.setattr(settings, "sms_daily_cap_count", 2)
+        self.timeouts(provider)
+        db = sms_db()
+
+        outcomes = [await send(db, key=f"k{i}") for i in range(10)]
+
+        assert len(provider.sent) == 2
+        assert outcomes[2:] == [SmsOutcome("skipped", "daily_cap")] * 8
+
+    async def test_timeouts_count_toward_the_monthly_spend_at_the_estimated_cost(self, provider, monkeypatch):
+        monkeypatch.setattr(settings, "sms_monthly_cap_npr", 6)
+        self.timeouts(provider)
+        db = sms_db()
+
+        outcomes = [await send(db, key=f"k{i}") for i in range(5)]
+
+        assert len(provider.sent) == 3
+        assert outcomes[3:] == [SmsOutcome("skipped", "monthly_cap")] * 2
+
+    async def test_other_failures_do_not_count(self, provider, monkeypatch):
+        monkeypatch.setattr(settings, "sms_daily_cap_count", 1)
+        provider.results = [SendResult(ok=False, code="1010", message="rejected")]
+        db = sms_db()
+
+        await send(db, key="a")
+
+        assert await send(db, key="b") == SmsOutcome("sent", None)
+
+    async def test_yesterdays_timeouts_do_not_count(self, provider, monkeypatch):
+        monkeypatch.setattr(settings, "sms_daily_cap_count", 1)
+        db = sms_db()
+        db.smsmessage.add(status="failed", providerCode="network", costNpr=0, createdAt=DAY_START_UTC - timedelta(minutes=1))
+
+        assert await send(db) == SmsOutcome("sent", None)
+
+    async def test_month_usage_adds_the_estimate_but_counts_only_sent_messages(self):
+        db = sms_db()
+        db.smsmessage.add(costNpr=2.0, createdAt=MONTH_START_UTC + timedelta(days=1))
+        db.smsmessage.add(status="failed", providerCode="network", segments=2, costNpr=0, createdAt=MONTH_START_UTC + timedelta(days=2))
+        db.smsmessage.add(status="failed", providerCode="network", segments=1, costNpr=0, createdAt=MONTH_START_UTC - timedelta(days=1))
+        db.smsmessage.add(status="failed", providerCode="1010", segments=1, costNpr=0, createdAt=MONTH_START_UTC + timedelta(days=2))
+
+        usage = await month_usage(db)
+
+        assert (usage.count, usage.spend_npr) == (1, 2.0 + 2 * settings.sms_cost_per_sms_npr)
+
+
 class TestUsage:
     async def test_month_usage_counts_sent_rows_in_the_month(self):
         db = sms_db()

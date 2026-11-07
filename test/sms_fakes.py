@@ -112,8 +112,8 @@ class FakeSmsTable:
         matched = [r for r in self.rows if self._matches(r, where)]
         if not matched:
             return []
-        total = builtins.sum(r.costNpr for r in matched)
-        return [{by[0]: matched[0].status, "_sum": {"costNpr": float(total)}}]
+        totals = {field: float(builtins.sum(getattr(r, field) for r in matched)) for field in sum}
+        return [{by[0]: matched[0].status, "_sum": totals}]
 
     async def create(self, data: dict):
         await asyncio.sleep(0)

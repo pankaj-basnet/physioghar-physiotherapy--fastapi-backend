@@ -42,6 +42,10 @@ _OTP_TEXT = "{code} is your PhysioGhar code. It expires in {minutes} min. Do not
 
 _CAP_REASONS = ("daily_cap", "monthly_cap")
 
+# A timeout says nothing about whether the message went out, so it is counted
+# against the caps like a sent one.
+_TIMED_OUT = {"status": "failed", "providerCode": "network"}
+
 Status = Literal["sent", "failed", "skipped"]
 
 _clock = time.monotonic
@@ -58,6 +62,9 @@ class SmsOutcome:
 
 @dataclass(frozen=True)
 class MonthUsage:
+    """`count` is messages Sparrow accepted; `spend_npr` also includes the estimated
+    cost of timed-out sends, which may have been delivered and billed."""
+
     count: int
     spend_npr: float
 
@@ -118,16 +125,27 @@ def _outcome(row) -> SmsOutcome:
     return SmsOutcome("failed", row.providerCode)
 
 
+async def sent_today(db: Prisma) -> int:
+    """Messages since Nepal midnight that went out or may have (timed out)."""
+    return await db.smsmessage.count(
+        where={
+            "OR": [{"status": "sent"}, _TIMED_OUT],
+            "createdAt": {"gte": nepal_midnight_utc(nepal_today())},
+        }
+    )
+
+
 async def month_usage(db: Prisma) -> MonthUsage:
-    """Sent messages and their estimated cost in the current Nepal calendar month."""
-    where = {
-        "status": "sent",
-        "createdAt": {"gte": nepal_midnight_utc(nepal_today().replace(day=1))},
-    }
-    count = await db.smsmessage.count(where=where)
-    groups = await db.smsmessage.group_by(by=["status"], where=where, sum={"costNpr": True})
-    spend = groups[0]["_sum"]["costNpr"] if groups else 0.0
-    return MonthUsage(count, float(spend or 0.0))
+    """Messages sent in the current Nepal calendar month and their estimated cost,
+    timed-out sends included at the estimate."""
+    since = {"createdAt": {"gte": nepal_midnight_utc(nepal_today().replace(day=1))}}
+    sent = {"status": "sent", **since}
+    count = await db.smsmessage.count(where=sent)
+    groups = await db.smsmessage.group_by(by=["status"], where=sent, sum={"costNpr": True})
+    spend = float((groups[0]["_sum"]["costNpr"] if groups else 0.0) or 0.0)
+    timed_out = await db.smsmessage.group_by(by=["status"], where={**_TIMED_OUT, **since}, sum={"segments": True})
+    segments = (timed_out[0]["_sum"]["segments"] if timed_out else 0) or 0
+    return MonthUsage(count, spend + segments * settings.sms_cost_per_sms_npr)
 
 
 async def credits_status() -> CreditsStatus:
@@ -145,10 +163,7 @@ async def _skip_reason(db: Prisma, provider, phone_e164: str, cost: float) -> st
         return "non_nepal"
     if _is_unhealthy():
         return "unhealthy"
-    sent_today = await db.smsmessage.count(
-        where={"status": "sent", "createdAt": {"gte": nepal_midnight_utc(nepal_today())}}
-    )
-    if sent_today >= settings.sms_daily_cap_count:
+    if await sent_today(db) >= settings.sms_daily_cap_count:
         return "daily_cap"
     if (await month_usage(db)).spend_npr + cost > settings.sms_monthly_cap_npr:
         return "monthly_cap"
