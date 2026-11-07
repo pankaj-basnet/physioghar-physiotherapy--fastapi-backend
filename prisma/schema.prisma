@@ -926,14 +926,16 @@ model Service {
 }
 
 model EmailVerification {
-  id        String   @id @default(cuid())
-  email     String
-  code      String
-  purpose   String   @default("signup")
-  expiresAt DateTime
-  used      Boolean  @default(false)
-  attempts  Int      @default(0)
-  createdAt DateTime @default(now())
+  id         String    @id @default(cuid())
+  email      String
+  code       String
+  salt       String?
+  purpose    String    @default("signup")
+  expiresAt  DateTime
+  used       Boolean   @default(false)
+  verifiedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
 
   @@index([email, purpose])
   @@index([expiresAt])

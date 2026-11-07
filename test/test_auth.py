@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 from prisma.enums import Role
 
 from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
+from .otp_fakes import otp_row
 
 SIGNUP_DATA = {
     "name": "New User",
@@ -396,14 +397,12 @@ class TestResetPassword:
     fresh, unused OTP — not authorize off any historic 'verified' record."""
 
     def _record(self, code="654321", *, expired=False):
-        return SimpleNamespace(
+        return otp_row(
+            code,
             id="otp-reset-1",
-            email="patient@test.com",
-            code=code,
             purpose="password_reset",
             used=True,
-            attempts=0,
-            createdAt=NOW,
+            verifiedAt=NOW,
             expiresAt=NOW - timedelta(minutes=1) if expired else NOW + timedelta(minutes=5),
         )
 

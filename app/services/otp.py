@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import secrets
 import string
@@ -15,6 +16,19 @@ OTP_TEMPLATE_PATH = "app/templates/otp_email.html"
 def _generate_code() -> str:
     # secrets (not random) — an OTP is a credential and must be unpredictable.
     return "".join(secrets.choice(string.digits) for _ in range(settings.otp_length))
+
+
+def _hash_code(salt: str, code: str) -> str:
+    return hmac.new(
+        settings.secret_key.encode(), (salt + code).encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def code_matches(record, code: str) -> bool:
+    # Rows written before codes were hashed carry no salt and are never valid.
+    if not record.salt:
+        return False
+    return hmac.compare_digest(record.code, _hash_code(record.salt, code))
 
 
 def _render_otp_email(name: str, code: str, purpose: str = "signup") -> str:
@@ -96,10 +110,12 @@ async def create_otp(
     )
 
     code = _generate_code()
+    salt = secrets.token_hex(16)
     await db.emailverification.create(
         data={
             "email": email,
-            "code": code,
+            "code": _hash_code(salt, code),
+            "salt": salt,
             "purpose": purpose,
             "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
         }
@@ -130,7 +146,7 @@ async def verify_otp(db: Prisma, email: str, code: str, purpose: str = "signup")
     if record.attempts >= settings.otp_max_attempts:
         return False
 
-    if not hmac.compare_digest(record.code, code):
+    if not code_matches(record, code):
         await db.emailverification.update(
             where={"id": record.id},
             data={"attempts": record.attempts + 1},

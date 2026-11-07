@@ -1,5 +1,3 @@
-import hmac
-
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from datetime import datetime, timezone
 from prisma import Prisma
@@ -42,7 +40,7 @@ from app import (
 )
 from app.media import first_photo_url
 from app.services.email.notifications import send_application_received_email
-from app.services.otp import create_otp, send_otp_email, verify_otp
+from app.services.otp import code_matches, create_otp, send_otp_email, verify_otp
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -396,7 +394,7 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
     if (
         record is None
         or record.expiresAt < datetime.now(timezone.utc)
-        or not hmac.compare_digest(record.code, data.code)
+        or not code_matches(record, data.code)
     ):
         raise invalid
 
