@@ -221,8 +221,38 @@ class TestSendVerificationCode:
         h.provider.results = [SendResult(ok=False, code="network")]
 
         assert h.post("/send-otp").status_code == 503
-        assert h.db.phoneotp.rows == []
+        (row,) = h.db.phoneotp.rows
+        assert row.usedAt is not None
         assert h.post("/send-otp").status_code == 202
+
+    def test_failed_sends_still_count_toward_the_users_hourly_cap(self, make):
+        user = patient(phoneVerifiedAt=None)
+        h = make(user)
+        h.act_as(user)
+        h.provider.enabled = False
+
+        for _ in range(phone_otp.MAX_VERIFY_CODES_PER_USER_PER_HOUR):
+            assert h.post("/send-otp").status_code == 503
+        response = h.post("/send-otp")
+
+        assert response.status_code == 429
+        assert response.json()["resendAfter"] > 0
+
+    def test_five_failed_sends_exhaust_the_per_phone_cap(self, make):
+        first = patient(phoneVerifiedAt=None)
+        second = patient(id="patient-2", email="other@test.com", phoneVerifiedAt=None)
+        h = make(first, second)
+        h.provider.enabled = False
+
+        for user, attempts in ((first, 3), (second, 2)):
+            h.act_as(user)
+            for _ in range(attempts):
+                assert h.post("/send-otp").status_code == 503
+        assert phone_otp.MAX_CODES_PER_PHONE_PER_HOUR == 5
+        response = h.post("/send-otp")
+
+        assert response.status_code == 429
+        assert len(h.db.phoneotp.rows) == 5
 
     def test_a_cap_reached_is_a_503_too(self, make):
         user = patient(phoneVerifiedAt=None)

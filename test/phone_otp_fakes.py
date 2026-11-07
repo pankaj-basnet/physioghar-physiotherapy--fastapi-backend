@@ -83,9 +83,11 @@ class FakePhoneOtpTable:
         self.rows = [r for r in self.rows if r not in selected]
         return len(selected)
 
-    async def delete(self, where: dict):
+    async def update(self, where: dict, data: dict):
         await asyncio.sleep(0)
-        self.rows = [r for r in self.rows if r.id != where["id"]]
+        (row,) = self._select(where)
+        _apply(row, data)
+        return SimpleNamespace(**vars(row))
 
 
 def phone_user(**over):

@@ -245,7 +245,9 @@ account's address with the existing OTP email (`login` / `password_reset`
 templates). The code is a `PhoneOtp` row either way, so `login` and
 `reset-password` accept it whichever channel carried it. The caller is never
 told the channel. Phone verification has no fallback: if SMS cannot be sent the
-code is discarded (it does not hold the cooldown) and the answer is 503.
+code is voided (marked used and its claim released, so it holds no cooldown, but
+the row stays and counts toward the per-phone and per-user hourly caps) and the
+answer is 503.
 
 ## Limits
 

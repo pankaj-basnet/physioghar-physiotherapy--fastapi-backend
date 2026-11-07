@@ -114,8 +114,11 @@ async def send_verification_code(
         ip_hash=ip_hash,
     )
     if channel is None:
-        # Nothing was delivered, so the code must not hold the resend cooldown.
-        await db.phoneotp.delete(where={"id": issued.otp.id})
+        # Nothing was delivered: the code is void and must not hold the resend
+        # cooldown, but the attempt still counts toward the hourly caps.
+        await db.phoneotp.update(
+            where={"id": issued.otp.id}, data={"usedAt": datetime.now(UTC), "claimKey": None}
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="SMS is unavailable right now. Try again later.",
