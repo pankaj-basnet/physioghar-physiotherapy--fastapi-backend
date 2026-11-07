@@ -1018,3 +1018,32 @@ model AdminNotification {
   @@index([read])
   @@index([createdAt])
 }
+
+/// One row per SMS attempt, written before the provider is called. It never
+/// holds the code or the message text. `idempotencyKey` is unique, so a retry or
+/// a race for the same send finds the first row instead of sending twice.
+/// `userId` is a plain string, not a relation: the log outlives the account.
+model SmsMessage {
+  id             String   @id @default(cuid())
+  userId         String?
+  /// E.164, always +977.
+  phoneE164      String
+  /// What the code is for; set by the caller.
+  purpose        String
+  /// sparrow | console | none.
+  provider       String
+  /// sent | failed | skipped. skipped rows carry the reason in `error`.
+  status         String
+  /// The provider's response code, or "network" / "unknown".
+  providerCode   String?
+  error          String?
+  segments       Int      @default(0)
+  /// Estimate: segments x SMS_COST_PER_SMS_NPR. 0 unless sent.
+  costNpr        Float    @default(0)
+  ipHash         String?
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([phoneE164, createdAt])
+}
