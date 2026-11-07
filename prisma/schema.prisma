@@ -91,6 +91,14 @@ model User {
   dob           DateTime?
   city          String?
   phone         String?
+  /// `phone` in E.164 (`+97798XXXXXXXX`); null when `phone` is empty or not a
+  /// Nepali mobile. Verified numbers are unique: partial index
+  /// `User_phoneE164_verified_key` (see `migrations/20261107090000_phone_identity`),
+  /// which Prisma cannot express — `prisma migrate dev` will offer to drop it,
+  /// do not accept that.
+  phoneE164     String?
+  /// Set when the current `phone` was verified by SMS code; cleared on any change.
+  phoneVerifiedAt DateTime?
   condition     String?
   specialty     String?
   status        UserStatus @default(PENDING)
