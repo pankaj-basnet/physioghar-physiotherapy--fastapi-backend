@@ -2,7 +2,7 @@
 
 One way to send a transactional SMS: `send_sms` in `app/services/sms/send.py`. It
 is durable (a row per attempt), capped, idempotent, and provider-agnostic. It
-has no endpoints and no OTP logic; those build on it.
+has no endpoints and no OTP logic; the phone OTP flows below build on it.
 
 ## Providers
 
@@ -134,3 +134,127 @@ report no balance, so they never alert.
 - Everything that can be wrong with the operator's setup (token, sender ID,
   whitelisted server IP, credits) shows up as an ERROR in the logs with the
   Sparrow response code.
+
+---
+
+# Phone OTP
+
+Three uses, one code store (`PhoneOtp`, `app/services/phone_otp.py`): verify the
+signed-in user's phone, sign in with an SMS code, reset a password with an SMS
+code. Sign-in and reset are for **patients with a verified phone** only;
+therapists and admins never use them (email stays their only recovery path).
+
+## Endpoints
+
+| Method | Path | Auth | Body | Success |
+|---|---|---|---|---|
+| POST | `/auth/phone/send-otp` | user | none | `202 {resendAfter, expiresIn}` |
+| POST | `/auth/phone/verify-otp` | user | `{code}` | `200 {phoneVerified: true}` |
+| POST | `/auth/phone/login/send-otp` | none | `{phone}` | `202 {resendAfter}` |
+| POST | `/auth/phone/login` | none | `{phone, code}` | `TokenResponse`, as `/auth/login-otp` |
+| POST | `/auth/phone/forgot-password` | none | `{phone}` | `202 {resendAfter}` |
+| POST | `/auth/phone/reset-password` | none | `{phone, code, newPassword}` | `204` |
+| GET | `/admin/sms/status` | admin | | `{provider, enabled, creditsAvailable, sentThisMonth, spendThisMonthNpr, monthlyCapNpr, capReached}` |
+| GET | `/admin/sms/messages?limit=50&cursor=` | admin | | `{items: [{id, phoneMasked, purpose, status, providerCode, segments, costNpr, createdAt}], nextCursor}` |
+
+`creditsAvailable` is the live Sparrow balance, `null` when unknown.
+`capReached` is `spendThisMonthNpr >= monthlyCapNpr`. The cursor is opaque
+(`createdAt` + `id`); a bad one is a 400. Phones in the log are masked
+(`98****1234`).
+
+Errors use the usual envelope. `send-otp` answers 400 `No phone number on this
+account` / `Phone number is already verified`, 409 `This phone number is already
+verified on another account`, 429, and 503 `SMS is unavailable right now. Try
+again later.` (no email fallback for phone verification). `verify-otp`,
+`login` and `reset-password` answer 400 `Invalid or expired verification code`
+for every failure (wrong, expired, spent, superseded, unknown phone, ineligible
+account). `verify-otp` answers 409 if another account verified the number first.
+
+`reset-password` applies the same password policy as `/auth/reset-password`, and
+also bumps `tokenVersion` (every access token issued before the reset stops
+working) and deletes the user's device tokens.
+
+**Every 429 from these endpoints carries `resendAfter` (seconds) at the top level
+of the JSON body**, plus a `Retry-After` header. That includes the rate-limit
+middleware's own 429, which also keeps `retry_after`.
+
+## Enumeration-neutral flows
+
+`login/send-otp` and `forgot-password` validate only that the body is
+`{"phone": <string>}` (anything else is a normal 422). Every string, valid or
+not, known or not, eligible or not, on cooldown or not, gets the same
+`202 {"resendAfter": OTP_RESEND_COOLDOWN_SECONDS}`. The work happens in a
+background task after the response, so neither the body nor the response time
+tells the caller whether the phone has an account, whether SMS was used, or
+whether the request was dropped. A cooldown is therefore a silent no-op (no 429)
+on these two endpoints.
+
+Eligible means: role `PATIENT`, `phoneVerifiedAt` set, `phoneE164` equal to the
+normalised input, status not `REJECTED` (how admins deactivate accounts).
+
+## Code lifecycle
+
+6 digits from `secrets`, stored as the salted HMAC-SHA256 of the code (the same
+helpers as the email OTP), never the code. Expires after `OTP_EXPIRE_MINUTES`,
+`OTP_MAX_ATTEMPTS` wrong guesses burn it, it works once, and a newer code for
+the same phone and purpose supersedes older unused ones. Attempt counting and
+consumption are conditional writes (guard in `where`, count checked), so
+concurrent requests cannot beat the limits. Expired rows older than a day are
+deleted when a code is issued. `login` and `reset-password` consume only a code
+of their own purpose (`login`, `password_reset`); `phone_verify` is a third.
+
+## Delivery and email fallback
+
+`deliver_otp` sends `render_otp_text` through `send_sms` with the idempotency
+key `otp:<PhoneOtp id>`. For `login` and `password_reset`, when the SMS is not
+sent (provider `none`, provider failure, unhealthy window, daily or monthly cap,
+or the address's SMS allowance used up) the same code goes by email to the
+account's address with the existing OTP email (`login` / `password_reset`
+templates). The code is a `PhoneOtp` row either way, so `login` and
+`reset-password` accept it whichever channel carried it. The caller is never
+told the channel. Phone verification has no fallback: if SMS cannot be sent the
+code is discarded (it does not hold the cooldown) and the answer is 503.
+
+## Limits
+
+Enforced in the service layer; the rate-limit middleware (per-endpoint rules in
+`app/rate_limit/config.py`, 5/min for the code-sending endpoints, 10/min for the
+rest) sits on top.
+
+| Limit | Value | Counted from | When reached |
+|---|---|---|---|
+| Resend cooldown | `OTP_RESEND_COOLDOWN_SECONDS` per phone and purpose | latest unused `PhoneOtp` | 429 on `send-otp`; silent no-op on the unauthenticated endpoints |
+| Codes per phone | 5 per hour, any purpose | `PhoneOtp` | 429 on `send-otp`; silent no-op on the unauthenticated endpoints |
+| Verification codes per user | 3 per hour | `PhoneOtp` | 429 |
+| SMS per address | **30 per hour** | `SmsMessage.ipHash` (sent or failed, not skipped) | 429 on `send-otp`; on the unauthenticated endpoints no SMS is sent and the email fallback is used |
+| Daily and monthly caps | `SMS_DAILY_CAP_COUNT`, `SMS_MONTHLY_CAP_NPR` | `SmsMessage` | email fallback, or 503 for phone verification |
+
+The per-address cap is deliberately generous: carrier-grade NAT puts many
+Nepali users behind one public address. The per-phone cap and the daily and
+monthly caps are what bound the cost.
+
+### Client address behind the web proxy
+
+The address is the one the rate limiter uses (`get_client_ip` in
+`app/rate_limit/dependencies.py`): the first `X-Forwarded-For` entry when the
+header is present, else the socket peer. It is stored only as a keyed hash.
+
+- The Next.js web app is a proxy. For the per-address limit to be per user, the
+  proxy must forward the visitor's address in `X-Forwarded-For` and the API must
+  treat that header as the client address. The API reads it whenever it is
+  present (`RateLimitConfig.trust_x_forwarded_for` exists but no setting wires it,
+  and it does not change which address the limiter uses). Without a forwarded
+  header every web user shares the proxy's address and its 30 SMS per hour.
+  `src/lib/auth-proxy.ts` in the web repo does not forward it today.
+- A client that calls the API directly can send any `X-Forwarded-For` and so
+  choose its own bucket. The per-address limit is therefore a convenience, not a
+  security control: the per-phone cap (5 per hour) and the global daily and
+  monthly caps are the cost backstop.
+
+## What is not built
+
+- Delivery receipts: Sparrow has no API or webhook for them. `sent` means queued.
+- Opt-out / STOP handling and a suppression list.
+- Notification or reminder SMS (`notifSms` is unused), Nepali SMS text.
+- SMS sign-in or reset for therapists and admins.
+- A scheduler: the email fallback and every cap are decided per request.
