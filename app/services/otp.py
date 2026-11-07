@@ -137,24 +137,24 @@ async def verify_otp(db: Prisma, email: str, code: str, purpose: str = "signup")
         order={"createdAt": "desc"},
     )
 
-    if not record:
+    now = datetime.now(timezone.utc)
+    if not record or record.expiresAt < now or record.attempts >= settings.otp_max_attempts:
         return False
 
-    if record.expiresAt < datetime.now(timezone.utc):
-        return False
-
-    if record.attempts >= settings.otp_max_attempts:
-        return False
-
+    # The checks live in each write's WHERE so concurrent requests cannot
+    # slip past the attempt limit or both consume the same code.
+    still_open = {
+        "id": record.id,
+        "used": False,
+        "attempts": {"lt": settings.otp_max_attempts},
+    }
     if not code_matches(record, code):
-        await db.emailverification.update(
-            where={"id": record.id},
-            data={"attempts": record.attempts + 1},
+        await db.emailverification.update_many(
+            where=still_open, data={"attempts": {"increment": 1}}
         )
         return False
 
-    await db.emailverification.update(
-        where={"id": record.id},
-        data={"used": True},
+    consumed = await db.emailverification.update_many(
+        where={**still_open, "expiresAt": {"gt": now}}, data={"used": True}
     )
-    return True
+    return consumed == 1

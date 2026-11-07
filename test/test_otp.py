@@ -1,6 +1,9 @@
+import asyncio
+
+from app.config import settings
 from app.services.otp import create_otp, verify_otp
 
-from .otp_fakes import hash_code, otp_row
+from .otp_fakes import fake_db, hash_code, otp_row
 
 EMAIL = "patient@test.com"
 
@@ -49,3 +52,37 @@ class TestCodeStorage:
         mock_db.emailverification.find_first.return_value = otp_row("123456")
 
         assert await verify_otp(mock_db, EMAIL, "١٢٣٤٥٦", purpose="login") is False
+
+
+class TestConcurrentSubmissions:
+    async def test_two_correct_submissions_do_not_both_succeed(self):
+        db = fake_db(otp_row("123456"))
+
+        results = await asyncio.gather(
+            verify_otp(db, EMAIL, "123456", purpose="login"),
+            verify_otp(db, EMAIL, "123456", purpose="login"),
+        )
+
+        assert sorted(results) == [False, True]
+
+    async def test_concurrent_wrong_guesses_are_all_counted(self):
+        db = fake_db(otp_row("123456"))
+        guesses = settings.otp_max_attempts + 15
+
+        await asyncio.gather(
+            *(verify_otp(db, EMAIL, "000000", purpose="login") for _ in range(guesses))
+        )
+
+        assert db.emailverification.rows[0].attempts == settings.otp_max_attempts
+
+    async def test_a_burst_of_wrong_guesses_locks_out_the_right_code(self):
+        db = fake_db(otp_row("123456"))
+
+        await asyncio.gather(
+            *(
+                verify_otp(db, EMAIL, "000000", purpose="login")
+                for _ in range(settings.otp_max_attempts + 15)
+            )
+        )
+
+        assert await verify_otp(db, EMAIL, "123456", purpose="login") is False
