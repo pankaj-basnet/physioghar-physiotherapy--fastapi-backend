@@ -65,6 +65,17 @@ async def _user_with_photo(db: Prisma, user) -> UserResponse:
     return response
 
 
+async def token_response(db: Prisma, user) -> TokenResponse:
+    """The body every sign-in route answers with: a fresh access token and the user."""
+    token = create_access_token(
+        user.id, role=user.role, token_version=user.tokenVersion or 0
+    )
+    return TokenResponse(
+        access_token=token,
+        user=await _user_with_photo(db, user),
+    )
+
+
 @router.post("/send-otp")
 async def send_verification_otp(
     data: SendOtpRequest,
@@ -152,13 +163,7 @@ async def login_with_otp(data: VerifyOtpRequest, db: Prisma = Depends(get_db)):
             detail=detail,
         )
 
-    token = create_access_token(
-        user.id, role=user.role, token_version=user.tokenVersion or 0
-    )
-    return TokenResponse(
-        access_token=token,
-        user=await _user_with_photo(db, user),
-    )
+    return await token_response(db, user)
 
 
 @router.post("/verify-otp")
@@ -297,14 +302,7 @@ async def signup(
             user=await _user_with_photo(db, user),
         )
 
-    token = create_access_token(
-        user.id, role=user.role, token_version=user.tokenVersion or 0
-    )
-
-    return TokenResponse(
-        access_token=token,
-        user=await _user_with_photo(db, user),
-    )
+    return await token_response(db, user)
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -325,13 +323,7 @@ async def login(data: LoginRequest, db: Prisma = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,
         )
-    token = create_access_token(
-        user.id, role=user.role, token_version=user.tokenVersion or 0
-    )
-    return TokenResponse(
-        access_token=token,
-        user=await _user_with_photo(db, user),
-    )
+    return await token_response(db, user)
 
 
 @router.get("/me", response_model=UserResponse)
@@ -537,13 +529,7 @@ async def google_auth(
             detail=detail,
         )
 
-    token = create_access_token(
-        user.id, role=user.role, token_version=user.tokenVersion or 0
-    )
-    return TokenResponse(
-        access_token=token,
-        user=await _user_with_photo(db, user),
-    )
+    return await token_response(db, user)
 
 
 @router.post("/check-email")
