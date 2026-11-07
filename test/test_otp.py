@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.config import settings
 from app.services.otp import create_otp, find_verified_otp, redeem_verified_otp, verify_otp
@@ -115,3 +115,64 @@ class TestRedeemVerifiedOtp:
         )
 
         assert db.emailverification.rows[0].attempts == settings.otp_max_attempts
+
+
+class TestHourlyCap:
+    def _spent_codes(self, n: int, *, purpose: str = "login", minutes_ago: int = 10):
+        # Spaced out and already used, so only the hourly cap can refuse.
+        return [
+            otp_row(
+                id=f"old-{i}",
+                purpose=purpose,
+                used=True,
+                createdAt=NOW_UTC - timedelta(minutes=minutes_ago + i),
+            )
+            for i in range(n)
+        ]
+
+    async def test_the_sixth_code_in_an_hour_is_refused(self):
+        db = fake_db(*self._spent_codes(5))
+
+        result = await create_otp(db, EMAIL, purpose="login")
+
+        assert result["created"] is False
+        assert 0 < result["resend_after"] <= 3600
+        assert len(db.emailverification.rows) == 5
+
+    async def test_the_wait_ends_when_the_oldest_code_leaves_the_window(self):
+        db = fake_db(*self._spent_codes(5, minutes_ago=50))
+
+        result = await create_otp(db, EMAIL, purpose="login")
+
+        # The oldest of the five is 54 minutes old, so 6 minutes remain.
+        assert 340 <= result["resend_after"] <= 360
+
+    async def test_four_codes_in_an_hour_leave_room_for_a_fifth(self):
+        db = fake_db(*self._spent_codes(4))
+
+        result = await create_otp(db, EMAIL, purpose="login")
+
+        assert result["created"] is True
+
+    async def test_codes_older_than_an_hour_do_not_count(self):
+        db = fake_db(*self._spent_codes(5, minutes_ago=61))
+
+        result = await create_otp(db, EMAIL, purpose="login")
+
+        assert result["created"] is True
+
+    async def test_the_cap_is_per_purpose(self):
+        db = fake_db(*self._spent_codes(5, purpose="password_reset"))
+
+        result = await create_otp(db, EMAIL, purpose="login")
+
+        assert result["created"] is True
+
+    async def test_the_cap_is_per_email(self):
+        db = fake_db(*(otp_row(id=f"o{i}", email="other@test.com", used=True,
+                               createdAt=NOW_UTC - timedelta(minutes=10 + i))
+                       for i in range(5)))
+
+        result = await create_otp(db, EMAIL, purpose="login")
+
+        assert result["created"] is True

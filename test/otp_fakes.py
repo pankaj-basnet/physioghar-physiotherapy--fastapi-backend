@@ -77,10 +77,19 @@ class FakeOtpTable:
     def _select(self, where: dict) -> list:
         return [r for r in self.rows if _matches(r, where)]
 
-    async def find_first(self, where: dict, order: dict | None = None):
+    async def find_first(
+        self, where: dict, order: dict | None = None, skip: int = 0
+    ):
         await asyncio.sleep(0)
-        found = sorted(self._select(where), key=lambda r: r.createdAt, reverse=True)
+        newest_first = (order or {}).get("createdAt", "desc") == "desc"
+        found = sorted(
+            self._select(where), key=lambda r: r.createdAt, reverse=newest_first
+        )[skip:]
         return SimpleNamespace(**vars(found[0])) if found else None
+
+    async def count(self, where: dict) -> int:
+        await asyncio.sleep(0)
+        return len(self._select(where))
 
     async def update_many(self, where: dict, data: dict) -> int:
         await asyncio.sleep(0)

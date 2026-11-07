@@ -501,6 +501,30 @@ class TestResetAttemptCap:
         assert right.status_code == 204
 
 
+class TestHourlyCodeCap:
+    def test_forgot_password_answers_429_once_the_hourly_cap_is_hit(
+        self, client, mock_db
+    ):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        spent = [
+            otp_row(
+                id=f"old-{i}",
+                purpose="password_reset",
+                used=True,
+                createdAt=NOW - timedelta(minutes=10 + i),
+            )
+            for i in range(5)
+        ]
+        mock_db.emailverification = FakeOtpTable(*spent)
+
+        response = client.post(
+            "/api/v1/auth/forgot-password", json={"email": "patient@test.com"}
+        )
+
+        assert response.status_code == 429
+        assert len(mock_db.emailverification.rows) == 5
+
+
 class TestSupersededCodes:
     """A code that was replaced by a newer one, or never verified, must not
     authorise a signup or a password reset."""

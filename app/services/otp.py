@@ -12,6 +12,10 @@ from app.services.email.dispatch import dispatch_email
 
 OTP_TEMPLATE_PATH = "app/templates/otp_email.html"
 
+# Per email and purpose. The rate-limit middleware cannot be relied on for this:
+# it keys on caller-controlled values.
+MAX_CODES_PER_HOUR = 5
+
 
 def _generate_code() -> str:
     # secrets (not random) — an OTP is a credential and must be unpredictable.
@@ -103,6 +107,26 @@ async def create_otp(
         remaining = settings.otp_resend_cooldown_seconds - elapsed
         if remaining > 0:
             return {"created": False, "resend_after": int(remaining)}
+
+    window = {
+        "email": email,
+        "purpose": purpose,
+        "createdAt": {"gt": now - timedelta(hours=1)},
+    }
+    issued = await db.emailverification.count(where=window)
+    if issued >= MAX_CODES_PER_HOUR:
+        # The code whose departure from the window drops the count below the
+        # cap is the (issued - cap + 1)th oldest.
+        blocking = await db.emailverification.find_first(
+            where=window,
+            order={"createdAt": "asc"},
+            skip=issued - MAX_CODES_PER_HOUR,
+        )
+        wait = 1
+        if blocking:
+            leaves = blocking.createdAt.replace(tzinfo=timezone.utc) + timedelta(hours=1)
+            wait = max(1, int((leaves - now).total_seconds()))
+        return {"created": False, "resend_after": wait}
 
     await db.emailverification.update_many(
         where={"email": email, "purpose": purpose, "used": False},
