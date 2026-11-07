@@ -16,7 +16,7 @@ from app.services.phone import INVALID_PHONE_MESSAGE
 from app.services.therapist import update_therapist_profile
 from app.services.therapist_application import update_therapist_application
 
-from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
+from .conftest import MOCK_ADMIN, MOCK_PATIENT, MOCK_THERAPIST_USER
 from .otp_fakes import otp_row
 
 NOW = datetime.now(UTC)
@@ -447,6 +447,32 @@ class TestAdminEdits:
                 "name": "Dr", "email": "dr@test.com", "password": "Secret123!", "phone": "123",
                 "city": "K", "specialty": "P", "gender": "Male", "price": 1.0, "experience": 1,
             },
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == INVALID_PHONE_MESSAGE
+        mock_db.user.create.assert_not_awaited()
+
+
+class TestAdminInvite:
+    def test_invite_stores_normalised_phone(self, admin_client, mock_db):
+        mock_db.user.find_unique.return_value = None
+        mock_db.user.create.return_value = _user(MOCK_ADMIN, phone=NATIONAL, phoneE164=E164)
+
+        response = admin_client.post(
+            "/api/v1/admin/team/invite",
+            json={"email": "ops@test.com", "name": "Ops", "phone": MESSY},
+        )
+
+        assert response.status_code == 200
+        data = mock_db.user.create.call_args.kwargs["data"]
+        assert (data["phone"], data["phoneE164"]) == (NATIONAL, E164)
+
+    def test_invite_invalid_phone_is_422(self, admin_client, mock_db):
+        mock_db.user.find_unique.return_value = None
+
+        response = admin_client.post(
+            "/api/v1/admin/team/invite", json={"email": "ops@test.com", "phone": "123"}
         )
 
         assert response.status_code == 422
