@@ -1,0 +1,157 @@
+"""Phone OTP store: one code table for every channel.
+
+A code is issued under limits, delivered by SMS (or the account's email when SMS
+cannot be sent), and verified once. Only a salted hash is stored. Every check
+that must hold under concurrency lives in the write's WHERE clause.
+"""
+
+import hashlib
+import hmac
+import math
+from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
+
+from prisma.models import PhoneOtp
+
+from app.config import settings
+from app.services.otp import generate_code, hash_code, hash_matches, new_salt
+from prisma import Prisma
+
+PHONE_VERIFY = "phone_verify"
+LOGIN = "login"
+PASSWORD_RESET = "password_reset"
+
+MAX_CODES_PER_PHONE_PER_HOUR = 5
+MAX_SMS_PER_IP_PER_HOUR = 10
+MAX_VERIFY_CODES_PER_USER_PER_HOUR = 3
+RETENTION = timedelta(days=1)
+_HOUR = timedelta(hours=1)
+
+
+class OtpRefusedError(Exception):
+    """A code was not issued. `resend_after` is how many seconds until it can be."""
+
+    def __init__(self, resend_after: int) -> None:
+        super().__init__(resend_after)
+        self.resend_after = resend_after
+
+
+class OtpCooldownError(OtpRefusedError):
+    """A code was issued for this phone and purpose moments ago."""
+
+
+class OtpLimitError(OtpRefusedError):
+    """An hourly cap is reached."""
+
+
+class IssuedOtp(NamedTuple):
+    otp: PhoneOtp
+    code: str
+
+
+def hash_ip(ip: str) -> str:
+    """Keyed hash of a client address: enough to count per address, useless as one."""
+    return hmac.new(settings.secret_key.encode(), ip.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+async def _hourly_wait(table, where: dict, cap: int, now: datetime) -> int:
+    """Seconds until fewer than `cap` rows matching `where` fall in the last hour;
+    0 when there is room."""
+    window = {**where, "createdAt": {"gt": now - _HOUR}}
+    issued = await table.count(where=window)
+    if issued < cap:
+        return 0
+    # The row whose departure from the window drops the count below the cap is
+    # the (issued - cap + 1)th oldest.
+    blocking = await table.find_first(
+        where=window, order={"createdAt": "asc"}, skip=issued - cap
+    )
+    if blocking is None:
+        return 1
+    leaves = _aware(blocking.createdAt) + _HOUR
+    return max(1, math.ceil((leaves - now).total_seconds()))
+
+
+async def ip_limit_wait(db: Prisma, ip_hash: str | None) -> int:
+    """Seconds until this address may trigger another SMS; 0 when it may."""
+    if not ip_hash:
+        return 0
+    where = {"ipHash": ip_hash, "status": {"not": "skipped"}}
+    return await _hourly_wait(db.smsmessage, where, MAX_SMS_PER_IP_PER_HOUR, datetime.now(UTC))
+
+
+async def issue(db: Prisma, phone_e164: str, purpose: str, user_id: str | None) -> IssuedOtp:
+    """Create a code for `phone_e164`, superseding any unused one for the same
+    purpose. Raises `OtpCooldownError` or `OtpLimitError` instead of creating one."""
+    now = datetime.now(UTC)
+    await db.phoneotp.delete_many(where={"expiresAt": {"lt": now - RETENTION}})
+
+    current = await db.phoneotp.find_first(
+        where={"phoneE164": phone_e164, "purpose": purpose, "usedAt": None},
+        order={"createdAt": "desc"},
+    )
+    if current:
+        remaining = settings.otp_resend_cooldown_seconds - (now - _aware(current.createdAt)).total_seconds()
+        if remaining > 0:
+            raise OtpCooldownError(math.ceil(remaining))
+
+    waits = [
+        await _hourly_wait(db.phoneotp, {"phoneE164": phone_e164}, MAX_CODES_PER_PHONE_PER_HOUR, now)
+    ]
+    if purpose == PHONE_VERIFY and user_id:
+        where = {"userId": user_id, "purpose": PHONE_VERIFY}
+        waits.append(await _hourly_wait(db.phoneotp, where, MAX_VERIFY_CODES_PER_USER_PER_HOUR, now))
+    if wait := max(waits):
+        raise OtpLimitError(wait)
+
+    await db.phoneotp.update_many(
+        where={"phoneE164": phone_e164, "purpose": purpose, "usedAt": None},
+        data={"usedAt": now},
+    )
+    code = generate_code()
+    salt = new_salt()
+    otp = await db.phoneotp.create(
+        data={
+            "phoneE164": phone_e164,
+            "userId": user_id,
+            "purpose": purpose,
+            "codeHash": hash_code(salt, code),
+            "salt": salt,
+            "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
+        }
+    )
+    return IssuedOtp(otp, code)
+
+
+async def verify(db: Prisma, phone_e164: str, purpose: str, code: str) -> bool:
+    """Spend the latest unused code for the phone and purpose. A wrong guess
+    counts against the attempt limit; a right one works once."""
+    record = await db.phoneotp.find_first(
+        where={"phoneE164": phone_e164, "purpose": purpose, "usedAt": None},
+        order={"createdAt": "desc"},
+    )
+    now = datetime.now(UTC)
+    if not record or _aware(record.expiresAt) < now or record.attempts >= settings.otp_max_attempts:
+        return False
+
+    if not hash_matches(record.salt, record.codeHash, code):
+        await db.phoneotp.update_many(
+            where={"id": record.id, "usedAt": None, "attempts": {"lt": settings.otp_max_attempts}},
+            data={"attempts": {"increment": 1}},
+        )
+        return False
+
+    spent = await db.phoneotp.update_many(
+        where={
+            "id": record.id,
+            "usedAt": None,
+            "attempts": {"lt": settings.otp_max_attempts},
+            "expiresAt": {"gt": now},
+        },
+        data={"usedAt": now},
+    )
+    return spent == 1

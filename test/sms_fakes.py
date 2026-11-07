@@ -67,6 +67,10 @@ class FakeSmsTable:
             if isinstance(cond, dict):
                 if "gte" in cond and not value >= cond["gte"]:
                     return False
+                if "gt" in cond and not value > cond["gt"]:
+                    return False
+                if "not" in cond and value == cond["not"]:
+                    return False
             elif value != cond:
                 return False
         return True
@@ -74,6 +78,16 @@ class FakeSmsTable:
     async def find_unique(self, where: dict):
         await asyncio.sleep(0)
         return next((r for r in self.rows if self._matches(r, where)), None)
+
+    async def find_first(self, where: dict, order: dict | None = None, skip: int = 0):
+        await asyncio.sleep(0)
+        newest_first = (order or {}).get("createdAt", "desc") == "desc"
+        found = sorted(
+            (r for r in self.rows if self._matches(r, where)),
+            key=lambda r: r.createdAt,
+            reverse=newest_first,
+        )[skip:]
+        return found[0] if found else None
 
     async def count(self, where: dict) -> int:
         await asyncio.sleep(0)

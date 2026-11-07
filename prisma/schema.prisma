@@ -1047,3 +1047,23 @@ model SmsMessage {
   @@index([createdAt])
   @@index([phoneE164, createdAt])
 }
+
+model PhoneOtp {
+  id        String    @id @default(cuid())
+  /// E.164, always +977. The code was sent here (or to the account's email).
+  phoneE164 String
+  userId    String?
+  /// phone_verify | login | password_reset.
+  purpose   String
+  /// Salted HMAC-SHA256 of the code; the code itself is never stored.
+  codeHash  String
+  salt      String
+  expiresAt DateTime
+  /// Set when the code is spent or superseded by a newer one.
+  usedAt    DateTime?
+  attempts  Int       @default(0)
+  createdAt DateTime  @default(now())
+
+  @@index([phoneE164, purpose])
+  @@index([expiresAt])
+}
