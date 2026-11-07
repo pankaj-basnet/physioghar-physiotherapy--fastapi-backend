@@ -24,6 +24,9 @@ async def get_patient_profile(db: Prisma, user_id: str):
 
 
 async def upsert_patient_profile(db: Prisma, user_id: str, data: dict):
+    # The profile phone is not written from here: `User.phone` is the source and
+    # `set_user_phone` mirrors it, so a profile is created from the user's number.
+    data = {k: v for k, v in data.items() if k != "phone"}
     existing = await db.patientprofile.find_unique(where={"userId": user_id})
     
     if existing:
@@ -40,7 +43,7 @@ async def upsert_patient_profile(db: Prisma, user_id: str, data: dict):
         create_data = {
             "userId": user_id,
             "name": filtered.get("name") or (user.name if user else "Patient"),
-            "phone": filtered.get("phone") or (user.phone if user and user.phone else ""),
+            "phone": user.phone if user and user.phone else "",
             "city": filtered.get("city") or (user.city if user and user.city else "Kathmandu"),
             "gender": filtered.get("gender") or "Any",
         }

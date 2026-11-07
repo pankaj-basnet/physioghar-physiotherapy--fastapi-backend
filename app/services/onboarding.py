@@ -4,6 +4,7 @@ from datetime import datetime
 from prisma import Prisma
 
 from app.services.auth import hash_password
+from app.services.phone import set_user_phone, validate_phone_input
 
 
 def validate_password(password: str) -> str | None:
@@ -47,6 +48,10 @@ async def save_onboarding_progress(db: Prisma, user_id: str, step: str, data: di
     """Save partial onboarding progress (called on each step navigation)."""
     existing = await db.patientprofile.find_unique(where={"userId": user_id})
 
+    # Checked before anything is written. A blank phone leaves the number as it is.
+    phone = data.pop("phone", None)
+    phone = (validate_phone_input(None if phone is None else str(phone)) or "").strip()
+
     # Handle password (stored on the User model, hashed)
     password = data.pop("password", None)
     if password:
@@ -67,7 +72,6 @@ async def save_onboarding_progress(db: Prisma, user_id: str, step: str, data: di
     # Map frontend fields to DB columns
     field_map = {
         "name": "name",
-        "phone": "phone",
         "city": "city",
         "address": "address",
         "dob": "dob",
@@ -103,7 +107,7 @@ async def save_onboarding_progress(db: Prisma, user_id: str, step: str, data: di
         create_data = {
             "user": {"connect": {"id": user_id}},
             "name": db_fields.get("name") or (user.name if user else "Patient"),
-            "phone": db_fields.get("phone") or (user.phone if user and user.phone else ""),
+            "phone": phone or (user.phone if user and user.phone else ""),
             "city": db_fields.get("city") or (user.city if user and user.city else "Kathmandu"),
             "onboardingStep": step,
             "onboardingCompleted": False,
@@ -115,6 +119,8 @@ async def save_onboarding_progress(db: Prisma, user_id: str, step: str, data: di
 
     if user_fields:
         await db.user.update(where={"id": user_id}, data=user_fields)
+    if phone:
+        await set_user_phone(db, user_id, phone)
 
 
 async def complete_onboarding(db: Prisma, user_id: str, data: dict):

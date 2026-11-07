@@ -1,8 +1,11 @@
 import re
 
+from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, computed_field, field_validator
+
+from app.services.phone import validate_phone_input
 
 PASSWORD_MIN_LENGTH = 8
 _PASSWORD_COMPLEXITY = (
@@ -50,6 +53,8 @@ class SignupRequest(BaseModel):
     fee: float | None = None
     bio: str | None = None
     documents: list[VerificationDoc] | None = None
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
     @field_validator("password")
     @classmethod
@@ -106,6 +111,13 @@ class UserResponse(BaseModel):
     # False for Google-created accounts that have not set a password yet; the
     # UI then offers "set password" without asking for a current one.
     hasPassword: bool = True
+    # Read from the row, never serialised; clients get `phoneVerified`.
+    phoneVerifiedAt: datetime | None = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def phoneVerified(self) -> bool:
+        return self.phoneVerifiedAt is not None
 
     class Config:
         from_attributes = True
@@ -116,6 +128,8 @@ class UserUpdate(BaseModel):
     city: str | None = None
     phone: str | None = None
     specialty: str | None = None
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
 
 class ChangePasswordRequest(BaseModel):

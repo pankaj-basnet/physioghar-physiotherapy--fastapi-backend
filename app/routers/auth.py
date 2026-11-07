@@ -48,6 +48,7 @@ from app.services.otp import (
     send_otp_email,
     verify_otp,
 )
+from app.services.phone import phone_columns, set_user_phone
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -55,13 +56,13 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
 async def _user_with_photo(db: Prisma, user) -> UserResponse:
     """Serialize a user, attaching their profile photo (first mediaUrls entry)
     so avatars load from the auth session across the app."""
-    data = UserResponse.model_validate(user).model_dump()
+    response = UserResponse.model_validate(user)
     if user.role == "THERAPIST":
         therapist = await db.therapist.find_unique(where={"userId": user.id})
         media_urls = getattr(therapist, "mediaUrls", None)
         if therapist and isinstance(media_urls, str) and media_urls.strip():
-            data["photo"] = first_photo_url(media_urls)
-    return UserResponse(**data)
+            response = response.model_copy(update={"photo": first_photo_url(media_urls)})
+    return response
 
 
 @router.post("/send-otp")
@@ -207,7 +208,7 @@ async def signup(
         "password": payload["password"],
         "role": getattr(Role, role_val, Role.PATIENT),
         "city": payload.get("city"),
-        "phone": payload.get("phone"),
+        **phone_columns(payload.get("phone"), allow_clear=True),
         "specialty": payload.get("specialty"),
     }
 
@@ -347,7 +348,13 @@ async def update_my_profile(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    user = await update_user(db, current_user.id, data.model_dump(exclude_none=True))
+    fields = data.model_dump(exclude_none=True)
+    phone = fields.pop("phone", None)
+    user = current_user
+    if fields or phone is None:
+        user = await update_user(db, current_user.id, fields)
+    if phone is not None:
+        user = await set_user_phone(db, current_user.id, phone, allow_clear=True)
     return await _user_with_photo(db, user)
 
 

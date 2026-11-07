@@ -1,7 +1,8 @@
 from datetime import datetime
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from app.media import first_photo_url, thumb_url
+from app.services.phone import validate_phone_input
 
 
 class TherapistCreate(BaseModel):
@@ -90,6 +91,8 @@ class TherapistProfileUpdate(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     serviceRadiusKm: int | None = None
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
 
 class ClinicBrief(BaseModel):

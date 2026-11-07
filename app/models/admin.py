@@ -1,4 +1,6 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from app.services.phone import validate_phone_input
 
 
 def _to_camel(s: str) -> str:
@@ -111,6 +113,8 @@ class AdminTherapistUpdate(BaseModel):
     longitude: float | None = None
     serviceRadiusKm: int | None = None
 
+    _check_phone = field_validator("phone")(validate_phone_input)
+
 
 class AdminRejectRequest(BaseModel):
     note: str = ""
@@ -170,6 +174,8 @@ class AdminPatientUpdate(BaseModel):
     emergencyPhone: str | None = None
     notifEmail: bool | None = None
     notifSms: bool | None = None
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
 
 class AdminBookingData(BaseModel):
@@ -310,6 +316,8 @@ class AdminCreateTherapistRequest(BaseModel):
     panNumber: str | None = None
     medicalLicenseUrl: str | None = None
     certificateUrl: str | None = None
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
 
 class AdminTherapistCreatedResponse(BaseModel):
