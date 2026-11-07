@@ -406,6 +406,8 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
             "password": hash_password(data.new_password),
             "mustChangePassword": False,
             "hasPassword": True,
+            # Every outstanding session was issued before the reset.
+            "tokenVersion": {"increment": 1},
         },
     )
     await delete_user_devices(db, existing.id)

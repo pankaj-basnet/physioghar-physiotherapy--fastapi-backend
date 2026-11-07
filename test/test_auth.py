@@ -4,9 +4,14 @@ from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from prisma.enums import Role
 
 from app.config import settings
+from app.deps import get_current_user
+from app.services.auth import create_access_token
 from app.services.otp import claim_key, create_otp, verify_otp
 
 from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
@@ -434,6 +439,33 @@ class TestResetPassword:
         assert consumed["verifiedAt"] == {"not": None}
         update_data = mock_db.user.update.await_args.kwargs["data"]
         assert update_data["mustChangePassword"] is False
+
+    def test_a_token_issued_before_the_reset_is_rejected_after_it(self, client, mock_db):
+        user = SimpleNamespace(id="patient-1", email="patient@test.com", role="PATIENT", tokenVersion=0)
+        mock_db.user.find_unique.return_value = user
+        mock_db.emailverification.find_first.return_value = self._record()
+
+        async def apply(where, data):
+            for key, change in data.items():
+                bumped = isinstance(change, dict) and "increment" in change
+                setattr(user, key, getattr(user, key, 0) + change["increment"] if bumped else change)
+            return user
+
+        mock_db.user.update.side_effect = apply
+        token = create_access_token(user.id, user.role, user.tokenVersion)
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        assert asyncio.run(get_current_user(credentials, mock_db)) is user
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "654321", "new_password": "Newpass456!"},
+        )
+
+        assert response.status_code == 204
+        with pytest.raises(HTTPException) as rejected:
+            asyncio.run(get_current_user(credentials, mock_db))
+        assert rejected.value.status_code == 401
+        mock_db.devicetoken.delete_many.assert_awaited_once_with(where={"userId": "patient-1"})
 
     def test_expired_code_is_rejected(self, client, mock_db):
         mock_db.user.find_unique.return_value = MOCK_PATIENT

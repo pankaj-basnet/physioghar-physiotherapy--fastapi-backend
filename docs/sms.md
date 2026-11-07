@@ -170,9 +170,10 @@ again later.` (no email fallback for phone verification). `verify-otp`,
 for every failure (wrong, expired, spent, superseded, unknown phone, ineligible
 account). `verify-otp` answers 409 if another account verified the number first.
 
-`reset-password` applies the same password policy as `/auth/reset-password`, and
-also bumps `tokenVersion` (every access token issued before the reset stops
-working) and deletes the user's device tokens.
+`reset-password` behaves like the email `/auth/reset-password`: the same password
+policy, `tokenVersion` bumped in the same update as the password (every access
+token issued before the reset stops working), and the user's device tokens
+deleted.
 
 **Every 429 from these endpoints carries `resendAfter` (seconds) at the top level
 of the JSON body**, plus a `Retry-After` header. That includes the rate-limit
