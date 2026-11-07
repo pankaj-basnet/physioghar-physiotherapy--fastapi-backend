@@ -5,6 +5,8 @@ import string
 from datetime import datetime, timedelta, timezone
 
 from jinja2 import Template
+from prisma.errors import UniqueViolationError
+
 from prisma import Prisma
 
 from app.config import settings
@@ -30,6 +32,14 @@ def hash_code(salt: str, code: str) -> str:
     return hmac.new(
         settings.secret_key.encode(), (salt + code).encode(), hashlib.sha256
     ).hexdigest()
+
+
+def claim_key(target: str, purpose: str, now: datetime) -> str:
+    """Names the cooldown window `now` falls in for this target and purpose. Stored
+    under a unique index, it lets exactly one of any number of concurrent
+    requests create the window's code."""
+    window = int(now.timestamp()) // max(1, settings.otp_resend_cooldown_seconds)
+    return f"{target}:{purpose}:{window}"
 
 
 def hash_matches(salt: str | None, stored_hash: str, code: str) -> bool:
@@ -136,21 +146,26 @@ async def create_otp(
             wait = max(1, int((leaves - now).total_seconds()))
         return {"created": False, "resend_after": wait}
 
-    await db.emailverification.update_many(
-        where={"email": email, "purpose": purpose, "used": False},
-        data={"used": True},
-    )
-
     code = generate_code()
     salt = new_salt()
-    await db.emailverification.create(
-        data={
-            "email": email,
-            "code": hash_code(salt, code),
-            "salt": salt,
-            "purpose": purpose,
-            "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
-        }
+    # Created before the older codes are superseded: a request that loses the
+    # claim must not void the winner's code.
+    try:
+        created = await db.emailverification.create(
+            data={
+                "email": email,
+                "code": hash_code(salt, code),
+                "salt": salt,
+                "purpose": purpose,
+                "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
+                "claimKey": claim_key(email, purpose, now),
+            }
+        )
+    except UniqueViolationError:
+        return {"created": False, "resend_after": settings.otp_resend_cooldown_seconds}
+    await db.emailverification.update_many(
+        where={"email": email, "purpose": purpose, "used": False, "id": {"not": created.id}},
+        data={"used": True},
     )
 
     return {

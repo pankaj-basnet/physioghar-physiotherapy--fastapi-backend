@@ -30,6 +30,7 @@ def phone_otp_row(code: str = "123456", **over):
         "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
         "usedAt": None,
         "attempts": 0,
+        "claimKey": None,
         "createdAt": now,
     }
     fields.update(over)
@@ -38,7 +39,8 @@ def phone_otp_row(code: str = "123456", **over):
 
 class FakePhoneOtpTable:
     """Every call yields once before it runs, so concurrent callers interleave
-    between their awaits; a single call (check plus write) is atomic."""
+    between their awaits; a single call (check plus write) is atomic. `claimKey`
+    is unique, as in the database."""
 
     def __init__(self, *rows):
         self.rows = list(rows)
@@ -59,6 +61,10 @@ class FakePhoneOtpTable:
 
     async def create(self, data: dict):
         await asyncio.sleep(0)
+        if data.get("claimKey") and any(r.claimKey == data["claimKey"] for r in self.rows):
+            raise UniqueViolationError({"error": "Unique constraint failed"})
+        while any(r.id == f"otp-{self._next}" for r in self.rows):
+            self._next += 1
         row = phone_otp_row(id=f"otp-{self._next}", **data)
         self._next += 1
         self.rows.append(row)

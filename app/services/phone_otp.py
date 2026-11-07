@@ -11,10 +11,12 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Literal, NamedTuple
 
+from prisma.errors import UniqueViolationError
 from prisma.models import PhoneOtp
 
 from app.config import settings
 from app.services.otp import (
+    claim_key,
     generate_code,
     hash_code,
     hash_matches,
@@ -95,7 +97,8 @@ async def ip_limit_wait(db: Prisma, ip_hash: str | None) -> int:
 
 async def issue(db: Prisma, phone_e164: str, purpose: str, user_id: str | None) -> IssuedOtp:
     """Create a code for `phone_e164`, superseding any unused one for the same
-    purpose. Raises `OtpCooldownError` or `OtpLimitError` instead of creating one."""
+    purpose. Raises `OtpCooldownError` or `OtpLimitError` instead of creating one,
+    and `OtpCooldownError` for all but one of several concurrent requests."""
     now = datetime.now(UTC)
     await db.phoneotp.delete_many(where={"expiresAt": {"lt": now - RETENTION}})
 
@@ -117,21 +120,27 @@ async def issue(db: Prisma, phone_e164: str, purpose: str, user_id: str | None) 
     if wait := max(waits):
         raise OtpLimitError(wait)
 
-    await db.phoneotp.update_many(
-        where={"phoneE164": phone_e164, "purpose": purpose, "usedAt": None},
-        data={"usedAt": now},
-    )
     code = generate_code()
     salt = new_salt()
-    otp = await db.phoneotp.create(
-        data={
-            "phoneE164": phone_e164,
-            "userId": user_id,
-            "purpose": purpose,
-            "codeHash": hash_code(salt, code),
-            "salt": salt,
-            "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
-        }
+    # Created before the older codes are superseded: a request that loses the
+    # claim must not void the winner's code.
+    try:
+        otp = await db.phoneotp.create(
+            data={
+                "phoneE164": phone_e164,
+                "userId": user_id,
+                "purpose": purpose,
+                "codeHash": hash_code(salt, code),
+                "salt": salt,
+                "expiresAt": now + timedelta(minutes=settings.otp_expire_minutes),
+                "claimKey": claim_key(phone_e164, purpose, now),
+            }
+        )
+    except UniqueViolationError:
+        raise OtpCooldownError(settings.otp_resend_cooldown_seconds) from None
+    await db.phoneotp.update_many(
+        where={"phoneE164": phone_e164, "purpose": purpose, "usedAt": None, "id": {"not": otp.id}},
+        data={"usedAt": now},
     )
     return IssuedOtp(otp, code)
 

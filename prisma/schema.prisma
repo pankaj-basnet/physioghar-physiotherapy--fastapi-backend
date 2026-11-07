@@ -943,6 +943,9 @@ model EmailVerification {
   used       Boolean   @default(false)
   verifiedAt DateTime?
   attempts   Int       @default(0)
+  /// "{email}:{purpose}:{cooldown window}"; the unique index lets one concurrent
+  /// request per window create the code.
+  claimKey   String?   @unique
   createdAt  DateTime  @default(now())
 
   @@index([email, purpose])
@@ -1062,6 +1065,9 @@ model PhoneOtp {
   /// Set when the code is spent or superseded by a newer one.
   usedAt    DateTime?
   attempts  Int       @default(0)
+  /// "{phone}:{purpose}:{cooldown window}"; the unique index lets one concurrent
+  /// request per window create the code. Cleared when the code is voided unsent.
+  claimKey  String?   @unique
   createdAt DateTime  @default(now())
 
   @@index([phoneE164, purpose])

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from prisma.enums import Role
 
 from app.config import settings
-from app.services.otp import create_otp, verify_otp
+from app.services.otp import claim_key, create_otp, verify_otp
 
 from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
 from .otp_fakes import FakeOtpTable, otp_row
@@ -539,6 +539,7 @@ class TestSupersededCodes:
         async def issue():
             first = await create_otp(mock_db, email, purpose=purpose)
             table.rows[0].createdAt -= timedelta(minutes=10)
+            table.rows[0].claimKey = claim_key(email, purpose, table.rows[0].createdAt)
             second = await create_otp(mock_db, email, purpose=purpose)
             return first["code"], second["code"]
 

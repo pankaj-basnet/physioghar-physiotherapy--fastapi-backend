@@ -4,6 +4,8 @@ import hmac
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from prisma.errors import UniqueViolationError
+
 from app.config import settings
 
 SALT = "0f0f0f0f0f0f0f0f"
@@ -29,6 +31,7 @@ def otp_row(code: str = "123456", *, salt: str | None = SALT, hashed: bool = Tru
         "createdAt": now,
         "expiresAt": now + timedelta(minutes=5),
         "verifiedAt": None,
+        "claimKey": None,
     }
     fields.update(over)
     return SimpleNamespace(**fields)
@@ -69,6 +72,7 @@ class FakeOtpTable:
     Every call yields to the event loop once before it runs, so concurrent
     callers interleave between their awaits the way separate requests do. A
     single call (check plus write) is atomic, like one SQL statement.
+    `claimKey` is unique, as in the database.
     """
 
     def __init__(self, *rows):
@@ -106,6 +110,8 @@ class FakeOtpTable:
 
     async def create(self, data: dict):
         await asyncio.sleep(0)
+        if data.get("claimKey") and any(r.claimKey == data["claimKey"] for r in self.rows):
+            raise UniqueViolationError({"error": "Unique constraint failed"})
         row = otp_row(**{"id": f"otp-{len(self.rows) + 1}", "hashed": False, **data})
         self.rows.append(row)
         return row

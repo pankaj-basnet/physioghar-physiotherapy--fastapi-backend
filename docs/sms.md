@@ -203,6 +203,22 @@ concurrent requests cannot beat the limits. Expired rows older than a day are
 deleted when a code is issued. `login` and `reset-password` consume only a code
 of their own purpose (`login`, `password_reset`); `phone_verify` is a third.
 
+### One code per cooldown window
+
+The cooldown and the hourly counts are read before the code is written, so on
+their own they cannot stop a burst of simultaneous requests. Each code is
+therefore created under a unique `claimKey`,
+`{phone}:{purpose}:{floor(epoch seconds / OTP_RESEND_COOLDOWN_SECONDS)}`
+(`{email}:...` for the email OTP, same column on `EmailVerification`). Of any
+number of concurrent requests for one target and purpose, exactly one creates
+the code and sends the SMS or email; the rest hit the unique index and are
+treated as a cooldown (`OtpCooldownError`, a silent no-op on the unauthenticated
+endpoints, `created: False` for the email OTP). The new row is written before
+older unused codes are superseded, so a request that loses the claim never voids
+the winner's code. The sequential cooldown and hourly-cap checks stay as they
+were. Two requests that straddle a window boundary can both win; the per-phone
+hourly cap and the daily and monthly caps still bound them.
+
 ## Delivery and email fallback
 
 `deliver_otp` sends `render_otp_text` through `send_sms` with the idempotency
