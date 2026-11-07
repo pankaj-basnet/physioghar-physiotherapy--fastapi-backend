@@ -1,6 +1,8 @@
 import json
 
-from pydantic import AliasChoices, Field, field_validator
+from typing import Literal
+
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Values that are shipped in docs/examples and must never be trusted as a real
@@ -81,6 +83,22 @@ class Settings(BaseSettings):
     # the API process; turn it off for dev and test environments.
     reminders_enabled: bool = True
 
+    # --- SMS (OTP by text message) ---
+    # "none" sends nothing: OTPs go by email, or the phone-verify flow answers
+    # 503. "console" logs the recipient and the code at INFO for local work and
+    # is refused when the API runs without reload (production). "sparrow"
+    # needs the token and sender ID from the Sparrow SMS dashboard.
+    sms_provider: Literal["none", "sparrow", "console"] = "none"
+    sparrow_token: str = ""
+    sparrow_base_url: str = "https://api.sparrowsms.com/v2"
+    sms_sender_id: str = ""
+    sms_timeout_seconds: float = 10
+    # Used for estimates and the monthly cap only; Sparrow does not report cost.
+    sms_cost_per_sms_npr: float = 2.0
+    sms_monthly_cap_npr: float = 5000
+    sms_daily_cap_count: int = 500
+    sms_low_credit_threshold: float = 50
+
     upload_dir: str = "./Upload"
 
     # Public base URL of the Next.js frontend — used to build payment gateway
@@ -144,6 +162,28 @@ class Settings(BaseSettings):
                 '  python -c "import secrets; print(secrets.token_urlsafe(48))"'
             )
         return secret
+
+    @field_validator("sms_provider", mode="before")
+    @classmethod
+    def _normalise_sms_provider(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower() or "none"
+        return value
+
+    @model_validator(mode="after")
+    def _validate_sms(self) -> "Settings":
+        if self.sms_provider == "sparrow" and not (
+            self.sparrow_token.strip() and self.sms_sender_id.strip()
+        ):
+            raise ValueError(
+                "SMS_PROVIDER=sparrow requires SPARROW_TOKEN and SMS_SENDER_ID"
+            )
+        if self.sms_provider == "console" and not self.uvicorn_reload:
+            raise ValueError(
+                "SMS_PROVIDER=console logs OTP codes and is refused when "
+                "UVICORN_RELOAD is false (production); use sparrow or none"
+            )
+        return self
 
     @field_validator("algorithm")
     @classmethod
