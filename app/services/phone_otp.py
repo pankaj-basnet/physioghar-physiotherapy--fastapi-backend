@@ -9,12 +9,19 @@ import hashlib
 import hmac
 import math
 from datetime import UTC, datetime, timedelta
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from prisma.models import PhoneOtp
 
 from app.config import settings
-from app.services.otp import generate_code, hash_code, hash_matches, new_salt
+from app.services.otp import (
+    generate_code,
+    hash_code,
+    hash_matches,
+    new_salt,
+    send_otp_email,
+)
+from app.services.sms.send import render_otp_text, send_sms
 from prisma import Prisma
 
 PHONE_VERIFY = "phone_verify"
@@ -125,6 +132,40 @@ async def issue(db: Prisma, phone_e164: str, purpose: str, user_id: str | None) 
         }
     )
     return IssuedOtp(otp, code)
+
+
+async def deliver_otp(
+    db: Prisma,
+    otp: PhoneOtp,
+    code: str,
+    *,
+    allow_email_fallback: bool,
+    user,
+    ip_hash: str | None = None,
+) -> Literal["sms", "email"] | None:
+    """Send `code` by SMS; when that is not possible and `allow_email_fallback`,
+    send the same code to the account's email. Returns the channel used, or None.
+
+    An address that has used up its SMS allowance gets the email too, so one
+    shared address (a proxy) cannot lock everyone behind it out of SMS flows.
+    """
+    sms_allowed = not (allow_email_fallback and await ip_limit_wait(db, ip_hash))
+    if sms_allowed:
+        outcome = await send_sms(
+            db,
+            phone_e164=otp.phoneE164,
+            purpose=otp.purpose,
+            text=render_otp_text(code, settings.otp_expire_minutes),
+            idempotency_key=f"otp:{otp.id}",
+            user_id=otp.userId,
+            ip_hash=ip_hash,
+        )
+        if outcome.status == "sent":
+            return "sms"
+    if allow_email_fallback and user.email:
+        await send_otp_email(user.email, user.name, code, otp.purpose)
+        return "email"
+    return None
 
 
 async def verify(db: Prisma, phone_e164: str, purpose: str, code: str) -> bool:
