@@ -24,7 +24,7 @@ def _hash_code(salt: str, code: str) -> str:
     ).hexdigest()
 
 
-def code_matches(record, code: str) -> bool:
+def _code_matches(record, code: str) -> bool:
     # Rows written before codes were hashed carry no salt and are never valid.
     if not record.salt:
         return False
@@ -131,6 +131,17 @@ async def create_otp(
     }
 
 
+async def _count_failed_attempt(db: Prisma, record, extra_guard: dict) -> None:
+    await db.emailverification.update_many(
+        where={
+            "id": record.id,
+            "attempts": {"lt": settings.otp_max_attempts},
+            **extra_guard,
+        },
+        data={"attempts": {"increment": 1}},
+    )
+
+
 async def verify_otp(db: Prisma, email: str, code: str, purpose: str = "signup") -> bool:
     record = await db.emailverification.find_first(
         where={"email": email, "purpose": purpose, "used": False},
@@ -143,19 +154,17 @@ async def verify_otp(db: Prisma, email: str, code: str, purpose: str = "signup")
 
     # The checks live in each write's WHERE so concurrent requests cannot
     # slip past the attempt limit or both consume the same code.
-    still_open = {
-        "id": record.id,
-        "used": False,
-        "attempts": {"lt": settings.otp_max_attempts},
-    }
-    if not code_matches(record, code):
-        await db.emailverification.update_many(
-            where=still_open, data={"attempts": {"increment": 1}}
-        )
+    if not _code_matches(record, code):
+        await _count_failed_attempt(db, record, {"used": False})
         return False
 
     verified = await db.emailverification.update_many(
-        where={**still_open, "expiresAt": {"gt": now}},
+        where={
+            "id": record.id,
+            "used": False,
+            "attempts": {"lt": settings.otp_max_attempts},
+            "expiresAt": {"gt": now},
+        },
         data={"used": True, "verifiedAt": now},
     )
     return verified == 1
@@ -182,7 +191,19 @@ async def consume_verified_otp(db: Prisma, record) -> bool:
         where={
             "id": record.id,
             "verifiedAt": {"not": None},
+            "attempts": {"lt": settings.otp_max_attempts},
             "expiresAt": {"gt": datetime.now(timezone.utc)},
         }
     )
     return deleted == 1
+
+
+async def redeem_verified_otp(db: Prisma, record, code: str) -> bool:
+    """Spend a verified code that must be presented again, as a password reset
+    does. Wrong codes count against the same attempt limit as verification."""
+    if record.attempts >= settings.otp_max_attempts:
+        return False
+    if not _code_matches(record, code):
+        await _count_failed_attempt(db, record, {"verifiedAt": {"not": None}})
+        return False
+    return await consume_verified_otp(db, record)

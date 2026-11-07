@@ -1,11 +1,13 @@
 import asyncio
+from datetime import datetime, timezone
 
 from app.config import settings
-from app.services.otp import create_otp, verify_otp
+from app.services.otp import create_otp, find_verified_otp, redeem_verified_otp, verify_otp
 
 from .otp_fakes import fake_db, hash_code, otp_row
 
 EMAIL = "patient@test.com"
+NOW_UTC = datetime.now(timezone.utc)
 
 
 class TestCodeStorage:
@@ -86,3 +88,30 @@ class TestConcurrentSubmissions:
         )
 
         assert await verify_otp(db, EMAIL, "123456", purpose="login") is False
+
+
+class TestRedeemVerifiedOtp:
+    async def test_concurrent_redemptions_spend_the_code_once(self):
+        db = fake_db(otp_row("123456", used=True, verifiedAt=NOW_UTC))
+        record = await find_verified_otp(db, EMAIL, "login")
+
+        results = await asyncio.gather(
+            redeem_verified_otp(db, record, "123456"),
+            redeem_verified_otp(db, record, "123456"),
+        )
+
+        assert sorted(results) == [False, True]
+        assert db.emailverification.rows == []
+
+    async def test_concurrent_wrong_codes_are_all_counted(self):
+        db = fake_db(otp_row("123456", used=True, verifiedAt=NOW_UTC))
+        record = await find_verified_otp(db, EMAIL, "login")
+
+        await asyncio.gather(
+            *(
+                redeem_verified_otp(db, record, "000000")
+                for _ in range(settings.otp_max_attempts + 15)
+            )
+        )
+
+        assert db.emailverification.rows[0].attempts == settings.otp_max_attempts

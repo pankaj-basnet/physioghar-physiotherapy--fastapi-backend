@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from prisma.enums import Role
 
+from app.config import settings
 from app.services.otp import create_otp, verify_otp
 
 from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
@@ -455,6 +456,49 @@ class TestResetPassword:
 
         assert response.status_code == 400
         assert "No account" not in response.text
+
+
+class TestResetAttemptCap:
+    """One verified reset code must not allow unlimited guesses."""
+
+    BODY = {"email": "patient@test.com", "new_password": "Newpass456!"}
+
+    def _verified_table(self, mock_db):
+        table = FakeOtpTable(
+            otp_row("654321", purpose="password_reset", used=True, verifiedAt=NOW)
+        )
+        mock_db.emailverification = table
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        return table
+
+    def test_wrong_guesses_burn_the_code_even_for_the_right_one(self, client, mock_db):
+        table = self._verified_table(mock_db)
+
+        for _ in range(settings.otp_max_attempts):
+            wrong = client.post(
+                "/api/v1/auth/reset-password", json={**self.BODY, "code": "000000"}
+            )
+            assert wrong.status_code == 400
+        right = client.post(
+            "/api/v1/auth/reset-password", json={**self.BODY, "code": "654321"}
+        )
+
+        assert right.status_code == 400
+        assert table.rows[0].attempts == settings.otp_max_attempts
+        mock_db.user.update.assert_not_awaited()
+
+    def test_a_right_code_within_the_limit_still_resets(self, client, mock_db):
+        self._verified_table(mock_db)
+
+        for _ in range(settings.otp_max_attempts - 1):
+            client.post(
+                "/api/v1/auth/reset-password", json={**self.BODY, "code": "000000"}
+            )
+        right = client.post(
+            "/api/v1/auth/reset-password", json={**self.BODY, "code": "654321"}
+        )
+
+        assert right.status_code == 204
 
 
 class TestSupersededCodes:
