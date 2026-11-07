@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal
 import sys
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -114,7 +115,7 @@ async def main():
             data={
                 "patientId": patient.id,
                 "bookingId": r["booking_id"],
-                "amount": r["amount"],
+                "amount": Decimal(str(r["amount"])),
                 "reason": r["reason"],
                 "status": r["status"],
                 "source": r["source"],

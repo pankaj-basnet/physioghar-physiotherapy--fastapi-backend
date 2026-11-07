@@ -52,19 +52,26 @@ async def settle_on_session_status(
         logger.exception("Pending payment lookup failed for session %s", session_id)
         return []
 
+    from app.services.payments.state import InvalidTransition, transition_payment
+
     settled: list[str] = []
     for payment in pending:
         try:
             if status == "COMPLETED" and is_cash(payment.method):
-                await db.payment.update(
-                    where={"id": payment.id},
-                    data={"status": COMPLETED, "transactionRef": "CASH-AT-VISIT"},
+                _, changed = await transition_payment(
+                    db, payment, COMPLETED, source="session",
+                    detail="cash collected at the visit",
+                    data={"transactionRef": "CASH-AT-VISIT", "provider": "manual"},
                 )
-                settled.append(payment.id)
+                if changed:
+                    settled.append(payment.id)
             elif status == "CANCELLED":
-                await db.payment.update(
-                    where={"id": payment.id}, data={"status": CANCELLED}
+                await transition_payment(
+                    db, payment, CANCELLED, source="session",
+                    detail="booking cancelled before payment",
                 )
+        except InvalidTransition:
+            logger.info("Payment %s already moved on; left as it is", payment.id)
         except Exception:
             logger.exception("Could not settle payment %s", payment.id)
     return settled

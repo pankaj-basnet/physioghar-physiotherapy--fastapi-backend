@@ -187,6 +187,17 @@ async def get_therapist_payouts(
         where={"therapistId": therapist.id, "status": "COMPLETED"},
         order={"date": "desc"},
     )
+    # A visit whose money went back to the patient earns the therapist nothing.
+    completed_ids = [s.id for s in completed_sessions]
+    refunded_payments = (
+        await db.payment.find_many(
+            where={"sessionId": {"in": completed_ids}, "status": "REFUNDED"}
+        )
+        if completed_ids
+        else []
+    )
+    refunded = {p.sessionId for p in refunded_payments or []}
+    completed_sessions = [s for s in completed_sessions if s.id not in refunded]
 
     from collections import defaultdict
     monthly = defaultdict(lambda: {"earnings": 0.0, "sessions": 0})
