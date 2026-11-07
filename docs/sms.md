@@ -317,6 +317,17 @@ header is present, else the socket peer. It is stored only as a keyed hash.
   cooldown and `claimKey` bound a burst to one SMS per number per window, and the
   per-address and per-phone hourly caps bound the rest. Accepted.
 
+- **`SmsMessage` keeps full numbers and is never purged.** `phoneE164` is stored
+  in clear, with `userId` and `ipHash`, and no code deletes `SmsMessage` rows
+  (`PhoneOtp` rows are removed a day after they expire). The log is the audit
+  trail for caps and spend, so it grows without bound until the owner decides on a
+  retention period and a cleanup. Admin lists and logs show masked numbers.
+- **The Sparrow adapter lowers the `httpx` logger to WARNING for the whole
+  process.** That keeps the credit URL, which carries the token in its query
+  string, out of the logs, and also hides `httpx` INFO lines for every other
+  caller (the payment gateways). Accepted; a log filter that redacts `token=`
+  would be more local.
+
 ## What is not built
 
 - Delivery receipts: Sparrow has no API or webhook for them. `sent` means queued.
