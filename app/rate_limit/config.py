@@ -65,6 +65,15 @@ DEFAULT_ENDPOINT_RULES: dict[str, RateLimitRule] = {
     "/api/v1/auth/forgot-password": RateLimitRule(limit=10, window=60),
     "/api/v1/auth/reset-password": RateLimitRule(limit=10, window=60),
     "/api/v1/auth/change-password": RateLimitRule(limit=10, window=60),
+    # Phone OTP. The unauthenticated code requests are the ones that cost an
+    # SMS, so they are the tightest; the per-phone, per-address and per-user
+    # hourly caps are enforced in the service layer.
+    "/api/v1/auth/phone/send-otp": RateLimitRule(limit=5, window=60),
+    "/api/v1/auth/phone/verify-otp": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/phone/login/send-otp": RateLimitRule(limit=5, window=60),
+    "/api/v1/auth/phone/login": RateLimitRule(limit=10, window=60),
+    "/api/v1/auth/phone/forgot-password": RateLimitRule(limit=5, window=60),
+    "/api/v1/auth/phone/reset-password": RateLimitRule(limit=10, window=60),
     "/api/v1/sessions": RateLimitRule(limit=100, window=60),
     "/api/v1/admin/*": RateLimitRule(limit=500, window=60),
     "/api/v1/payments": RateLimitRule(limit=30, window=60),

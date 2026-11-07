@@ -107,6 +107,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     "success": False,
                     "error": "Rate limit exceeded.",
                     "retry_after": result.retry_after,
+                    "resendAfter": result.retry_after,
                 },
                 headers={
                     "RateLimit-Limit": str(result.limit),
