@@ -65,7 +65,7 @@ async def send_verification_otp(
     background_tasks: BackgroundTasks,
     db: Prisma = Depends(get_db),
 ):
-    existing = await db.user.find_unique(where={"email": data.email})
+    existing = await db.user.find_unique(where={"email": data.email.lower().strip()})
     if existing:
         # A registered email cannot request a signup code. Any signup flow for
         # this email is already complete — the user should log in instead.
@@ -98,12 +98,12 @@ async def send_login_otp(
     background_tasks: BackgroundTasks,
     db: Prisma = Depends(get_db),
 ):
-    existing = await db.user.find_unique(where={"email": data.email})
+    existing = await db.user.find_unique(where={"email": data.email.lower().strip()})
     if not existing:
         # Generic response so callers cannot probe for registered emails.
         return {"message": "OTP sent successfully", "resend_after": 120}
 
-    result = await create_otp(db, email=data.email, name=data.name or existing.name, purpose="login")
+    result = await create_otp(db, email=data.email.lower().strip(), name=data.name or existing.name, purpose="login")
     if not result["created"]:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -121,14 +121,14 @@ async def send_login_otp(
 
 @router.post("/login-otp", response_model=TokenResponse)
 async def login_with_otp(data: VerifyOtpRequest, db: Prisma = Depends(get_db)):
-    valid = await verify_otp(db, email=data.email, code=data.code, purpose="login")
+    valid = await verify_otp(db, email=data.email.lower().strip(), code=data.code, purpose="login")
     if not valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired verification code",
         )
 
-    user = await db.user.find_unique(where={"email": data.email})
+    user = await db.user.find_unique(where={"email": data.email.lower().strip()})
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -157,7 +157,7 @@ async def login_with_otp(data: VerifyOtpRequest, db: Prisma = Depends(get_db)):
 
 @router.post("/verify-otp")
 async def verify_email_otp(data: VerifyOtpRequest, db: Prisma = Depends(get_db)):
-    valid = await verify_otp(db, email=data.email, code=data.code, purpose=data.purpose)
+    valid = await verify_otp(db, email=data.email.lower().strip(), code=data.code, purpose=data.purpose)
     if not valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -172,7 +172,7 @@ async def signup(
     background_tasks: BackgroundTasks,
     db: Prisma = Depends(get_db),
 ):
-    existing = await db.user.find_unique(where={"email": data.email})
+    existing = await db.user.find_unique(where={"email": data.email.lower().strip()})
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -180,7 +180,7 @@ async def signup(
         )
 
     last_otp = await db.emailverification.find_first(
-        where={"email": data.email, "purpose": "signup", "used": True},
+        where={"email": data.email.lower().strip(), "purpose": "signup", "used": True},
         order={"createdAt": "desc"},
     )
     if not last_otp or last_otp.expiresAt < datetime.now(timezone.utc):
@@ -302,7 +302,7 @@ async def signup(
 
 @router.post("/login", response_model=TokenResponse)
 async def login(data: LoginRequest, db: Prisma = Depends(get_db)):
-    user = await authenticate_user(db, data.email, data.password)
+    user = await authenticate_user(db, data.email.lower().strip(), data.password)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -351,7 +351,7 @@ async def forgot_password(
     background_tasks: BackgroundTasks,
     db: Prisma = Depends(get_db),
 ):
-    existing = await db.user.find_unique(where={"email": data.email})
+    existing = await db.user.find_unique(where={"email": data.email.lower().strip()})
     if not existing:
         # Never disclose whether an address is registered: behave exactly like a
         # successful request without touching the DB or sending mail.
