@@ -282,6 +282,12 @@ header is present, else the socket peer. It is stored only as a keyed hash.
   is needed. Email sign-in and reset keep working. Accepted: separate caps per
   purpose would only move the problem, and the per-phone cap is what bounds SMS
   cost.
+- **`/auth/phone/verify-otp` spends the code before the unique-index check.** If
+  the number was verified by another account in the meantime (409) or the account's
+  number changed since the code was sent, the code is already used and the user has
+  to ask for a new one under the 3 per hour verification cap. Authenticated users
+  can also learn that a number is verified elsewhere from the 409 on `send-otp`;
+  the contract specifies that answer. Accepted.
 
 ## What is not built
 
