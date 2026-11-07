@@ -19,6 +19,7 @@ from app.config import settings
 from app.services.phone import mask_phone, national_from_e164, normalize_nepal_mobile
 from app.services.sms import get_provider
 from app.services.sms.base import SendResult
+from app.services.sms.credit_alert import schedule_low_credit_check
 from prisma import Prisma
 
 logger = logging.getLogger(__name__)
@@ -223,6 +224,7 @@ async def send_sms(
         },
     )
     if result.ok:
+        schedule_low_credit_check(provider)
         return SmsOutcome("sent")
     return SmsOutcome("failed", result.code)
 
