@@ -25,6 +25,8 @@ dependencies = [
     "certifi>=2026.7.22",
     "dnspython>=2.9.0",
     "firebase-admin>=7.7.0",
+    "phonenumbers>=9.0.43",
+    "httpx>=0.28.1",
 ]
 
 [project.optional-dependencies]
