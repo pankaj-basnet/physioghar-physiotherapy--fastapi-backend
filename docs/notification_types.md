@@ -58,6 +58,7 @@ rows with `readAt == null` for that user.
 | `LEAVE` | `ScheduleBlockRequest.id` | The therapist's availability/leave screen. |
 | `REFERRAL` | See per-type notes | Refer & earn screen. |
 | `POINTS` | *(none — `refId` is null)* | Rewards/points screen. |
+| `PAYOUT` | `PayoutRequest.id` | The therapist's payout detail (`GET /therapist/payouts/{id}`). |
 
 ## The registry
 
@@ -101,6 +102,13 @@ Notes:
 | `REFUND_REQUESTED` | `PAYMENTS` | **Patient** | `POST /admin/refunds` opens a case on their booking. | `REFUND` / refund id |
 | `REFUND_APPROVED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Approved`. | `REFUND` / refund id |
 | `REFUND_DENIED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Denied`. Carries the admin's reason when one was recorded. | `REFUND` / refund id |
+| `PAYOUT_APPROVED` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/approve`. Names the reference, the amount and the account (label and masked number). | `PAYOUT` / payout request id |
+| `PAYOUT_PAID` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/mark-paid`. | `PAYOUT` / payout request id |
+| `PAYOUT_REJECTED` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/reject`. Carries the payout team's reason; the money is back in the balance. | `PAYOUT` / payout request id |
+
+The three payout notices are **feed-only by default**: their template has
+`push_default=False`, so no push is sent until an admin switches push on for
+them in the template editor. Every other type pushes by default.
 
 ### Therapist lifecycle
 

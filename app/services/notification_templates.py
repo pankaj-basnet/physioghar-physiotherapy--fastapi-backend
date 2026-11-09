@@ -43,6 +43,9 @@ class TemplateDef:
     placeholders: tuple[Placeholder, ...]
     title: str
     body: str
+    # Whether the push is on until an admin switches it off. Feed-only types
+    # (payout notices) start off; the admin can turn their push on.
+    push_default: bool = True
 
     @property
     def category(self) -> NotificationCategory:
@@ -129,6 +132,9 @@ REASON_NOTE = Placeholder("reason_note", "Reason: The session was attended")
 YOUR = Placeholder("your", "Anita, your")
 DATES = Placeholder("dates", "2026-06-20 to 2026-06-24")
 POINTS = Placeholder("points", "250")
+REFERENCE = Placeholder("reference", "PO-0419")
+ACCOUNT = Placeholder("account", "eSewa (98•••••210)")
+REASON = Placeholder("reason", "The eSewa name did not match your profile name")
 
 
 # ── Defaults ───────────────────────────────────────────────────────────────
@@ -364,6 +370,34 @@ _DEFS: tuple[TemplateDef, ...] = (
         "Refund not approved",
         "We could not approve your refund of {amount}. {reason_note} Contact "
         "support if you would like us to look again.",
+    ),
+    # -- Payouts (therapist only; feed first, push off until an admin turns it on) --
+    TemplateDef(
+        _N.PAYOUT_APPROVED,
+        _T,
+        "The payout team approved a payout request and is sending the money.",
+        (REFERENCE, AMOUNT, ACCOUNT),
+        "Payout approved",
+        "Your payout {reference} of {amount} was approved and is being sent to your {account}.",
+        push_default=False,
+    ),
+    TemplateDef(
+        _N.PAYOUT_PAID,
+        _T,
+        "The money of a payout request was sent.",
+        (AMOUNT, ACCOUNT),
+        "Payout sent",
+        "{amount} was sent to your {account}.",
+        push_default=False,
+    ),
+    TemplateDef(
+        _N.PAYOUT_REJECTED,
+        _T,
+        "A payout request was rejected; the money is back in the balance. `reason` is the payout team's own text.",
+        (REFERENCE, REASON),
+        "Payout rejected",
+        "Your payout {reference} was rejected: {reason}. The money is back in your balance.",
+        push_default=False,
     ),
     # -- Therapist lifecycle --
     TemplateDef(

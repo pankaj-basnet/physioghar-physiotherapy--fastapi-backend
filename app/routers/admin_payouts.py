@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from prisma import Prisma
 
 from app import get_admin_user, get_db
@@ -15,6 +15,7 @@ from app.models.payout import (
     money,
 )
 from app.services import payout_admin
+from app.services.notification_events import notify_payout_decided
 from app.services.payout_accounts import mask_number
 
 router = APIRouter(prefix="/admin/payout-requests", tags=["Admin Payouts"])
@@ -77,32 +78,37 @@ async def get_payout_request(
 @router.post("/{request_id}/approve", response_model=AdminPayoutDetail)
 async def approve_payout_request(
     request_id: str,
+    background_tasks: BackgroundTasks,
     admin=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    return await _detail(db, await payout_admin.approve(db, admin, request_id))
+    request = await payout_admin.approve(db, admin, request_id)
+    background_tasks.add_task(notify_payout_decided, db, request, "APPROVED")
+    return await _detail(db, request)
 
 
 @router.post("/{request_id}/mark-paid", response_model=AdminPayoutDetail)
 async def mark_payout_request_paid(
     request_id: str,
+    background_tasks: BackgroundTasks,
     data: MarkPaidRequest | None = None,
     admin=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
     reference = data.paidReference if data else None
-    return await _detail(
-        db, await payout_admin.mark_paid(db, admin, request_id, reference)
-    )
+    request = await payout_admin.mark_paid(db, admin, request_id, reference)
+    background_tasks.add_task(notify_payout_decided, db, request, "PAID")
+    return await _detail(db, request)
 
 
 @router.post("/{request_id}/reject", response_model=AdminPayoutDetail)
 async def reject_payout_request(
     request_id: str,
     data: RejectRequest,
+    background_tasks: BackgroundTasks,
     admin=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    return await _detail(
-        db, await payout_admin.reject(db, admin, request_id, data.reason)
-    )
+    request = await payout_admin.reject(db, admin, request_id, data.reason)
+    background_tasks.add_task(notify_payout_decided, db, request, "REJECTED")
+    return await _detail(db, request)

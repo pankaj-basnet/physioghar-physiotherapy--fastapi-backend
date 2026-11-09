@@ -67,6 +67,9 @@ class NotificationType(StrEnum):
     REFUND_REQUESTED = "REFUND_REQUESTED"
     REFUND_APPROVED = "REFUND_APPROVED"
     REFUND_DENIED = "REFUND_DENIED"
+    PAYOUT_APPROVED = "PAYOUT_APPROVED"
+    PAYOUT_PAID = "PAYOUT_PAID"
+    PAYOUT_REJECTED = "PAYOUT_REJECTED"
 
     # -- Therapist lifecycle --
     APPLICATION_APPROVED = "APPLICATION_APPROVED"
@@ -101,6 +104,7 @@ class RefType(StrEnum):
     LEAVE = "LEAVE"
     REFERRAL = "REFERRAL"
     POINTS = "POINTS"
+    PAYOUT = "PAYOUT"
 
 
 class NotificationCategory(StrEnum):
@@ -142,6 +146,9 @@ _PAYMENTS = (
     NotificationType.REFUND_REQUESTED,
     NotificationType.REFUND_APPROVED,
     NotificationType.REFUND_DENIED,
+    NotificationType.PAYOUT_APPROVED,
+    NotificationType.PAYOUT_PAID,
+    NotificationType.PAYOUT_REJECTED,
 )
 _ACCOUNT = (
     NotificationType.APPLICATION_APPROVED,
@@ -919,6 +926,44 @@ async def notify_refund_decided(
         values={"amount": _npr(amount), "reason_note": _reason_note(deny_reason)},
         ref_type=RefType.REFUND,
         ref_id=refund_id,
+    )
+
+
+# ── Payouts ────────────────────────────────────────────────────────────────
+
+_PAYOUT_TYPES = {
+    "APPROVED": NotificationType.PAYOUT_APPROVED,
+    "PAID": NotificationType.PAYOUT_PAID,
+    "REJECTED": NotificationType.PAYOUT_REJECTED,
+}
+
+
+async def notify_payout_decided(db: Prisma, request, decision: str) -> None:
+    """The payout team approved, paid or rejected a request: tell the therapist.
+
+    `request` is the payout row with its `therapist` loaded. The account is named
+    by its label and masked number, never the full number. These are feed
+    entries; push is off by default (see `TemplateDef.push_default`).
+    """
+    from app.services.payout_accounts import mask_number
+    from app.services.payouts import rupees
+
+    await _announce(
+        db,
+        getattr(request.therapist, "userId", None),
+        type=_PAYOUT_TYPES[decision],
+        audience=Audience.THERAPIST,
+        values={
+            "reference": request.reference,
+            "amount": rupees(request.amount),
+            "account": (
+                f"{request.accountLabel} "
+                f"({mask_number(request.accountType, request.accountNumber)})"
+            ),
+            "reason": (request.rejectReason or "").strip().rstrip("."),
+        },
+        ref_type=RefType.PAYOUT,
+        ref_id=request.id,
     )
 
 

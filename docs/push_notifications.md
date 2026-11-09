@@ -94,7 +94,8 @@ event, such as a cancellation, have separate templates.
 
 **Model.** `NotificationTemplate(type, audience, locale)` holds one override;
 `NotificationTypeSetting(type, audience)` holds the push switch. Defaults need no
-database row.
+database row: with none, push follows the template's `push_default` (on, except
+the payout notices, which are feed-only until an admin switches them on).
 
 **Rendering.** A producer in `notification_events.py` works out the facts (who,
 when, how much) and any wording that depends on a branch (home visit or clinic,
@@ -156,6 +157,9 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `REFUND_REQUESTED` | PATIENT | `{amount}`, `{booking_suffix}` |
 | `REFUND_APPROVED` | PATIENT | `{amount}` |
 | `REFUND_DENIED` | PATIENT | `{amount}`, `{reason_note}` |
+| `PAYOUT_APPROVED` | THERAPIST | `{reference}`, `{amount}`, `{account}` |
+| `PAYOUT_PAID` | THERAPIST | `{amount}`, `{account}` |
+| `PAYOUT_REJECTED` | THERAPIST | `{reference}`, `{reason}` |
 | `APPLICATION_APPROVED` | THERAPIST | `{your}` |
 | `APPLICATION_REJECTED` | THERAPIST | `{your}`, `{reason_note}` |
 | `RATE_CHANGE_APPROVED` | THERAPIST | `{new_rate}` |
@@ -179,7 +183,10 @@ A test (`test_notification_template_docs.py`) fails when this table drifts from
 the registry and prints the replacement.
 
 **Push switch.** `pushEnabled: false` on a `(type, audience)` skips the push
-only; the feed row is still written (`safe_notify(..., push=False)`).
+only; the feed row is still written (`safe_notify(..., push=False)`). A type with
+no switch row follows `TemplateDef.push_default`, which is on for every type
+except `PAYOUT_APPROVED`, `PAYOUT_PAID` and `PAYOUT_REJECTED`; for those an
+explicit `pushEnabled: true` turns the push on.
 
 **Admin endpoints** (`get_admin_user`, under `/api/v1`; every change writes an
 `ActivityLog` entry):

@@ -9,7 +9,9 @@ REQUESTED_AT = datetime(2026, 11, 12, 10, 10, tzinfo=UTC)
 THERAPIST_USER = SimpleNamespace(
     id="therapist-user-1", name="Anita Sharma", email="anita@example.com", phone="9801112223"
 )
-THERAPIST = SimpleNamespace(id="therapist-1", name="Dr. Anita Sharma", user=THERAPIST_USER)
+THERAPIST = SimpleNamespace(
+    id="therapist-1", userId="therapist-user-1", name="Dr. Anita Sharma", user=THERAPIST_USER
+)
 
 
 def ago(**kwargs):
@@ -62,6 +64,8 @@ def _database(mock_db):
     mock_db.user.find_many.return_value = []
     mock_db.session.find_many.return_value = []
     mock_db.payment.find_many.return_value = []
+    mock_db.notificationtemplate.find_many.return_value = []
+    mock_db.notificationtypesetting.find_many.return_value = []
 
 
 class TestQueue:
@@ -365,3 +369,56 @@ class TestReject:
 
     def test_a_therapist_is_refused(self, therapist_client):
         assert therapist_client.post(f"{PATH}/po-1/reject", json={"reason": "Trying my luck"}).status_code == 403
+
+
+def feed(mock_db):
+    return [c.kwargs["data"] for c in mock_db.notification.create.call_args_list]
+
+
+class TestTherapistIsTold:
+    def test_approval_writes_the_feed_notice(self, admin_client, mock_db):
+        admin_client.post(f"{PATH}/po-1/approve")
+
+        (notice,) = feed(mock_db)
+        assert notice["userId"] == "therapist-user-1"
+        assert notice["type"] == "PAYOUT_APPROVED"
+        assert notice["refType"] == "PAYOUT" and notice["refId"] == "po-1"
+        assert "PO-0419" in notice["body"] and "Rs 10,000" in notice["body"]
+
+    def test_marking_paid_writes_the_feed_notice(self, admin_client, mock_db):
+        admin_client.post(f"{PATH}/po-1/mark-paid", json={})
+
+        assert [n["type"] for n in feed(mock_db)] == ["PAYOUT_PAID"]
+
+    def test_rejection_carries_the_reason(self, admin_client, mock_db):
+        mock_db.payoutrequest.find_unique.return_value = row(
+            status="REJECTED", rejectReason="Name did not match"
+        )
+
+        admin_client.post(f"{PATH}/po-1/reject", json={"reason": "Name did not match"})
+
+        (notice,) = feed(mock_db)
+        assert notice["type"] == "PAYOUT_REJECTED"
+        assert "Name did not match" in notice["body"]
+
+    def test_a_lost_race_tells_nobody(self, admin_client, mock_db):
+        mock_db.payoutrequest.update_many.return_value = 0
+
+        admin_client.post(f"{PATH}/po-1/approve")
+        admin_client.post(f"{PATH}/po-1/mark-paid", json={})
+        admin_client.post(f"{PATH}/po-1/reject", json={"reason": "Too late for that"})
+
+        assert feed(mock_db) == []
+
+    def test_two_admins_approving_tell_the_therapist_once(self, admin_client, mock_db):
+        mock_db.payoutrequest.update_many.side_effect = [1, 0]
+
+        admin_client.post(f"{PATH}/po-1/approve")
+        admin_client.post(f"{PATH}/po-1/approve")
+
+        assert len(feed(mock_db)) == 1
+
+    def test_a_feed_failure_does_not_fail_the_decision(self, admin_client, mock_db):
+        mock_db.notification.create.side_effect = RuntimeError("down")
+
+        assert admin_client.post(f"{PATH}/po-1/approve").status_code == 200

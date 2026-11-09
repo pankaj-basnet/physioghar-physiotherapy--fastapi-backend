@@ -61,7 +61,9 @@ class Overrides:
     """One consistent read of both override tables."""
 
     templates: dict[tuple[str, str, str], Override]
-    push_disabled: frozenset[tuple[str, str]]
+    # The admin's explicit push switch per (type, audience); a type with no row
+    # follows its template's `push_default`.
+    push: dict[tuple[str, str], bool]
 
     def resolve(self, definition: TemplateDef, locale: str) -> tuple[str, str]:
         key = (str(definition.type), str(definition.audience))
@@ -72,10 +74,11 @@ class Overrides:
         return definition.title, definition.body
 
     def push_enabled(self, definition: TemplateDef) -> bool:
-        return (str(definition.type), str(definition.audience)) not in self.push_disabled
+        key = (str(definition.type), str(definition.audience))
+        return self.push.get(key, definition.push_default)
 
 
-_EMPTY = Overrides(templates={}, push_disabled=frozenset())
+_EMPTY = Overrides(templates={}, push={})
 
 _cache: tuple[float, Overrides] | None = None
 
@@ -97,9 +100,7 @@ async def read_overrides(db: Prisma) -> Overrides:
             )
             for row in rows
         },
-        push_disabled=frozenset(
-            (row.type, row.audience) for row in settings if not row.pushEnabled
-        ),
+        push={(row.type, row.audience): row.pushEnabled for row in settings},
     )
     _cache = (time.monotonic(), loaded)
     return loaded
