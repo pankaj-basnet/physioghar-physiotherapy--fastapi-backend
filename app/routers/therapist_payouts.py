@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, Response, status
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from prisma import Prisma
 
 from app import get_db
@@ -7,13 +9,24 @@ from app.deps import get_payout_therapist
 from app.models.payout import (
     EarningsSummary,
     MonthlyEarnings,
+    PayoutCounts,
+    PayoutDetail,
     PayoutLimits,
+    PayoutList,
     PayoutOut,
     PayoutRequestCreate,
+    TimelineStep,
     money,
+    payout_fields,
     payout_out,
 )
-from app.services.payouts import create_request, load_earnings
+from app.services.payouts import (
+    create_request,
+    load_earnings,
+    page_payouts,
+    payout_counts,
+    payout_timeline,
+)
 
 router = APIRouter(prefix="/therapist", tags=["Therapist Payouts"])
 
@@ -64,3 +77,46 @@ async def request_payout(
     if not created:
         response.status_code = status.HTTP_200_OK
     return payout_out(request)
+
+
+@router.get("/payouts", response_model=PayoutList)
+async def list_payouts(
+    status_filter: Literal["ALL", "IN_PROGRESS", "PAID", "REJECTED"] = Query(
+        "ALL", alias="status"
+    ),
+    limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = None,
+    therapist=Depends(get_payout_therapist),
+    db: Prisma = Depends(get_db),
+):
+    """The therapist's payout history, newest first, with a count per filter tab."""
+    balance, requests = await load_earnings(db, therapist.id)
+    try:
+        page, next_cursor = page_payouts(requests, status_filter, limit, cursor)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+    return PayoutList(
+        items=[payout_out(r) for r in page],
+        counts=PayoutCounts(**payout_counts(requests)),
+        totalPaidOut=money(balance.withdrawn),
+        available=money(balance.available),
+        nextCursor=next_cursor,
+    )
+
+
+@router.get("/payouts/{payout_id}", response_model=PayoutDetail)
+async def get_payout(
+    payout_id: str,
+    therapist=Depends(get_payout_therapist),
+    db: Prisma = Depends(get_db),
+):
+    """One of the therapist's payouts with its progress timeline."""
+    request = await db.payoutrequest.find_first(
+        where={"id": payout_id, "therapistId": therapist.id}
+    )
+    if not request:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    return PayoutDetail(
+        **payout_fields(request),
+        timeline=[TimelineStep(**step) for step in payout_timeline(request)],
+    )

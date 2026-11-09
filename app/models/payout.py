@@ -130,3 +130,28 @@ class EarningsSummary(BaseModel):
     limits: PayoutLimits
     monthly: list[MonthlyEarnings]
     recentPayouts: list[PayoutOut]
+
+
+class TimelineStep(BaseModel):
+    step: str
+    at: datetime | None = None
+    state: str
+
+
+class PayoutDetail(PayoutOut):
+    timeline: list[TimelineStep]
+
+
+class PayoutCounts(BaseModel):
+    all: int
+    inProgress: int
+    paid: int
+    rejected: int
+
+
+class PayoutList(BaseModel):
+    items: list[PayoutOut]
+    counts: PayoutCounts
+    totalPaidOut: float
+    available: float
+    nextCursor: str | None = None

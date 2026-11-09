@@ -39,7 +39,8 @@ async def load_earnings(
         else []
     )
     requests = await db.payoutrequest.find_many(
-        where={"therapistId": therapist_id}, order={"requestedAt": "desc"}
+        where={"therapistId": therapist_id},
+        order=[{"requestedAt": "desc"}, {"id": "desc"}],
     )
     balance = compute_earnings(sessions, payments, requests, now, settings.payout_hold_days)
     return balance, requests
@@ -140,3 +141,77 @@ async def create_request(
         action_id=request.id,
     )
     return request, True
+
+
+def payout_timeline(request) -> list[dict]:
+    """The steps of one payout for the detail screen: what happened, what is next.
+
+    A rejected request shows only the steps it went through, ending in the
+    rejection; the others always show all four, from `REQUESTED` to `PAID`.
+    """
+    steps = [{"step": "REQUESTED", "at": request.requestedAt, "state": "done"}]
+    if request.status == "REJECTED":
+        if request.approvedAt:
+            steps.append({"step": "APPROVED", "at": request.approvedAt, "state": "done"})
+        steps.append({"step": "REJECTED", "at": request.rejectedAt, "state": "done"})
+        return steps
+
+    approved = request.status in ("APPROVED", "PAID")
+    steps.append(
+        {
+            "step": "APPROVED",
+            "at": request.approvedAt if approved else None,
+            "state": "done" if approved else "waiting",
+        }
+    )
+    sending = {"REQUESTED": "waiting", "APPROVED": "current", "PAID": "done"}[request.status]
+    steps.append({"step": "SENDING", "at": None, "state": sending})
+    paid = request.status == "PAID"
+    steps.append(
+        {
+            "step": "PAID",
+            "at": request.paidAt if paid else None,
+            "state": "done" if paid else "waiting",
+        }
+    )
+    return steps
+
+
+_FILTERS = {
+    "ALL": None,
+    "IN_PROGRESS": ("REQUESTED", "APPROVED"),
+    "PAID": ("PAID",),
+    "REJECTED": ("REJECTED",),
+}
+
+
+def payout_counts(requests) -> dict[str, int]:
+    def count(*statuses):
+        return sum(1 for r in requests if r.status in statuses)
+
+    return {
+        "all": len(requests),
+        "inProgress": count("REQUESTED", "APPROVED"),
+        "paid": count("PAID"),
+        "rejected": count("REJECTED"),
+    }
+
+
+def page_payouts(requests, status_filter: str, limit: int, cursor: str | None):
+    """One page of the (newest first) requests that match `status_filter`.
+
+    The cursor is the id of the last row of the previous page. Returns the page
+    and the next cursor (None on the last page); ValueError for a cursor that is
+    not in the filtered list.
+    """
+    wanted = _FILTERS[status_filter]
+    matching = [r for r in requests if wanted is None or r.status in wanted]
+    start = 0
+    if cursor:
+        ids = [r.id for r in matching]
+        if cursor not in ids:
+            raise ValueError("Invalid cursor")
+        start = ids.index(cursor) + 1
+    page = matching[start : start + limit]
+    more = start + limit < len(matching)
+    return page, (page[-1].id if page and more else None)
