@@ -12,6 +12,7 @@ from app.services.notification import (
     mark_notification_read,
     mark_all_notifications_read,
 )
+from app.services.review_rules import average_rating
 
 router = APIRouter(prefix="/admin", tags=["Admin Extras"])
 
@@ -914,7 +915,7 @@ async def admin_analytics_stats(
 
     # Avg session rating from reviews
     reviews = await db.review.find_many()
-    avg_rating = round(sum(r.rating for r in reviews) / len(reviews), 1) if reviews else 4.5
+    avg_rating = average_rating([r.rating for r in reviews]) if reviews else 4.5
 
     # Actual vs planned visit length. Only rows that went through the timer have
     # both numbers; pre-timer completed visits are skipped, not counted as zero.
