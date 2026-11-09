@@ -87,3 +87,9 @@ session id. See [push_notifications.md](push_notifications.md).
 * `Therapist.rating` values stored before this change were rounded half-to-even
   (4.25 stored as 4.2); they correct themselves on that therapist's next review
   or edit.
+* Two reviews written at the same instant can leave `Therapist.rating` and
+  `.reviews` stale until the next review or edit: the recompute reads every
+  review and then writes, outside a transaction.
+* Migration `20261110000000_review_tags` declares `tags TEXT[] NOT NULL`; a
+  review once claimed Prisma expects it nullable, but `prisma migrate diff`
+  against a real Postgres after `migrate deploy` is empty, so it is left as is.
