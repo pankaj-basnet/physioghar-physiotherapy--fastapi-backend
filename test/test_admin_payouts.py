@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -422,3 +423,58 @@ class TestTherapistIsTold:
         mock_db.notification.create.side_effect = RuntimeError("down")
 
         assert admin_client.post(f"{PATH}/po-1/approve").status_code == 200
+
+
+class _Transaction:
+    """A `db.tx()` with its own handle that remembers how the block ended."""
+
+    def __init__(self):
+        self.handle = MagicMock()
+        self.handle.payoutrequest.update_many = AsyncMock(return_value=1)
+        self.handle.activitylog.create = AsyncMock()
+        self.ended_with = "still open"
+
+    async def __aenter__(self):
+        return self.handle
+
+    async def __aexit__(self, exc_type, *_):
+        self.ended_with = exc_type
+        return False
+
+
+class TestTransitionAndAuditAreOneTransaction:
+    @pytest.fixture
+    def tx(self, mock_db):
+        mock_db.payoutrequest.find_unique.side_effect = [
+            row(), row(status="APPROVED", approvedBy="admin-1", approvedAt=REQUESTED_AT),
+        ]
+        transaction = _Transaction()
+        mock_db.tx = MagicMock(return_value=transaction)
+        return transaction
+
+    def test_the_status_change_and_the_audit_row_share_the_transaction(self, admin_client, mock_db, tx):
+        response = admin_client.post(f"{PATH}/po-1/approve")
+
+        assert response.status_code == 200
+        tx.handle.payoutrequest.update_many.assert_awaited_once()
+        tx.handle.activitylog.create.assert_awaited_once()
+        mock_db.payoutrequest.update_many.assert_not_awaited()
+        mock_db.activitylog.create.assert_not_awaited()
+        assert tx.ended_with is None
+
+    def test_a_failed_audit_write_rolls_the_transition_back(self, admin_client, mock_db, tx):
+        tx.handle.activitylog.create.side_effect = RuntimeError("audit down")
+
+        with pytest.raises(RuntimeError, match="audit down"):
+            admin_client.post(f"{PATH}/po-1/approve")
+
+        assert tx.ended_with is RuntimeError
+        mock_db.payoutrequest.update_many.assert_not_awaited()
+
+    def test_a_lost_race_writes_nothing(self, admin_client, mock_db, tx):
+        tx.handle.payoutrequest.update_many.return_value = 0
+
+        response = admin_client.post(f"{PATH}/po-1/approve")
+
+        assert response.status_code == 409
+        tx.handle.activitylog.create.assert_not_awaited()

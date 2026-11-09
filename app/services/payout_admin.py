@@ -124,25 +124,30 @@ async def _decide(
     action: str,
     metadata: dict,
 ):
-    """Move a request out of the `expected` status(es); 409 when it is not in one."""
+    """Move a request out of the `expected` status(es); 409 when it is not in one.
+
+    The change and its audit row commit together or not at all: a decision with
+    no audit entry (or an audit entry for one that did not happen) cannot exist.
+    """
     request = await get_request(db, request_id)
-    changed = await db.payoutrequest.update_many(
-        where={
-            "id": request_id,
-            "status": expected if isinstance(expected, str) else {"in": list(expected)},
-        },
-        data=changes,
-    )
-    if not changed:
-        raise HTTPException(status.HTTP_409_CONFLICT, conflict)
-    await log_admin_activity(
-        db,
-        admin.id,
-        action,
-        "PayoutRequest",
-        request_id,
-        {"name": request.reference, "amount": float(request.amount), **metadata},
-    )
+    async with db.tx() as tx:
+        changed = await tx.payoutrequest.update_many(
+            where={
+                "id": request_id,
+                "status": expected if isinstance(expected, str) else {"in": list(expected)},
+            },
+            data=changes,
+        )
+        if not changed:
+            raise HTTPException(status.HTTP_409_CONFLICT, conflict)
+        await log_admin_activity(
+            tx,
+            admin.id,
+            action,
+            "PayoutRequest",
+            request_id,
+            {"name": request.reference, "amount": float(request.amount), **metadata},
+        )
     return await get_request(db, request_id)
 
 
