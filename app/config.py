@@ -81,6 +81,11 @@ class Settings(BaseSettings):
     # the API process; turn it off for dev and test environments.
     reminders_enabled: bool = True
 
+    # A patient can rate a completed visit for this many days, and edit the
+    # review for this many hours after writing it.
+    review_rating_window_days: int = 14
+    review_edit_window_hours: int = 48
+
     upload_dir: str = "./Upload"
 
     # Public base URL of the Next.js frontend — used to build payment gateway

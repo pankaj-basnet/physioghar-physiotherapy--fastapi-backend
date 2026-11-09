@@ -356,6 +356,11 @@ model Review {
   therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
   rating      Int
   comment     String?
+  /// Fixed keys from app/services/review_rules.py, no duplicates.
+  tags        String[] @default([])
+  /// Whether the reviewer's first name is shown; off reads "Verified patient".
+  showName    Boolean  @default(false)
+  editedAt    DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
