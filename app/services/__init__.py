@@ -153,6 +153,7 @@ from app.services.patient import (
     upsert_patient_profile,
 )
 from app.services.review import (
+    attach_review_state,
     create_review,
     get_public_reviews,
     get_ratable_sessions,

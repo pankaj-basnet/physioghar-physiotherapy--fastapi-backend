@@ -297,6 +297,7 @@ from app.services import (
     get_config,
     get_balance,
     award_referral_for_session,
+    attach_review_state,
     create_review,
     get_public_reviews,
     get_ratable_sessions,

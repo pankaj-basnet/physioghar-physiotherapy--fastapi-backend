@@ -20,6 +20,7 @@ from app import (
     SessionListResponse,
     SessionResponse,
     SessionUpdate,
+    attach_review_state,
     create_session,
     delete_session,
     end_session,
@@ -398,6 +399,7 @@ async def list_sessions(
         sessions, total = await get_sessions_for_patient(
             db, current_user.id, **pagination
         )
+        await attach_review_state(db, sessions)
     elif current_user.role == Role.THERAPIST:
         therapist = await get_therapist_by_user(db, current_user.id)
         if not therapist:
@@ -453,6 +455,8 @@ async def get_session_by_id(
         therapist = await get_therapist_by_user(db, current_user.id)
         if not therapist or session.get("therapistId") != therapist.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    if current_user.role == Role.PATIENT:
+        await attach_review_state(db, [session])
     return SessionResponse.model_validate(session)
 
 

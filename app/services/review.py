@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 from prisma import Prisma
 
@@ -11,6 +12,7 @@ from app.services.review_rules import (
     display_name,
     editable_until,
     encode_cursor,
+    rate_until,
     review_state,
     summarize_reviews,
     utc_now,
@@ -206,3 +208,35 @@ async def get_public_reviews(
         "items": [review_item(r) for r in rows],
         "nextCursor": next_cursor,
     }
+
+
+async def attach_review_state(db: Prisma, sessions: list[dict]) -> None:
+    """Adds `reviewState`, `rateUntil` and `myReview` to a patient's sessions.
+
+    The reviews of every completed session in the batch are read with one
+    query. The dicts are changed in place.
+    """
+    completed = [s["id"] for s in sessions if s.get("status") == "COMPLETED"]
+    reviews = (
+        await db.review.find_many(where={"sessionId": {"in": completed}})
+        if completed
+        else []
+    )
+    by_session = {r.sessionId: r for r in reviews}
+    now = utc_now()
+    for s in sessions:
+        visit = SimpleNamespace(
+            status=s.get("status"), endedAt=s.get("endedAt"), date=s.get("date")
+        )
+        review = by_session.get(s["id"])
+        s["reviewState"] = review_state(visit, review, now)
+        if s["reviewState"] == "NONE":
+            continue
+        s["rateUntil"] = rate_until(visit)
+        if review:
+            s["myReview"] = {
+                "id": review.id,
+                "rating": review.rating,
+                "editableUntil": editable_until(review),
+                "canEdit": can_edit(review, now),
+            }
