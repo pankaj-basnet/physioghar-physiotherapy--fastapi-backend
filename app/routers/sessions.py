@@ -39,6 +39,7 @@ from app import (
 
 from app.clock import nepal_now
 from app.services.service_area_check import ServiceAreaError, outside_area_detail
+from app.services.session import RESCHEDULE_TOO_LATE, RESCHEDULE_TOO_LATE_MESSAGE
 from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 #: What a patient may set on their own session: call it off, or ask the
@@ -381,6 +382,11 @@ async def reschedule_session_by_id(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="That slot was just booked — please choose another.",
+        )
+    if error == RESCHEDULE_TOO_LATE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=RESCHEDULE_TOO_LATE_MESSAGE,
         )
     if error:
         raise HTTPException(
