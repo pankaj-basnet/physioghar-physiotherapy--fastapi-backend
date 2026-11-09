@@ -103,7 +103,7 @@ def _share(session, payment) -> Decimal:
 
 def _visit_end(session) -> datetime:
     """When the visit ended in Nepal time; its date for one never ended."""
-    return to_nepal(session.endedAt) if session.endedAt else session.date
+    return to_nepal(session.endedAt or session.date)
 
 
 def earned_sessions(sessions, payments, now: datetime, hold_days: int) -> list[EarnedSession]:
