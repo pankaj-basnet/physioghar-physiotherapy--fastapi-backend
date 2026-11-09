@@ -12,10 +12,7 @@ def _checked_tags(tags: list[str] | None) -> list[str] | None:
 
 
 class ReviewCreate(BaseModel):
-    # Released apps post `therapistId` instead of `sessionId`; the route then
-    # picks that therapist's most recent visit that can still be rated.
-    sessionId: str | None = Field(default=None, min_length=1, max_length=64)
-    therapistId: str | None = Field(default=None, min_length=1, max_length=64)
+    sessionId: str = Field(min_length=1, max_length=64)
     rating: int = Field(ge=1, le=5)
     comment: str | None = Field(default=None, max_length=2000)
     tags: list[str] = Field(default_factory=list)
@@ -25,12 +22,6 @@ class ReviewCreate(BaseModel):
     @classmethod
     def _check_tags(cls, tags):
         return _checked_tags(tags)
-
-    @model_validator(mode="after")
-    def _needs_a_target(self):
-        if not self.sessionId and not self.therapistId:
-            raise ValueError("sessionId is required")
-        return self
 
 
 class ReviewUpdate(BaseModel):

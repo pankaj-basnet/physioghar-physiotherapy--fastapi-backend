@@ -84,25 +84,6 @@ async def update_review(db: Prisma, review_id: str, data: dict):
     )
 
 
-async def latest_ratable_session(db: Prisma, patient_id: str, therapist_id: str):
-    """The patient's most recent visit with a therapist that can still be rated.
-
-    For the request body released apps send, which names the therapist and not
-    the session. ``None`` when there is none.
-    """
-    sessions = await db.session.find_many(
-        where={
-            "patientId": patient_id,
-            "therapistId": therapist_id,
-            "status": "COMPLETED",
-            "review": None,
-        },
-        order={"date": "desc"},
-    )
-    now = utc_now()
-    return next((s for s in sessions if review_state(s, None, now) == "RATABLE"), None)
-
-
 async def recompute_therapist_rating(db: Prisma, therapist_id: str):
     """Sets a therapist's average rating and review count from their reviews.
 

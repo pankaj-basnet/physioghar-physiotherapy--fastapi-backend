@@ -157,7 +157,6 @@ from app.services.review import (
     create_review,
     get_public_reviews,
     get_ratable_sessions,
-    latest_ratable_session,
     recompute_therapist_rating,
     get_review_by_session,
     get_reviews_for_patient,

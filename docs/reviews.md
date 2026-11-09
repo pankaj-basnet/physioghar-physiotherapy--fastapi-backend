@@ -49,13 +49,6 @@ therapistName, rating, comment, tags, showName, createdAt, editedAt,
 editableUntil, canEdit`. `patientId` is not in the contract; it stays because
 released apps read it.
 
-### Legacy create body
-
-A released app posts `{therapistId, rating, comment}` with no `sessionId`. The
-route then picks the patient's most recent completed, unreviewed session with
-that therapist whose window is open, and 400s with a clear message when there is
-none.
-
 ### Review page
 
 `summary` is `{average, count, distribution: {"5".."1"}, topTags: [{tag, count}]}`:

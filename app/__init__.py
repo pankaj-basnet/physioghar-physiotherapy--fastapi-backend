@@ -301,7 +301,6 @@ from app.services import (
     create_review,
     get_public_reviews,
     get_ratable_sessions,
-    latest_ratable_session,
     recompute_therapist_rating,
     review_response,
     update_review,

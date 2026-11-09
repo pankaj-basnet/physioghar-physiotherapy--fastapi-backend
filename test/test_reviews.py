@@ -382,6 +382,7 @@ class TestCreateReview:
             {"sessionId": "s1", "rating": 5, "tags": ["ON_TIME", "ON_TIME"]},
             {"sessionId": "s1", "rating": 5, "tags": "ON_TIME"},
             {"rating": 5},
+            {"therapistId": "therapist-1", "rating": 5},
         ],
     )
     def test_an_invalid_body_is_a_422(self, patient_client, mock_db, body):
@@ -391,68 +392,17 @@ class TestCreateReview:
         mock_db.session.find_unique.assert_not_awaited()
 
 
-class TestLegacyCreateBody:
-    """Released apps post `{therapistId, rating, comment}` with no session."""
+class TestSessionIdIsRequired:
+    """A body that names only a therapist is not guessed at."""
 
-    def test_resolves_the_most_recent_ratable_visit_with_that_therapist(
-        self, patient_client, mock_db
-    ):
-        newest = completed_session(id="session-new", endedAt=ago(days=1))
-        older = completed_session(id="session-old", endedAt=ago(days=3))
-        mock_db.session.find_many.return_value = [newest, older]
-        mock_db.session.find_unique.return_value = newest
-        mock_db.review.find_unique.return_value = None
-        mock_db.review.create.return_value = review_row(sessionId="session-new")
-
-        response = patient_client.post(
-            "/api/v1/reviews",
-            json={"therapistId": "therapist-1", "rating": 4, "comment": "Good"},
-        )
-
-        assert response.status_code == 201
-        where = mock_db.session.find_many.await_args.kwargs["where"]
-        assert where["patientId"] == "patient-1"
-        assert where["therapistId"] == "therapist-1"
-        assert where["status"] == "COMPLETED"
-        assert where["review"] is None
-        assert mock_db.review.create.await_args.kwargs["data"]["sessionId"] == "session-new"
-
-    def test_skips_a_visit_whose_window_has_closed(self, patient_client, mock_db):
-        closed = completed_session(id="session-closed", endedAt=ago(days=20))
-        open_ = completed_session(id="session-open", endedAt=ago(days=10))
-        mock_db.session.find_many.return_value = [closed, open_]
-        mock_db.session.find_unique.return_value = open_
-        mock_db.review.find_unique.return_value = None
-        mock_db.review.create.return_value = review_row(sessionId="session-open")
-
+    def test_a_therapist_id_alone_is_a_422_and_rates_nothing(self, patient_client, mock_db):
         response = patient_client.post(
             "/api/v1/reviews", json={"therapistId": "therapist-1", "rating": 5}
         )
 
-        assert response.status_code == 201
-        assert mock_db.review.create.await_args.kwargs["data"]["sessionId"] == "session-open"
-
-    def test_no_ratable_visit_is_a_clear_400(self, patient_client, mock_db):
-        mock_db.session.find_many.return_value = [
-            completed_session(endedAt=ago(days=20))
-        ]
-
-        response = patient_client.post(
-            "/api/v1/reviews", json={"therapistId": "therapist-1", "rating": 5}
-        )
-
-        assert response.status_code == 400
-        assert "no completed session" in response.text.lower()
-        mock_db.review.create.assert_not_awaited()
-
-    def test_no_visit_at_all_is_a_clear_400(self, patient_client, mock_db):
-        mock_db.session.find_many.return_value = []
-
-        response = patient_client.post(
-            "/api/v1/reviews", json={"therapistId": "therapist-1", "rating": 5}
-        )
-
-        assert response.status_code == 400
+        assert response.status_code == 422
+        mock_db.session.find_many.assert_not_awaited()
+        mock_db.session.find_unique.assert_not_awaited()
         mock_db.review.create.assert_not_awaited()
 
 

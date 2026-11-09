@@ -16,7 +16,6 @@ from app import (
     get_ratable_sessions,
     get_review_by_session,
     get_reviews_for_patient,
-    latest_ratable_session,
     pagination_params,
     recompute_therapist_rating,
     review_response,
@@ -72,15 +71,7 @@ async def submit_review(
 ):
     _patient_only(current_user)
 
-    if data.sessionId:
-        session = await db.session.find_unique(where={"id": data.sessionId})
-    else:
-        session = await latest_ratable_session(db, current_user.id, data.therapistId)
-        if not session:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="You have no completed session with this therapist that can still be rated",
-            )
+    session = await db.session.find_unique(where={"id": data.sessionId})
     if not session or session.patientId != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
 
