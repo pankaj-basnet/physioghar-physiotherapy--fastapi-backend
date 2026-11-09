@@ -3,14 +3,27 @@ from datetime import datetime, timedelta
 from prisma import Prisma
 
 from app.config import settings
-from app.models.review import ReviewResponse
+from app.models.review import ReviewItem, ReviewResponse
 from app.services.review_rules import (
+    average_rating,
     can_edit,
+    decode_cursor,
+    display_name,
     editable_until,
+    encode_cursor,
     review_state,
+    summarize_reviews,
     utc_now,
     visit_end,
 )
+
+# Ties in a star sort fall back to the newest review, then to the id, so a page
+# boundary never lands between rows that compare equal.
+REVIEW_ORDER = {
+    "newest": [{"createdAt": "desc"}, {"id": "desc"}],
+    "highest": [{"rating": "desc"}, {"createdAt": "desc"}, {"id": "desc"}],
+    "lowest": [{"rating": "asc"}, {"createdAt": "desc"}, {"id": "desc"}],
+}
 
 
 async def get_ratable_sessions(db: Prisma, patient_id: str, limit: int = 0):
@@ -100,7 +113,7 @@ async def recompute_therapist_rating(db: Prisma, therapist_id: str):
     """
     rows = await db.review.find_many(where={"therapistId": therapist_id})
     count = len(rows)
-    average = round(sum(r.rating for r in rows) / count, 1) if count else 0.0
+    average = average_rating([r.rating for r in rows])
     return await db.therapist.update(
         where={"id": therapist_id},
         data={"rating": average, "reviews": count},
@@ -121,3 +134,75 @@ async def get_reviews_for_patient(db: Prisma, patient_id: str, skip=0, limit=100
     )
     total = await db.review.count(where={"patientId": patient_id})
     return reviews, total
+
+
+async def get_review_page(
+    db: Prisma,
+    therapist_id: str,
+    *,
+    sort: str,
+    limit: int,
+    cursor: str | None,
+    skip: int = 0,
+    include: dict,
+):
+    """One page of a therapist's reviews and the summary over all of them.
+
+    Two queries however long the page: every review of the therapist once, for
+    the summary (one `find_many`, counted in Python by `summarize_reviews`), and
+    the page itself with its reviewers loaded through `include`. Prisma resumes
+    after the cursor row under the same ordering, so the cursor is only a row
+    id. One row more than `limit` is read to learn whether another page exists.
+
+    Returns ``(summary, rows, next_cursor)``. `ValueError` for a cursor that is
+    not a valid one for this sort; checked before the database is touched.
+    """
+    after = decode_cursor(cursor, sort) if cursor else None
+    everything = await db.review.find_many(where={"therapistId": therapist_id})
+
+    query: dict = {
+        "where": {"therapistId": therapist_id},
+        "include": include,
+        "order": REVIEW_ORDER[sort],
+        "take": limit + 1,
+    }
+    if after:
+        query["cursor"] = {"id": after}
+        skip += 1
+    if skip:
+        query["skip"] = skip
+    rows = await db.review.find_many(**query)
+
+    page = rows[:limit]
+    next_cursor = encode_cursor(sort, page[-1].id) if len(rows) > limit else None
+    return summarize_reviews(everything), page, next_cursor
+
+
+def review_item(review) -> ReviewItem:
+    patient = getattr(review, "patient", None)
+    return ReviewItem(
+        id=review.id,
+        rating=review.rating,
+        comment=review.comment,
+        tags=list(review.tags or []),
+        displayName=display_name(patient.name if patient else None, review.showName),
+        createdAt=review.createdAt,
+    )
+
+
+async def get_public_reviews(
+    db: Prisma, therapist_id: str, *, sort: str, limit: int, cursor: str | None
+) -> dict:
+    summary, rows, next_cursor = await get_review_page(
+        db,
+        therapist_id,
+        sort=sort,
+        limit=limit,
+        cursor=cursor,
+        include={"patient": True},
+    )
+    return {
+        "summary": summary,
+        "items": [review_item(r) for r in rows],
+        "nextCursor": next_cursor,
+    }

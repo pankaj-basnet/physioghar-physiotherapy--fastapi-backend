@@ -989,6 +989,7 @@ class TestMyReviews:
     def _review(self, rid, name, status, rating=5, comment="Good"):
         return SimpleNamespace(
             id=rid, patientId="patient-1", rating=rating, comment=comment, createdAt=NOW,
+            tags=[], showName=False,
             patient=SimpleNamespace(name=name), session=SimpleNamespace(status=status),
         )
 
@@ -997,7 +998,6 @@ class TestMyReviews:
         mock_db.therapist.find_unique.return_value = SimpleNamespace(
             id="therapist-1", rating=4.5,
         )
-        mock_db.review.count.return_value = 2
         mock_db.patientprofile.find_many.return_value = [
             SimpleNamespace(
                 userId="patient-1",
@@ -1017,7 +1017,7 @@ class TestMyReviews:
         assert body["total"] == 2 and body["averageRating"] == 4.5
         assert body["reviews"][0]["stars"] == 5 and body["reviews"][0]["text"] == "Thorough"
         kwargs = mock_db.review.find_many.await_args.kwargs
-        assert kwargs["order"] == {"createdAt": "desc"}
+        assert kwargs["order"] == [{"createdAt": "desc"}, {"id": "desc"}]
 
     def test_the_full_surname_is_never_sent(self, setup):
         assert "Rai" not in str(setup.get(self.URL).json())
@@ -1032,7 +1032,7 @@ class TestMyReviews:
         setup.get(self.URL + "?skip=5&limit=10")
 
         kwargs = mock_db.review.find_many.await_args.kwargs
-        assert kwargs["skip"] == 5 and kwargs["take"] == 10
+        assert kwargs["skip"] == 5 and kwargs["take"] == 11  # one more: is there a next page
 
     def test_a_patient_cannot_read_a_therapists_reviews(self, patient_client):
         assert patient_client.get(self.URL).status_code == 403
@@ -1045,8 +1045,34 @@ class TestMyReviews:
     def test_no_reviews_is_an_empty_list_not_an_error(self, therapist_client, mock_db):
         mock_db.therapist.find_unique.return_value = SimpleNamespace(id="therapist-1", rating=0.0)
         mock_db.review.find_many.return_value = []
-        mock_db.review.count.return_value = 0
 
         body = therapist_client.get(self.URL).json()
 
-        assert body == {"reviews": [], "total": 0, "averageRating": 0.0}
+        assert body["reviews"] == [] and body["total"] == 0 and body["averageRating"] == 0.0
+        assert body["items"] == [] and body["nextCursor"] is None
+        assert body["summary"]["count"] == 0
+
+    def test_carries_the_ratings_page_next_to_the_legacy_fields(self, setup):
+        body = setup.get(self.URL).json()
+
+        assert body["summary"]["count"] == 2
+        assert body["summary"]["distribution"] == {"5": 1, "4": 0, "3": 1, "2": 0, "1": 0}
+        assert [i["displayName"] for i in body["items"]] == ["Verified patient"] * 2
+        assert [i["id"] for i in body["items"]] == [r["id"] for r in body["reviews"]]
+        assert body["nextCursor"] is None
+
+    def test_sort_and_cursor_apply_to_the_new_page(self, setup, mock_db):
+        from app.services.review_rules import encode_cursor
+
+        setup.get(self.URL + "?sort=lowest&limit=1&cursor=" + encode_cursor("lowest", "r1"))
+
+        kwargs = mock_db.review.find_many.await_args.kwargs
+        assert kwargs["order"][0] == {"rating": "asc"}
+        assert kwargs["cursor"] == {"id": "r1"} and kwargs["skip"] == 1 and kwargs["take"] == 2
+
+    def test_a_bad_cursor_is_a_400(self, setup):
+        assert setup.get(self.URL + "?cursor=junk").status_code == 400
+
+    def test_the_legacy_limit_cap_still_holds(self, setup):
+        assert setup.get(self.URL + "?limit=100").status_code == 200
+        assert setup.get(self.URL + "?limit=101").status_code == 422

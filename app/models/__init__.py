@@ -114,6 +114,7 @@ from app.models.patient import (
 from app.models.review import (
     ReviewCreate,
     ReviewListResponse,
+    ReviewPage,
     ReviewResponse,
     ReviewUpdate,
     TherapistToRate,

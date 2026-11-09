@@ -7,6 +7,7 @@ from app.clock import nepal_now
 from app.media import first_photo_url, thumb_url
 from app.services.names import short_name
 from app.services.photo_policy import patient_photo_links, profile_photos
+from app.services.review import get_review_page, review_item
 from app.services.patient import generate_referral_code
 
 
@@ -334,27 +335,38 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
     }
 
 
-async def get_therapist_reviews(db: Prisma, user_id: str, skip: int = 0, limit: int = 20):
-    """The reviews left for this therapist, newest first.
+async def get_therapist_reviews(
+    db: Prisma,
+    user_id: str,
+    *,
+    sort: str = "newest",
+    limit: int = 20,
+    cursor: str | None = None,
+    skip: int = 0,
+):
+    """The reviews left for this therapist: the ratings page and the legacy list.
 
-    ``None`` when the user has no therapist profile.
+    ``None`` when the user has no therapist profile. `reviews`, `total` and
+    `averageRating` keep the shape released apps read; they come from the same
+    page as `items`, so there is one query for both. `ValueError` for a bad
+    cursor.
     """
     therapist = await db.therapist.find_unique(where={"userId": user_id})
     if not therapist:
         return None
 
-    where = {"therapistId": therapist.id}
-    rows = await db.review.find_many(
-        where=where,
-        include={"patient": True, "session": True},
-        order={"createdAt": "desc"},
+    summary, rows, next_cursor = await get_review_page(
+        db,
+        therapist.id,
+        sort=sort,
+        limit=limit,
+        cursor=cursor,
         skip=skip,
-        take=limit,
+        include={"patient": True, "session": True},
     )
-    total = await db.review.count(where=where)
     photos = await profile_photos(db, [rv.patientId for rv in rows])
 
-    items = []
+    legacy = []
     for rv in rows:
         # A review sits on a booking with this therapist, so its author is
         # someone they know -- but the same rule as everywhere else decides
@@ -363,7 +375,7 @@ async def get_therapist_reviews(db: Prisma, user_id: str, skip: int = 0, limit: 
             photos.get(rv.patientId),
             getattr(getattr(rv, "session", None), "status", None),
         )
-        items.append(
+        legacy.append(
             {
                 "id": rv.id,
                 "name": short_name(rv.patient.name if rv.patient else None),
@@ -375,8 +387,11 @@ async def get_therapist_reviews(db: Prisma, user_id: str, skip: int = 0, limit: 
             }
         )
     return {
-        "reviews": items,
-        "total": total,
+        "summary": summary,
+        "items": [review_item(rv) for rv in rows],
+        "nextCursor": next_cursor,
+        "reviews": legacy,
+        "total": summary["count"],
         "averageRating": therapist.rating or 0.0,
     }
 

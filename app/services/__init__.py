@@ -154,6 +154,7 @@ from app.services.patient import (
 )
 from app.services.review import (
     create_review,
+    get_public_reviews,
     get_ratable_sessions,
     latest_ratable_session,
     recompute_therapist_rating,
