@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response, status
 from prisma import Prisma
 
 from app import get_db
@@ -8,10 +8,12 @@ from app.models.payout import (
     EarningsSummary,
     MonthlyEarnings,
     PayoutLimits,
+    PayoutOut,
+    PayoutRequestCreate,
     money,
     payout_out,
 )
-from app.services.payouts import load_earnings
+from app.services.payouts import create_request, load_earnings
 
 router = APIRouter(prefix="/therapist", tags=["Therapist Payouts"])
 
@@ -39,3 +41,26 @@ async def get_earnings_summary(
         ],
         recentPayouts=[payout_out(r) for r in requests[:RECENT_PAYOUTS]],
     )
+
+
+@router.post("/payouts", response_model=PayoutOut, status_code=status.HTTP_201_CREATED)
+async def request_payout(
+    data: PayoutRequestCreate,
+    response: Response,
+    therapist=Depends(get_payout_therapist),
+    db: Prisma = Depends(get_db),
+):
+    """Ask to withdraw money; the amount is set aside until the payout team decides.
+
+    Sending the same `idempotencyKey` again returns the first request with a 200.
+    """
+    request, created = await create_request(
+        db,
+        therapist,
+        amount=data.amount,
+        account_id=data.accountId,
+        idempotency_key=data.idempotencyKey,
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return payout_out(request)

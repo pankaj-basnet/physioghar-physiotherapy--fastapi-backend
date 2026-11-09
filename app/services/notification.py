@@ -8,6 +8,7 @@ ACTION_MAP = {
     "reschedule": ("View schedule", "/admin/bookings", "booking"),
     "complaint": ("Review complaint", "/admin/complaints", "complaint"),
     "payment": ("View payments", "/admin/payments", "payment"),
+    "payout": ("Review payout", "/admin/payout-requests", "payout"),
     "refund": ("View refunds", "/admin/refunds", "refund"),
     "leave": ("View leaves", "/admin/leave", "leave"),
     "verification": ("Review application", "/admin/verification", "verification"),

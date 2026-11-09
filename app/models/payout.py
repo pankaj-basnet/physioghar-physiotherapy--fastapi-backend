@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -43,6 +44,12 @@ def payout_account_out(account) -> PayoutAccountOut:
         bankName=account.bankName,
         createdAt=account.createdAt,
     )
+
+
+class PayoutRequestCreate(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    accountId: str = Field(min_length=1, max_length=64)
+    idempotencyKey: str = Field(min_length=1, max_length=100)
 
 
 def money(value) -> float:
