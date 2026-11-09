@@ -86,6 +86,12 @@ class Settings(BaseSettings):
     review_rating_window_days: int = 14
     review_edit_window_hours: int = 48
 
+    # Therapist payouts: the smallest and largest single request (rupees), and
+    # how many days after a visit its money stays on hold before it is available.
+    payout_min_npr: int = 1000
+    payout_max_npr: int = 30000
+    payout_hold_days: int = 7
+
     upload_dir: str = "./Upload"
 
     # Public base URL of the Next.js frontend — used to build payment gateway

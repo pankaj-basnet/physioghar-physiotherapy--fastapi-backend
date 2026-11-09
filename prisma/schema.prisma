@@ -225,6 +225,8 @@ model Therapist {
 
   sessions Session[]
   reviewedBy Review[]
+  payoutAccounts PayoutAccount[]
+  payoutRequests PayoutRequest[]
   createdReports Report[]
   availabilitySlots AvailabilitySlot[]
   recurringPatterns RecurringPattern[]
@@ -1012,4 +1014,68 @@ model AdminNotification {
   @@index([category])
   @@index([read])
   @@index([createdAt])
+}
+
+/// Where a therapist asks to be paid: an eSewa or Khalti wallet, or a bank
+/// account. The full number is stored plain because the payout team needs it to
+/// send the money; only admins ever receive it. Removal is soft (`deletedAt`) so
+/// old requests keep their account. At most one active row per therapist, type
+/// and number: a partial unique index that Prisma cannot express lives in
+/// `migrations/20261110010000_payout_accounts_requests` as
+/// `PayoutAccount_active_number_key`, so it is absent here on purpose and
+/// `prisma migrate dev` will offer to drop it: decline.
+model PayoutAccount {
+  id          String    @id @default(cuid())
+  therapistId String
+  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  /// ESEWA | KHALTI | BANK
+  type        String
+  number      String
+  bankName    String?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  requests PayoutRequest[]
+
+  @@index([therapistId])
+}
+
+/// A therapist's request to withdraw earned money. REQUESTED -> APPROVED -> PAID,
+/// or REQUESTED | APPROVED -> REJECTED. Every transition is a compare-and-set on
+/// the old status. The `account*` columns are a snapshot taken at request time,
+/// so the record stays true after the account is changed or removed.
+/// `reference` ("PO-0419") comes from the Postgres sequence
+/// `payout_reference_seq`, created in the same migration.
+model PayoutRequest {
+  id               String        @id @default(cuid())
+  reference        String        @unique
+  therapistId      String
+  therapist        Therapist     @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  accountId        String
+  account          PayoutAccount @relation(fields: [accountId], references: [id], onDelete: NoAction)
+  accountType      String
+  accountLabel     String
+  accountNumber    String
+  accountBankName  String?
+  amount           Decimal       @db.Decimal(12, 2)
+  /// REQUESTED | APPROVED | PAID | REJECTED
+  status           String        @default("REQUESTED")
+  /// Client-supplied key that makes a retried request return the first answer.
+  idempotencyKey   String
+  requestedAt      DateTime      @default(now())
+  approvedAt       DateTime?
+  approvedBy       String?
+  paidAt           DateTime?
+  paidBy           String?
+  /// The payout team's own transaction reference, free text.
+  paidReference    String?
+  rejectedAt       DateTime?
+  rejectedBy       String?
+  rejectReason     String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@unique([therapistId, idempotencyKey])
+  @@index([therapistId, status])
+  @@index([status, requestedAt])
 }
