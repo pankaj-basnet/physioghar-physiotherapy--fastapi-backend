@@ -8,6 +8,7 @@ from app.routers.availability import router as availability_router
 from app.routers.cart import router as cart_router
 from app.routers.earnings import router as earnings_router
 from app.routers.payments import router as payments_router
+from app.routers.payout_accounts import router as payout_accounts_router
 from app.routers.products import router as products_router
 from app.routers.reports import router as reports_router
 from app.routers.reviews import router as reviews_router

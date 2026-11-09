@@ -28,6 +28,7 @@ from app.routers import (
     earnings_router,
     patients_router,
     payments_router,
+    payout_accounts_router,
     products_router,
     reports_router,
     reviews_router,
@@ -58,6 +59,7 @@ _test_app.include_router(sessions_router, prefix="/api/v1")
 _test_app.include_router(products_router, prefix="/api/v1")
 _test_app.include_router(cart_router, prefix="/api/v1")
 _test_app.include_router(payments_router, prefix="/api/v1")
+_test_app.include_router(payout_accounts_router, prefix="/api/v1")
 _test_app.include_router(admin_router, prefix="/api/v1")
 _test_app.include_router(reports_router, prefix="/api/v1")
 _test_app.include_router(reviews_router, prefix="/api/v1")
@@ -252,7 +254,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "payoutaccount", "payoutrequest"]
 METHODS = [
     "find_unique",
     "find_many",
@@ -288,11 +290,27 @@ def _fresh_template_cache():
     invalidate_cache()
 
 
+class _FakeTransaction:
+    """What `db.tx()` returns: it hands back the same mock inside the block, so a
+    test sets up one database and the code under test may use either handle."""
+
+    def __init__(self, db):
+        self._db = db
+
+    async def __aenter__(self):
+        return self._db
+
+    async def __aexit__(self, *exc):
+        return False
+
+
 @pytest.fixture
 def mock_db():
     db = MagicMock()
     for t in TABLES:
         setattr(db, t, _make_table_mock())
+    db.tx = MagicMock(return_value=_FakeTransaction(db))
+    db.query_raw = AsyncMock(return_value=[])
     return db
 
 

@@ -197,6 +197,25 @@ async def get_therapist_user(
     return user
 
 
+async def get_payout_therapist(
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """The approved therapist profile behind the caller, for earnings and payouts."""
+    if current_user.role != "THERAPIST" or current_user.status != "APPROVED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an approved therapist can use payouts",
+        )
+    therapist = await db.therapist.find_unique(where={"userId": current_user.id})
+    if therapist is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an approved therapist can use payouts",
+        )
+    return therapist
+
+
 async def get_admin_user(
     current_user=Depends(get_current_user),
 ):
