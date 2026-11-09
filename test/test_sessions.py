@@ -66,6 +66,88 @@ class TestListSessions:
         assert response.status_code == 200
         assert response.json()["total"] == 1
 
+    def test_therapist_list_without_a_range_is_unfiltered(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = [MOCK_SESSION]
+        mock_db.session.count.return_value = 1
+
+        response = therapist_client.get("/api/v1/sessions")
+
+        assert response.status_code == 200
+        kwargs = mock_db.session.find_many.call_args.kwargs
+        assert kwargs["where"] == {
+            "therapistId": MOCK_THERAPIST_PROFILE.id,
+            "status": {"not": "PENDING_HOLD"},
+        }
+        assert (kwargs["skip"], kwargs["take"]) == (0, 100)
+
+    def test_therapist_list_filters_by_start_and_end_date(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = [MOCK_SESSION]
+        mock_db.session.count.return_value = 1
+
+        response = therapist_client.get(
+            "/api/v1/sessions?startDate=2026-11-09&endDate=2026-11-15&limit=50"
+        )
+
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
+        kwargs = mock_db.session.find_many.call_args.kwargs
+        assert kwargs["where"]["date"] == {
+            "gte": datetime(2026, 11, 9),
+            "lt": datetime(2026, 11, 16),
+        }
+        assert kwargs["take"] == 50
+        # the total counts the same filtered set
+        assert mock_db.session.count.call_args.kwargs["where"] == kwargs["where"]
+
+    def test_start_date_alone_is_open_ended(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = []
+        mock_db.session.count.return_value = 0
+
+        response = therapist_client.get("/api/v1/sessions?startDate=2026-11-09")
+
+        assert response.status_code == 200
+        where = mock_db.session.find_many.call_args.kwargs["where"]
+        assert where["date"] == {"gte": datetime(2026, 11, 9)}
+
+    def test_patient_list_filters_by_date_too(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = []
+        mock_db.session.count.return_value = 0
+
+        response = patient_client.get("/api/v1/sessions?endDate=2026-11-09")
+
+        assert response.status_code == 200
+        where = mock_db.session.find_many.call_args.kwargs["where"]
+        assert where["date"] == {"lt": datetime(2026, 11, 10)}
+        assert where["patientId"] == MOCK_PATIENT.id
+
+    @pytest.mark.parametrize(
+        "query", ["startDate=tomorrow", "endDate=2026-13-01", "startDate=09/11/2026"]
+    )
+    def test_a_bad_date_is_rejected(self, therapist_client, mock_db, query):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+
+        response = therapist_client.get(f"/api/v1/sessions?{query}")
+
+        assert response.status_code == 422
+        mock_db.session.find_many.assert_not_awaited()
+
+    def test_a_reversed_range_is_rejected(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+
+        response = therapist_client.get(
+            "/api/v1/sessions?startDate=2026-11-15&endDate=2026-11-09"
+        )
+
+        assert response.status_code == 400
+        mock_db.session.find_many.assert_not_awaited()
+
     def test_list_as_therapist_no_profile(self, therapist_client, mock_db):
         mock_db.therapist.find_unique.return_value = None
 
