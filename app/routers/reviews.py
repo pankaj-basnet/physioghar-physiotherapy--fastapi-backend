@@ -11,9 +11,9 @@ from app import (
     ReviewUpdate,
     TherapistToRate,
     create_review,
-    get_completed_sessions_without_review,
     get_current_user,
     get_db,
+    get_ratable_sessions,
     get_review_by_session,
     get_reviews_for_patient,
     latest_ratable_session,
@@ -22,7 +22,8 @@ from app import (
     review_response,
     update_review,
 )
-from app.services.review_rules import can_edit, review_state, utc_now
+from app.media import first_photo_url
+from app.services.review_rules import can_edit, rate_until, review_state, utc_now
 
 router = APIRouter(prefix="/reviews", tags=["Reviews"])
 
@@ -34,22 +35,30 @@ def _patient_only(current_user) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
 
 
-@router.get("/therapists-to-rate", response_model=list[TherapistToRate])
-async def list_therapists_to_rate(
+@router.get("/to-rate", response_model=list[TherapistToRate])
+@router.get(
+    "/therapists-to-rate",
+    response_model=list[TherapistToRate],
+    deprecated=True,
+    description="Alias of `/reviews/to-rate`, kept for released apps.",
+)
+async def list_sessions_to_rate(
     limit: int = Query(100, ge=0),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
     _patient_only(current_user)
 
-    sessions = await get_completed_sessions_without_review(db, current_user.id, limit=limit)
+    sessions = await get_ratable_sessions(db, current_user.id, limit=limit)
     return [
         TherapistToRate(
             sessionId=s.id,
             therapistId=s.therapist.id,
             therapistName=s.therapist.name,
+            therapistPhoto=first_photo_url(getattr(s.therapist, "mediaUrls", None)),
             sessionDate=s.date,
             sessionType=s.type,
+            rateUntil=rate_until(s),
         )
         for s in sessions
     ]

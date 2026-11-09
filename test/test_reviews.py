@@ -9,27 +9,6 @@ from app.services.review import recompute_therapist_rating
 from .conftest import MOCK_COMPLETED_SESSION, MOCK_REVIEW
 
 
-class TestTherapistsToRate:
-    def test_list_success(self, patient_client, mock_db):
-        mock_db.session.find_many.return_value = [MOCK_COMPLETED_SESSION]
-
-        response = patient_client.get("/api/v1/reviews/therapists-to-rate")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert len(data) == 1
-        assert data[0]["therapistName"] == "Dr. Therapist"
-        assert data[0]["sessionId"] == "session-completed-1"
-
-    def test_empty_list(self, patient_client, mock_db):
-        mock_db.session.find_many.return_value = []
-
-        response = patient_client.get("/api/v1/reviews/therapists-to-rate")
-
-        assert response.status_code == 200
-        assert response.json() == []
-
-
 def completed_session(**overrides):
     return SimpleNamespace(**{**vars(MOCK_COMPLETED_SESSION), **overrides})
 
@@ -46,6 +25,121 @@ def review_row(**overrides):
 
 def ago(**kwargs):
     return datetime.now(UTC) - timedelta(**kwargs)
+
+
+class TestToRate:
+    @pytest.mark.parametrize("path", ["to-rate", "therapists-to-rate"])
+    def test_list_success(self, patient_client, mock_db, path):
+        mock_db.session.find_many.return_value = [MOCK_COMPLETED_SESSION]
+
+        response = patient_client.get(f"/api/v1/reviews/{path}")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["therapistName"] == "Dr. Therapist"
+        assert data[0]["sessionId"] == "session-completed-1"
+        assert data[0]["therapistId"] == "therapist-1"
+        assert data[0]["sessionType"] == "HOME_VISIT"
+        assert data[0]["rateUntil"] == (
+            MOCK_COMPLETED_SESSION.endedAt + timedelta(days=14)
+        ).isoformat().replace("+00:00", "Z")
+
+    def test_carries_the_therapists_photo(self, patient_client, mock_db):
+        therapist = SimpleNamespace(
+            **{**vars(MOCK_COMPLETED_SESSION.therapist), "mediaUrls": "/uploads/doc.pdf,/uploads/photo-abc.jpg"}
+        )
+        mock_db.session.find_many.return_value = [completed_session(therapist=therapist)]
+
+        data = patient_client.get("/api/v1/reviews/to-rate").json()
+
+        assert data[0]["therapistPhoto"] == "/uploads/photo-abc.jpg"
+
+    def test_no_photo_is_null(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = [MOCK_COMPLETED_SESSION]
+
+        data = patient_client.get("/api/v1/reviews/to-rate").json()
+
+        assert data[0]["therapistPhoto"] is None
+
+    def test_empty_list(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = []
+
+        response = patient_client.get("/api/v1/reviews/to-rate")
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_one_row_per_session_even_for_the_same_therapist(
+        self, patient_client, mock_db
+    ):
+        mock_db.session.find_many.return_value = [
+            completed_session(id="s1", endedAt=ago(days=1)),
+            completed_session(id="s2", endedAt=ago(days=2)),
+        ]
+
+        data = patient_client.get("/api/v1/reviews/to-rate").json()
+
+        assert [row["sessionId"] for row in data] == ["s1", "s2"]
+
+    def test_newest_first(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = [
+            completed_session(id="old", endedAt=ago(days=5)),
+            completed_session(id="new", endedAt=ago(days=1)),
+            completed_session(id="mid", endedAt=ago(days=3)),
+        ]
+
+        data = patient_client.get("/api/v1/reviews/to-rate").json()
+
+        assert [row["sessionId"] for row in data] == ["new", "mid", "old"]
+
+    def test_a_visit_with_no_end_time_sorts_by_its_date(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = [
+            completed_session(id="dated", endedAt=None, date=ago(days=2)),
+            completed_session(id="ended", endedAt=ago(days=1)),
+        ]
+
+        data = patient_client.get("/api/v1/reviews/to-rate").json()
+
+        assert [row["sessionId"] for row in data] == ["ended", "dated"]
+
+    def test_a_closed_window_is_left_out(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = [
+            completed_session(id="closed", endedAt=ago(days=15)),
+            completed_session(id="open", endedAt=ago(days=13)),
+        ]
+
+        data = patient_client.get("/api/v1/reviews/to-rate").json()
+
+        assert [row["sessionId"] for row in data] == ["open"]
+
+    def test_limit(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = [
+            completed_session(id=f"s{i}", endedAt=ago(days=i + 1)) for i in range(5)
+        ]
+
+        data = patient_client.get("/api/v1/reviews/to-rate?limit=2").json()
+
+        assert [row["sessionId"] for row in data] == ["s0", "s1"]
+
+    def test_asks_the_database_only_for_this_patients_unreviewed_completed_visits(
+        self, patient_client, mock_db
+    ):
+        mock_db.session.find_many.return_value = []
+
+        patient_client.get("/api/v1/reviews/to-rate")
+
+        kwargs = mock_db.session.find_many.await_args.kwargs
+        where = kwargs["where"]
+        assert where["patientId"] == "patient-1"
+        assert where["status"] == "COMPLETED"
+        assert where["review"] is None
+        assert "OR" in where
+        assert kwargs["include"] == {"therapist": True}
+        mock_db.review.find_many.assert_not_awaited()
+
+    def test_a_therapist_gets_a_403(self, therapist_client, mock_db):
+        assert therapist_client.get("/api/v1/reviews/to-rate").status_code == 403
 
 
 class TestCreateReview:
@@ -501,6 +595,29 @@ class TestListReviews:
         assert data["total"] == 1
         assert len(data["reviews"]) == 1
         assert data["reviews"][0]["rating"] == 5
+
+    def test_rows_carry_the_new_fields(self, patient_client, mock_db):
+        mock_db.review.find_many.return_value = [
+            review_row(tags=["ON_TIME"], showName=True, editedAt=ago(minutes=5))
+        ]
+        mock_db.review.count.return_value = 1
+
+        row = patient_client.get("/api/v1/reviews").json()["reviews"][0]
+
+        assert row["tags"] == ["ON_TIME"]
+        assert row["showName"] is True
+        assert row["editedAt"] is not None
+        assert row["canEdit"] is True
+        assert row["therapistName"] == "Dr. Therapist"
+        assert mock_db.review.find_many.await_args.kwargs["include"] == {"therapist": True}
+
+    def test_a_review_past_48_hours_cannot_be_edited(self, patient_client, mock_db):
+        mock_db.review.find_many.return_value = [review_row(createdAt=ago(hours=49))]
+        mock_db.review.count.return_value = 1
+
+        row = patient_client.get("/api/v1/reviews").json()["reviews"][0]
+
+        assert row["canEdit"] is False
 
     def test_empty_list(self, patient_client, mock_db):
         mock_db.review.find_many.return_value = []

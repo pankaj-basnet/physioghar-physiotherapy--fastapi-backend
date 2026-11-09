@@ -61,8 +61,10 @@ class TherapistToRate(BaseModel):
     sessionId: str
     therapistId: str
     therapistName: str
+    therapistPhoto: str | None = None
     sessionDate: datetime
     sessionType: str
+    rateUntil: datetime
 
 
 class ReviewResponse(BaseModel):

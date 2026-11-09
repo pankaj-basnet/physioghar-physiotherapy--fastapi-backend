@@ -43,10 +43,14 @@ def validate_tags(tags: list[str] | None) -> list[str]:
     return tags
 
 
+def visit_end(session) -> datetime:
+    """When the visit ended; its date when the therapist never ended it."""
+    return _utc(session.endedAt or session.date)
+
+
 def rate_until(session) -> datetime:
     """The last instant a completed visit can still be rated."""
-    started = session.endedAt or session.date
-    return _utc(started) + timedelta(days=settings.review_rating_window_days)
+    return visit_end(session) + timedelta(days=settings.review_rating_window_days)
 
 
 def editable_until(review) -> datetime:

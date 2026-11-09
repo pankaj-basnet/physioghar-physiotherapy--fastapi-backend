@@ -1,46 +1,42 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from prisma import Prisma
 
+from app.config import settings
 from app.models.review import ReviewResponse
 from app.services.review_rules import (
     can_edit,
     editable_until,
     review_state,
     utc_now,
+    visit_end,
 )
 
 
-async def get_completed_sessions_without_review(db: Prisma, patient_id: str, limit: int = 0):
-    reviewed = await db.review.find_many(
-        where={"patientId": patient_id},
-    )
-    reviewed_ids = [r.therapistId for r in reviewed]
+async def get_ratable_sessions(db: Prisma, patient_id: str, limit: int = 0):
+    """The patient's completed, unreviewed visits whose rating window is open.
 
-    where: dict = {
-        "patientId": patient_id,
-        "status": "COMPLETED",
-        "review": None,
-    }
-    if reviewed_ids:
-        where["therapistId"] = {"notIn": reviewed_ids}
-
+    One row per session, newest first (``limit`` 0 means no limit). The window
+    is cut in the query on the visit's end (its date when it has none), so the
+    database returns only candidates; the exact deadline is the rules module's.
+    """
+    now = utc_now()
+    cutoff = now - timedelta(days=settings.review_rating_window_days)
     sessions = await db.session.find_many(
-        where=where,
-        include={
-            "therapist": True,
+        where={
+            "patientId": patient_id,
+            "status": "COMPLETED",
+            "review": None,
+            "OR": [
+                {"endedAt": {"gte": cutoff}},
+                {"endedAt": None, "date": {"gte": cutoff}},
+            ],
         },
-        order={"date": "desc"},
+        include={"therapist": True},
     )
-    seen: set[str] = set()
-    unique: list = []
-    for s in sessions:
-        if s.therapistId not in seen:
-            seen.add(s.therapistId)
-            unique.append(s)
-            if limit and len(unique) >= limit:
-                break
-    return unique
+    ratable = [s for s in sessions if review_state(s, None, now) == "RATABLE"]
+    ratable.sort(key=lambda s: visit_end(s), reverse=True)
+    return ratable[:limit] if limit else ratable
 
 
 def review_response(review, now: datetime | None = None) -> ReviewResponse:
