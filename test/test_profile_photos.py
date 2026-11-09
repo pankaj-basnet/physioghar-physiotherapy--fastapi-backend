@@ -986,10 +986,10 @@ class TestShortName:
 class TestMyReviews:
     URL = "/api/v1/therapists/me/reviews"
 
-    def _review(self, rid, name, status, rating=5, comment="Good"):
+    def _review(self, rid, name, status, rating=5, comment="Good", show_name=True):
         return SimpleNamespace(
             id=rid, patientId="patient-1", rating=rating, comment=comment, createdAt=NOW,
-            tags=[], showName=False,
+            tags=[], showName=show_name,
             patient=SimpleNamespace(name=name), session=SimpleNamespace(status=status),
         )
 
@@ -1021,6 +1021,18 @@ class TestMyReviews:
 
     def test_the_full_surname_is_never_sent(self, setup):
         assert "Rai" not in str(setup.get(self.URL).json())
+
+    def test_an_anonymous_review_hides_the_name_and_the_photo(self, setup, mock_db):
+        mock_db.review.find_many.return_value = [
+            self._review("r1", "Sita Karki", "COMPLETED", show_name=False)
+        ]
+
+        body = setup.get(self.URL).json()
+
+        assert body["items"][0]["displayName"] == "Verified patient"
+        assert body["reviews"][0]["name"] == "Verified patient"
+        assert body["reviews"][0]["photo"] is None and body["reviews"][0]["photoThumb"] is None
+        assert "Sita" not in str(body)
 
     def test_the_reviewer_is_shown_on_a_real_booking_only(self, setup):
         by_id = {r["id"]: r for r in setup.get(self.URL).json()["reviews"]}
@@ -1057,7 +1069,7 @@ class TestMyReviews:
 
         assert body["summary"]["count"] == 2
         assert body["summary"]["distribution"] == {"5": 1, "4": 0, "3": 1, "2": 0, "1": 0}
-        assert [i["displayName"] for i in body["items"]] == ["Verified patient"] * 2
+        assert [i["displayName"] for i in body["items"]] == ["Asha R.", "Maya T."]
         assert [i["id"] for i in body["items"]] == [r["id"] for r in body["reviews"]]
         assert body["nextCursor"] is None
 
