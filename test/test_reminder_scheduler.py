@@ -176,6 +176,7 @@ class TestLifespanWiring:
         fake_db = MagicMock()
         fake_db.connect = AsyncMock(side_effect=lambda: events.append("connect"))
         fake_db.disconnect = AsyncMock(side_effect=lambda: events.append("disconnect"))
+        fake_db.execute_raw = AsyncMock()
         monkeypatch.setattr(main, "db", fake_db)
         monkeypatch.setattr(main.settings, "rate_limit_enabled", False)
         monkeypatch.setattr(main, "setup_logging", lambda *_: None)

@@ -18,6 +18,7 @@ from app.rate_limit.access_list import AccessListManager
 from app.rate_limit.log import log_startup
 from app.rate_limit.metrics import MetricsCollector
 from app.rate_limit.middleware import RateLimitMiddleware
+from app.services.payout_schema import ensure_payout_objects
 from app.services.push.dispatch import drain_pending
 from app.services.reminder_scheduler import (
     start_reminder_scheduler,
@@ -65,6 +66,8 @@ async def lifespan(app: FastAPI):
 
     await db.connect()
     logger.info("database connected")
+
+    await ensure_payout_objects(db)
 
     start_reminder_scheduler()
 
