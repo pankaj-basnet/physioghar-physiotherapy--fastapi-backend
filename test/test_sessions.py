@@ -148,6 +148,19 @@ class TestListSessions:
         assert response.status_code == 400
         mock_db.session.find_many.assert_not_awaited()
 
+    def test_therapist_list_is_ordered_by_date_then_time(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = [MOCK_SESSION]
+        mock_db.session.count.return_value = 1
+
+        response = therapist_client.get("/api/v1/sessions")
+
+        assert response.status_code == 200
+        order = mock_db.session.find_many.call_args.kwargs["order"]
+        assert order == [{"date": "asc"}, {"time": "asc"}]
+
     def test_list_as_therapist_no_profile(self, therapist_client, mock_db):
         mock_db.therapist.find_unique.return_value = None
 
