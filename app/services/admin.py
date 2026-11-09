@@ -4,6 +4,7 @@ from prisma import Prisma
 
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.media import first_photo_url, thumb_url
+from app.services.payout_retention import prepare_therapist_deletion
 
 
 STATUS_MAP = {
@@ -300,6 +301,7 @@ async def delete_admin_therapist(db: Prisma, key: str):
     if not u:
         return False
     if t:
+        await prepare_therapist_deletion(db, t.id)
         await db.therapist.delete(where={"id": t.id})
     await db.user.delete(where={"id": u.id})
     return True
@@ -1120,6 +1122,7 @@ async def delete_admin_performance(db: Prisma, therapist_id: str):
     if not t:
         return False
 
+    await prepare_therapist_deletion(db, therapist_id)
     await db.therapist.delete(where={"id": therapist_id})
     await db.user.delete(where={"id": t.userId})
     return True

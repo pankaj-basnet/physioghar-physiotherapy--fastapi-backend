@@ -5,6 +5,7 @@ from prisma import Prisma
 from app.clock import nepal_now
 
 from app.media import first_photo_url, thumb_url
+from app.services.payout_retention import prepare_therapist_deletion
 from app.services.photo_policy import patient_photo_links, profile_photos
 from app.services.review import get_review_page, review_item
 from app.services.review_rules import display_name
@@ -164,6 +165,7 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
 
 
 async def delete_therapist(db: Prisma, therapist_id: str):
+    await prepare_therapist_deletion(db, therapist_id)
     await db.therapist.delete(where={"id": therapist_id})
 
 

@@ -67,6 +67,10 @@ ESEWA and KHALTI take a Nepali mobile (spaces, dashes, `+977`, `977`, `00977` ar
 
 `POST /therapist/payouts` takes `pg_advisory_xact_lock(hashtext(therapist_id))` inside one transaction, then looks the idempotency key up, checks the account, recomputes `available` from the database and inserts. Two simultaneous requests are therefore checked one after the other and cannot overdraw. Adding or removing an account takes the same lock. A new request also creates an `AdminNotification` (category `payout`).
 
+## Deleting an account
+
+Payout history is financial record and is retained. A therapist with any payout request (in flight, paid or rejected) cannot be deleted: `POST /auth/delete-account`, `DELETE /therapists/{id}`, `DELETE /admin/therapists/{id}` and `DELETE /admin/performance/{id}` answer 409 `This account has payout history and cannot be deleted; contact support` (the check is in `app/services/payout_retention.py`). `PayoutRequest.therapistId` and `PayoutAccount.therapistId` are `ON DELETE RESTRICT` (migration `20261110020000_payout_restrict`) so no cascade can remove the rows either. A therapist with saved accounts but no request has her accounts removed as part of the delete. The owner may prefer a soft delete (deactivate the account, keep the rows) instead of a refusal: that is a product decision, not made here.
+
 ## Admin endpoints (admin guard, under `/api/v1`)
 
 | Method + path | Notes |

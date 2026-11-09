@@ -1027,7 +1027,7 @@ model AdminNotification {
 model PayoutAccount {
   id          String    @id @default(cuid())
   therapistId String
-  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Restrict)
   /// ESEWA | KHALTI | BANK
   type        String
   number      String
@@ -1045,12 +1045,13 @@ model PayoutAccount {
 /// the old status. The `account*` columns are a snapshot taken at request time,
 /// so the record stays true after the account is changed or removed.
 /// `reference` ("PO-0419") comes from the Postgres sequence
-/// `payout_reference_seq`, created in the same migration.
+/// `payout_reference_seq`, created in the same migration. Deleting a therapist
+/// who has any request is refused (RESTRICT): the money record is kept.
 model PayoutRequest {
   id               String        @id @default(cuid())
   reference        String        @unique
   therapistId      String
-  therapist        Therapist     @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  therapist        Therapist     @relation(fields: [therapistId], references: [id], onDelete: Restrict)
   accountId        String
   account          PayoutAccount @relation(fields: [accountId], references: [id], onDelete: NoAction)
   accountType      String
