@@ -130,6 +130,43 @@ class TestPatientDetail:
         assert body["rateUntil"] is not None
 
 
+class TestPatientUpdate:
+    URL = "/api/v1/sessions/c1"
+
+    def put(self, client, mock_db, session, reviews=()):
+        mock_db.session.find_unique.return_value = session
+        mock_db.session.update.return_value = session
+        mock_db.review.find_many.return_value = list(reviews)
+        return client.put(self.URL, json={"notes": "thanks"})
+
+    def test_an_unrated_completed_visit_stays_ratable(self, patient_client, mock_db):
+        response = self.put(patient_client, mock_db, completed("c1"))
+
+        assert response.status_code == 200, response.text
+        assert response.json()["reviewState"] == "RATABLE"
+        assert response.json()["rateUntil"] is not None
+
+    def test_a_rated_visit_keeps_its_review(self, patient_client, mock_db):
+        response = self.put(patient_client, mock_db, completed("c1"), [review_for("c1")])
+
+        body = response.json()
+        assert body["reviewState"] == "RATED"
+        assert body["myReview"]["id"] == "review-c1"
+
+    def test_a_visit_that_is_not_completed_is_none(self, patient_client, mock_db):
+        response = self.put(patient_client, mock_db, completed("c1", status="SCHEDULED"))
+
+        assert response.json()["reviewState"] == "NONE"
+        mock_db.review.find_many.assert_not_awaited()
+
+    def test_a_therapists_update_is_not_given_a_review_state(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_COMPLETED_SESSION.therapist
+        response = self.put(therapist_client, mock_db, completed("c1"))
+
+        assert response.json()["reviewState"] == "NONE"
+        mock_db.review.find_many.assert_not_awaited()
+
+
 class TestOtherViewers:
     def test_a_therapists_list_is_not_given_a_review_state(self, therapist_client, mock_db):
         mock_db.therapist.find_unique.return_value = MOCK_COMPLETED_SESSION.therapist
