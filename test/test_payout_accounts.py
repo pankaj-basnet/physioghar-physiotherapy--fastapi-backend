@@ -16,6 +16,11 @@ from app.services.payout_accounts import (
 PATH = "/api/v1/therapist/payout-accounts"
 CREATED = datetime(2026, 11, 2, 8, 0, tzinfo=UTC)
 
+DEVANAGARI = str.maketrans("0123456789", "०१२३४५६७८९")
+ARABIC_INDIC = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+FULLWIDTH = str.maketrans("0123456789", "０１２３４５６７８９")
+NON_ASCII_DIGITS = [DEVANAGARI, ARABIC_INDIC, FULLWIDTH]
+
 
 def account_row(**overrides):
     row = {
@@ -67,6 +72,14 @@ class TestNormalizeMobile:
     def test_a_ten_digit_number_starting_977_is_not_stripped(self):
         assert normalize_mobile("9770000000") == "9770000000"
 
+    @pytest.mark.parametrize("table", NON_ASCII_DIGITS)
+    def test_digits_of_another_script_are_refused_whole_or_mixed(self, table):
+        whole = "9841234210".translate(table)
+        mixed = "98" + "41234210".translate(table)
+        for raw in (whole, mixed, "+977" + whole):
+            with pytest.raises(ValueError):
+                normalize_mobile(raw)
+
 
 class TestNormalizeBank:
     def test_strips_spaces_and_dashes(self):
@@ -76,6 +89,12 @@ class TestNormalizeBank:
     def test_rejects_wrong_length_or_letters(self, raw):
         with pytest.raises(ValueError):
             normalize_bank_number(raw)
+
+    @pytest.mark.parametrize("table", NON_ASCII_DIGITS)
+    def test_digits_of_another_script_are_refused(self, table):
+        for raw in ("001234563921".translate(table), "0012" + "34563921".translate(table)):
+            with pytest.raises(ValueError):
+                normalize_bank_number(raw)
 
     def test_six_and_twenty_five_digits_are_the_limits(self):
         assert normalize_bank_number("1" * 6) == "1" * 6
@@ -96,6 +115,12 @@ class TestNormalizeAccount:
     def test_unknown_type_is_refused(self):
         with pytest.raises(ValueError):
             normalize_account("PAYPAL", "9841234210", None)
+
+    def test_no_account_is_stored_in_non_ascii_digits(self):
+        with pytest.raises(ValueError):
+            normalize_account("ESEWA", "9841234210".translate(DEVANAGARI), None)
+        with pytest.raises(ValueError):
+            normalize_account("BANK", "001234563921".translate(DEVANAGARI), "NIC Asia")
 
 
 class TestMaskAndLabel:
@@ -178,6 +203,14 @@ class TestCreateAccount:
         assert "9841234210" not in response.text
         data = mock_db.payoutaccount.create.call_args.kwargs["data"]
         assert data == {"therapistId": "therapist-1", "type": "ESEWA", "number": "9841234210", "bankName": None}
+
+    def test_a_number_in_devanagari_digits_is_a_422_and_stores_nothing(self, therapist_client, mock_db):
+        number = "98" + "41234210".translate(DEVANAGARI)
+
+        response = therapist_client.post(PATH, json={"type": "ESEWA", "number": number})
+
+        assert response.status_code == 422
+        mock_db.payoutaccount.create.assert_not_called()
 
     def test_adds_a_bank_account(self, therapist_client, mock_db):
         mock_db.payoutaccount.create.return_value = account_row(

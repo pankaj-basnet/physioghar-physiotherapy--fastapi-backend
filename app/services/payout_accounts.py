@@ -19,8 +19,10 @@ MAX_ACTIVE_ACCOUNTS = 5
 IN_FLIGHT = ["REQUESTED", "APPROVED"]
 
 _WALLET_LABELS = {"ESEWA": "eSewa", "KHALTI": "Khalti"}
-_MOBILE = re.compile(r"9[678]\d{8}")
-_BANK_NUMBER = re.compile(r"\d{6,25}")
+# `[0-9]`, not `\d`: that also matches Devanagari and other scripts' digits, which
+# would store a second, different-looking spelling of the same account.
+_MOBILE = re.compile(r"9[678][0-9]{8}")
+_BANK_NUMBER = re.compile(r"[0-9]{6,25}")
 _SEPARATORS = re.compile(r"[\s-]")
 _BULLET = "\u2022"
 
