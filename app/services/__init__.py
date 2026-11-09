@@ -155,10 +155,12 @@ from app.services.patient import (
 from app.services.review import (
     create_review,
     get_completed_sessions_without_review,
+    latest_ratable_session,
     recompute_therapist_rating,
-    get_review_by_patient_and_therapist,
     get_review_by_session,
     get_reviews_for_patient,
+    review_response,
+    update_review,
 )
 from app.services.admin import (
     create_therapist_by_admin,

@@ -115,6 +115,7 @@ from app.models.review import (
     ReviewCreate,
     ReviewListResponse,
     ReviewResponse,
+    ReviewUpdate,
     TherapistToRate,
 )
 from app.models.admin import (

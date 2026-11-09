@@ -5,7 +5,7 @@ import os
 os.environ.setdefault("SECRET_KEY", "pytest-only-secret-not-for-production-0123456789abcdef")
 
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -215,6 +215,8 @@ MOCK_COMPLETED_SESSION = SimpleNamespace(
     address="Test Address",
     fee=1500.0,
     notes=None,
+    # An hour ago, so the 14-day rating window is open whenever the suite runs.
+    endedAt=datetime.now(timezone.utc) - timedelta(hours=1),
     createdAt=NOW,
     updatedAt=NOW,
     therapist=MOCK_THERAPIST_PROFILE,
@@ -229,6 +231,9 @@ MOCK_REVIEW = SimpleNamespace(
     therapistId="therapist-1",
     rating=5,
     comment="Great therapist",
+    tags=[],
+    showName=False,
+    editedAt=None,
     createdAt=NOW,
     updatedAt=NOW,
     therapist=MOCK_THERAPIST_PROFILE,
