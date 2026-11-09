@@ -38,6 +38,7 @@ from types import SimpleNamespace
 
 from prisma import Prisma
 
+from app.services.review_rules import review_state, utc_now
 from app.services.user_notification import create_notification
 
 logger = logging.getLogger(__name__)
@@ -406,8 +407,9 @@ async def _session_context(db: Prisma, session_id: str):
     verb = _visit_verb(getattr(session, "type", None))
     return SimpleNamespace(
         patient_user_id=getattr(session, "patientId", None),
-        therapist_id=getattr(session, "therapistId", None),
         therapist_user_id=getattr(therapist, "userId", None),
+        ended_at=getattr(session, "endedAt", None),
+        date=getattr(session, "date", None),
         patient_name=patient_name,
         therapist_name=therapist_name,
         when=when,
@@ -677,22 +679,22 @@ async def notify_session_cancelled(
     )
 
 
-async def _can_still_review(db: Prisma, patient_user_id, therapist_id) -> bool:
+async def _session_is_ratable(db: Prisma, ctx, session_id: str) -> bool:
     """A rating prompt is only honest while the rating screen would accept it.
 
-    `POST /reviews` rejects a second review of the same therapist, so asking
-    again would send the patient to a dead end.
+    That is the per-session rule of `review_rules`: this session has no review
+    yet and its rating window is open. Called as the visit completes, so the
+    session is taken as completed whatever the row it was read from says.
     """
-    if not patient_user_id or not therapist_id:
+    if not ctx.patient_user_id:
         return False
     try:
-        existing = await db.review.find_first(
-            where={"patientId": patient_user_id, "therapistId": therapist_id}
-        )
+        review = await db.review.find_first(where={"sessionId": session_id})
     except Exception:
         logger.exception("Review lookup for notification failed")
         return False
-    return existing is None
+    visit = SimpleNamespace(status="COMPLETED", endedAt=ctx.ended_at, date=ctx.date)
+    return review_state(visit, review, utc_now()) == "RATABLE"
 
 
 async def notify_session_started(db: Prisma, session_id: str) -> None:
@@ -722,8 +724,9 @@ async def notify_session_completed(db: Prisma, session_id: str) -> None:
     """A visit is done.
 
     The therapist gets a completion record. The patient gets the rating prompt
-    the design asks for -- but only while a review is still possible; once they
-    have already rated this therapist they get the plain completion instead.
+    the design asks for -- but only while this session can still be rated; once
+    it has been rated, or its window has closed, they get the plain completion
+    instead.
     """
     ctx = await _session_context(db, session_id)
     if not ctx:
@@ -739,7 +742,7 @@ async def notify_session_completed(db: Prisma, session_id: str) -> None:
         ref_id=session_id,
     )
 
-    if await _can_still_review(db, ctx.patient_user_id, ctx.therapist_id):
+    if await _session_is_ratable(db, ctx, session_id):
         await _announce(
             db,
             ctx.patient_user_id,

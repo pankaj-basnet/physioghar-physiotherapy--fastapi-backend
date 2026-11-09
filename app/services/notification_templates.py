@@ -314,11 +314,11 @@ _DEFS: tuple[TemplateDef, ...] = (
     TemplateDef(
         _N.SESSION_RATE_REQUEST,
         _P,
-        "A visit finished; asks the patient to rate the therapist.",
+        "A visit finished; asks the patient to rate it while the rating window "
+        "is open.",
         (THERAPIST_NAME,),
-        "Rate your last session",
-        "How was your session with {therapist_name}? Your rating helps other "
-        "patients choose.",
+        "How was your session?",
+        "How was your session with {therapist_name}? Tap to rate.",
     ),
     # -- Money --
     TemplateDef(

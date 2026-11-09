@@ -305,8 +305,8 @@
     {
       "type": "SESSION_RATE_REQUEST",
       "recipientRole": "PATIENT",
-      "title": "Rate your last session",
-      "body": "How was your session with Dr. Therapist? Your rating helps other patients choose.",
+      "title": "How was your session?",
+      "body": "How was your session with Dr. Therapist? Tap to rate.",
       "refType": "SESSION",
       "refId": "session-1"
     }

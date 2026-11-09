@@ -11,6 +11,7 @@ change.
 """
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -195,11 +196,11 @@ SCENARIOS = {
     "cancelled_no_actor": ({}, lambda db: _cancelled(db, None)),
     "started": ({}, lambda db: events.notify_session_started(db, "session-1")),
     "completed_rate_request": (
-        {},
+        {"session": _session(endedAt=datetime.now(UTC))},
         lambda db: events.notify_session_completed(db, "session-1"),
     ),
     "completed_already_reviewed": (
-        {"reviewed": True},
+        {"session": _session(endedAt=datetime.now(UTC)), "reviewed": True},
         lambda db: events.notify_session_completed(db, "session-1"),
     ),
     "payment_for_home_visit": ({"payment": _payment()}, _payment_received),

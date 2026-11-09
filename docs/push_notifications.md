@@ -200,6 +200,19 @@ template (`PUT .../ne`), and recipients whose latest device registered with
 To ship Nepali defaults instead, add a locale table next to `DEFAULT_TEMPLATES`
 and extend the resolution in `Overrides.resolve`.
 
+## Rating request
+
+When a visit completes, the patient gets `SESSION_RATE_REQUEST` (category
+`BOOKINGS`, default title "How was your session?", body "How was your session
+with {therapist_name}? Tap to rate.") if that session can still be rated: it has
+no review yet and its rating window is open (14 days from the visit's end, or
+from its date when it has no end time; `REVIEW_RATING_WINDOW_DAYS`). Otherwise
+the patient gets the plain `SESSION_COMPLETED`. `refType` is `SESSION` and
+`refId` is the session id, so the app opens the rating screen for that session
+from the tap. The rule is `review_state(...) == "RATABLE"` in
+`app/services/review_rules.py`, the same one behind `GET /reviews/to-rate`. See
+[reviews.md](reviews.md).
+
 ## Visit reminders
 
 Two reminders per scheduled visit, to the patient and the therapist, written to
