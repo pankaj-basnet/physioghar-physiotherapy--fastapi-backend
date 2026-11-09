@@ -17,6 +17,8 @@ LOGIN_DATA = {"email": "patient@test.com", "password": "secret123"}
 
 NOW = datetime.now(timezone.utc)
 
+REUSE_MESSAGE = "You cannot reuse a previously used password. Please choose a new password."
+
 
 class TestSendOtp:
     @patch(
@@ -359,7 +361,8 @@ class TestMe:
 
 
 class TestChangePassword:
-    @patch("app.routers.auth.verify_password", return_value=True)
+    # verify_password is called for the current password, then for the reuse check.
+    @patch("app.routers.auth.verify_password", side_effect=[True, False])
     def test_change_password_success(self, mock_verify, patient_client, mock_db):
         mock_db.user.update.return_value = MOCK_PATIENT
 
@@ -381,6 +384,19 @@ class TestChangePassword:
 
         assert response.status_code == 400
         assert "incorrect" in response.text
+
+    @patch("app.routers.auth.verify_password", return_value=True)
+    def test_change_password_rejects_reusing_current_password(
+        self, mock_verify, patient_client, mock_db
+    ):
+        response = patient_client.post(
+            "/api/v1/auth/change-password",
+            json={"current_password": "Samepass456!", "new_password": "Samepass456!"},
+        )
+
+        assert response.status_code == 422
+        assert REUSE_MESSAGE in response.text
+        mock_db.user.update.assert_not_awaited()
 
     def test_change_password_rejects_weak_new_password(self, patient_client):
         response = patient_client.post(
@@ -435,6 +451,55 @@ class TestResetPassword:
         )
         update_data = mock_db.user.update.await_args.kwargs["data"]
         assert update_data["mustChangePassword"] is False
+
+    @patch("app.routers.auth.verify_password", return_value=True)
+    def test_reusing_current_password_is_rejected_and_keeps_code(
+        self, mock_verify, client, mock_db
+    ):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.emailverification.find_first.return_value = self._record(code="654321")
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "654321", "new_password": "Samepass456!"},
+        )
+
+        assert response.status_code == 422
+        assert REUSE_MESSAGE in response.text
+        mock_db.user.update.assert_not_awaited()
+        # The code stays unspent so the user can retry with a different password.
+        mock_db.emailverification.delete.assert_not_awaited()
+
+    @patch("app.routers.auth.verify_password", return_value=True)
+    def test_reuse_check_does_not_run_before_the_code_is_valid(
+        self, mock_verify, client, mock_db
+    ):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.emailverification.find_first.return_value = self._record(code="654321")
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "000000", "new_password": "Samepass456!"},
+        )
+
+        # A wrong code gets the generic 400, never a hint about the current password.
+        assert response.status_code == 400
+        assert REUSE_MESSAGE not in response.text
+        mock_verify.assert_not_called()
+
+    @patch("app.routers.auth.verify_password", return_value=False)
+    def test_different_password_still_resets(self, mock_verify, client, mock_db):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.emailverification.find_first.return_value = self._record(code="654321")
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "654321", "new_password": "Different456!"},
+        )
+
+        assert response.status_code == 204
+        mock_db.emailverification.delete.assert_awaited_once()
+        mock_db.user.update.assert_awaited_once()
 
     def test_expired_code_is_rejected(self, client, mock_db):
         mock_db.user.find_unique.return_value = MOCK_PATIENT
