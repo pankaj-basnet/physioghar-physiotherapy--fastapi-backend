@@ -1,8 +1,8 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.services.payout_accounts import (
     account_label,
@@ -155,3 +155,83 @@ class PayoutList(BaseModel):
     totalPaidOut: float
     available: float
     nextCursor: str | None = None
+
+
+# -- Admin queue --
+
+
+class AdminTherapistBrief(BaseModel):
+    id: str
+    name: str
+    email: str
+
+
+class AdminQueueItem(BaseModel):
+    id: str
+    reference: str
+    therapist: AdminTherapistBrief
+    amount: float
+    status: str
+    accountType: str
+    accountLabel: str
+    maskedNumber: str
+    requestedAt: datetime
+
+
+class AdminQueueCounts(BaseModel):
+    all: int
+    requested: int
+    approved: int
+    paid: int
+    rejected: int
+
+
+class AdminQueue(BaseModel):
+    items: list[AdminQueueItem]
+    counts: AdminQueueCounts
+    nextCursor: str | None = None
+
+
+class AdminTherapistDetail(AdminTherapistBrief):
+    phone: str | None = None
+    profileName: str
+
+
+class AdminAccount(BaseModel):
+    type: str
+    label: str
+    number: str
+    bankName: str | None = None
+
+
+class AdminActor(BaseModel):
+    id: str
+    name: str
+
+
+class TherapistBalance(BaseModel):
+    available: float
+    totalEarned: float
+    withdrawn: float
+    inProgress: float
+
+
+class AdminPayoutDetail(PayoutOut):
+    """`PayoutOut`, but the account carries its full number: only admins see it."""
+
+    account: AdminAccount
+    therapist: AdminTherapistDetail
+    approvedBy: AdminActor | None = None
+    paidBy: AdminActor | None = None
+    rejectedBy: AdminActor | None = None
+    therapistBalance: TherapistBalance
+
+
+class MarkPaidRequest(BaseModel):
+    paidReference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None = None
+
+
+class RejectRequest(BaseModel):
+    reason: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=5, max_length=300)
+    ]
