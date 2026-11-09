@@ -9,6 +9,8 @@ from app.services.payout_accounts import (
     normalize_account,
 )
 
+IN_PROGRESS = "IN_PROGRESS"
+
 
 class PayoutAccountCreate(BaseModel):
     type: Literal["ESEWA", "KHALTI", "BANK"]
@@ -41,3 +43,83 @@ def payout_account_out(account) -> PayoutAccountOut:
         bankName=account.bankName,
         createdAt=account.createdAt,
     )
+
+
+def money(value) -> float:
+    """A stored Decimal as a JSON number (two decimals at most)."""
+    return float(value)
+
+
+class PayoutAccountSnapshot(BaseModel):
+    type: str
+    label: str
+    maskedNumber: str
+
+
+class PayoutOut(BaseModel):
+    id: str
+    reference: str
+    amount: float
+    status: str
+    displayStatus: str
+    account: PayoutAccountSnapshot
+    requestedAt: datetime
+    approvedAt: datetime | None = None
+    paidAt: datetime | None = None
+    rejectedAt: datetime | None = None
+    rejectReason: str | None = None
+    paidReference: str | None = None
+
+
+def display_status(status: str) -> str:
+    """REQUESTED and APPROVED are one step to the therapist: in progress."""
+    return IN_PROGRESS if status in ("REQUESTED", "APPROVED") else status
+
+
+def payout_fields(request) -> dict:
+    """The `PayoutOut` fields of a request, from its own snapshot of the account."""
+    return {
+        "id": request.id,
+        "reference": request.reference,
+        "amount": money(request.amount),
+        "status": request.status,
+        "displayStatus": display_status(request.status),
+        "account": PayoutAccountSnapshot(
+            type=request.accountType,
+            label=request.accountLabel,
+            maskedNumber=mask_number(request.accountType, request.accountNumber),
+        ),
+        "requestedAt": request.requestedAt,
+        "approvedAt": request.approvedAt,
+        "paidAt": request.paidAt,
+        "rejectedAt": request.rejectedAt,
+        "rejectReason": request.rejectReason,
+        "paidReference": request.paidReference,
+    }
+
+
+def payout_out(request) -> PayoutOut:
+    return PayoutOut(**payout_fields(request))
+
+
+class PayoutLimits(BaseModel):
+    min: int
+    max: int
+
+
+class MonthlyEarnings(BaseModel):
+    month: str
+    amount: float
+    partial: bool
+
+
+class EarningsSummary(BaseModel):
+    available: float
+    totalEarned: float
+    withdrawn: float
+    inProgress: float
+    onHold: float
+    holdDays: int
+    limits: PayoutLimits
+    monthly: list[MonthlyEarnings]
+    recentPayouts: list[PayoutOut]

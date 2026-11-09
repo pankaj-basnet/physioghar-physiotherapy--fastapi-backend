@@ -10,6 +10,7 @@ from app.routers.earnings import router as earnings_router
 from app.routers.payments import router as payments_router
 from app.routers.payout_accounts import router as payout_accounts_router
 from app.routers.products import router as products_router
+from app.routers.therapist_payouts import router as therapist_payouts_router
 from app.routers.reports import router as reports_router
 from app.routers.reviews import router as reviews_router
 from app.routers.service import router as service_router

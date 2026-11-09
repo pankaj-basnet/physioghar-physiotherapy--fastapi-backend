@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, status
+from prisma import Prisma
 
 from app import get_db
 from app.deps import get_payout_therapist
@@ -8,7 +9,6 @@ from app.models.payout import (
     payout_account_out,
 )
 from app.services.payout_accounts import create_account, list_accounts, remove_account
-from prisma import Prisma
 
 router = APIRouter(prefix="/therapist/payout-accounts", tags=["Therapist Payouts"])
 

@@ -10,9 +10,8 @@ import re
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
-from prisma.errors import UniqueViolationError
-
 from prisma import Prisma
+from prisma.errors import UniqueViolationError
 
 ACCOUNT_TYPES = ("ESEWA", "KHALTI", "BANK")
 WALLET_TYPES = ("ESEWA", "KHALTI")

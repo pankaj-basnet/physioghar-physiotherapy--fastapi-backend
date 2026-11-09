@@ -40,6 +40,7 @@ from app.routers import (
     patients_router,
     payments_router,
     payout_accounts_router,
+    therapist_payouts_router,
     products_router,
     reports_router,
     reviews_router,
@@ -149,6 +150,7 @@ app.include_router(products_router, prefix="/api/v1")
 app.include_router(cart_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(payout_accounts_router, prefix="/api/v1")
+app.include_router(therapist_payouts_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(admin_extras_router, prefix="/api/v1")
 app.include_router(admin_notification_templates_router, prefix="/api/v1")
