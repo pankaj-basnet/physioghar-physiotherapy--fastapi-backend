@@ -6,6 +6,7 @@ from prisma.errors import UniqueViolationError
 from app.media import first_photo_url, thumb_url
 from app.clock import slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
+from app.services.service_area_check import ensure_in_service_area
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +199,11 @@ async def create_session(db: Prisma, data: dict):
             "This therapist is listed for information only and cannot be "
             "booked through the app."
         )
+
+    # A home visit has to be inside the therapist's service area. Checked
+    # before the slot and, in the payment route, before any hold or payment
+    # row exists, so a refused booking leaves nothing behind.
+    await ensure_in_service_area(db, therapist, data)
 
     # The slot list no longer offers a time that has gone, but a stale screen
     # or a direct call can still send one.
