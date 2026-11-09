@@ -12,9 +12,11 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app import get_current_user, get_db, settings
 from app.exceptions import register_exception_handlers
+from app.models.therapist import TherapistProfileUpdate, TherapistUpdate
 from app.routers import payments_router, sessions_router
 from app.services import service_area_check as sac
 from app.services.service_area_check import (
@@ -308,3 +310,90 @@ class TestRoutes:
 
         assert response.status_code == 422
         mock_db.session.create.assert_not_awaited()
+
+
+class TestListing:
+    def _listed(self, mock_db, *therapists):
+        mock_db.therapist.find_many.return_value = list(therapists)
+        mock_db.therapist.count.return_value = len(therapists)
+
+    def _row(self, **fields):
+        from datetime import datetime
+
+        return _therapist(
+            userId="u", mediaUrls=None, clinic=None, createdAt=datetime(2024, 1, 1),
+            updatedAt=datetime(2024, 1, 1), **fields
+        )
+
+    def test_without_a_point_the_new_fields_are_null(self, client, mock_db):
+        self._listed(mock_db, self._row(**THAMEL, serviceRadiusKm=5))
+
+        item = client.get("/api/v1/therapists").json()["therapists"][0]
+
+        assert item["distanceKm"] is None
+        assert item["covers"] is None
+
+    def test_a_point_gives_distance_and_covers(self, client, mock_db):
+        near = self._row(id="near", **THAMEL, serviceRadiusKm=10)
+        far = self._row(id="far", **BIRATNAGAR, serviceRadiusKm=10)
+        self._listed(mock_db, near, far)
+
+        items = client.get(
+            "/api/v1/therapists", params={"lat": 27.6915, "lng": 85.342}
+        ).json()["therapists"]
+
+        assert [i["id"] for i in items] == ["near", "far"]  # order unchanged
+        assert items[0]["covers"] is True
+        assert 2 < items[0]["distanceKm"] < 5
+        assert items[1]["covers"] is False
+        assert items[1]["distanceKm"] > 100
+
+    def test_a_therapist_without_coordinates_is_unknown(self, client, mock_db):
+        self._listed(mock_db, self._row())
+
+        item = client.get(
+            "/api/v1/therapists", params={"lat": 27.6915, "lng": 85.342}
+        ).json()["therapists"][0]
+
+        assert item["covers"] is None
+        assert item["distanceKm"] is None
+
+    def test_half_a_point_is_a_422(self, client, mock_db):
+        response = client.get("/api/v1/therapists", params={"lat": 27.7})
+        assert response.status_code == 422
+
+    def test_a_point_outside_nepal_is_a_422(self, client, mock_db):
+        response = client.get("/api/v1/therapists", params={"lat": 0, "lng": 0})
+        assert response.status_code == 422
+
+
+@pytest.mark.parametrize("model", [TherapistUpdate, TherapistProfileUpdate])
+class TestCoverageFieldValidation:
+    def test_a_sensible_area_is_accepted(self, model):
+        m = model(latitude=27.7, longitude=85.3, serviceRadiusKm=25)
+        assert (m.latitude, m.longitude, m.serviceRadiusKm) == (27.7, 85.3, 25)
+
+    def test_fields_stay_optional(self, model):
+        m = model()
+        assert m.latitude is None and m.serviceRadiusKm is None
+        assert "serviceRadiusKm" not in m.model_dump(exclude_none=True)
+
+    @pytest.mark.parametrize("radius", [0, -5, 101, 5000])
+    def test_a_radius_outside_1_to_100_is_refused(self, model, radius):
+        with pytest.raises(ValidationError):
+            model(serviceRadiusKm=radius)
+
+    @pytest.mark.parametrize("radius", [1, 100])
+    def test_the_radius_limits_are_inclusive(self, model, radius):
+        assert model(serviceRadiusKm=radius).serviceRadiusKm == radius
+
+    @pytest.mark.parametrize(
+        "lat, lng", [(0.0, 0.0), (85.3, 27.7), (28.6139, 77.2090)]
+    )
+    def test_a_point_outside_nepal_is_refused(self, model, lat, lng):
+        with pytest.raises(ValidationError, match="Nepal"):
+            model(latitude=lat, longitude=lng)
+
+    def test_one_coordinate_alone_is_still_allowed(self, model):
+        # Not a new rule: updates have never needed both together.
+        assert model(latitude=27.7).latitude == 27.7
