@@ -586,7 +586,8 @@ class TestHardDelete:
         response = patient_client.delete("/api/v1/sessions/session-1")
 
         assert response.status_code == 204
-        mock_db.session.delete.assert_awaited()
+        # The row is kept as CANCELLED: its payment and refund case point at it.
+        assert mock_db.session.update.await_args.kwargs["data"] == {"status": "CANCELLED"}
 
 
 # ── therapist lifecycle ────────────────────────────────────────────────────

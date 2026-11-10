@@ -27,6 +27,10 @@ async def promote_hold_after_payment(db: Prisma, payment, notify: Notify | None 
     from app.services.session import get_session, is_slot_booked, update_session
     from app.services.session_lifecycle import after_status_change
 
+    if getattr(payment, "packagePurchaseId", None):
+        from app.services.package_purchase import activate_after_payment
+
+        return await activate_after_payment(db, payment)
     if not payment.sessionId:
         return None
     held = await get_session(db, payment.sessionId)
@@ -91,6 +95,11 @@ async def release_hold_after_failure(db: Prisma, payment) -> None:
     from app.services.session import get_session, update_session
     from app.services.session_lifecycle import after_status_change
 
+    if getattr(payment, "packagePurchaseId", None):
+        from app.services.package_purchase import release_after_failure
+
+        await release_after_failure(db, payment)
+        return
     if not payment.sessionId:
         return
     held = await get_session(db, payment.sessionId)
@@ -100,24 +109,37 @@ async def release_hold_after_failure(db: Prisma, payment) -> None:
     await after_status_change(db, held["id"], "CANCELLED")
 
 
-async def open_refund_case(db: Prisma, payment, *, note: str | None = None):
+async def open_refund_case(
+    db: Prisma,
+    payment,
+    *,
+    note: str | None = None,
+    amount=None,
+    reason: str = "CANCELLATION",
+    source: str = "SYSTEM",
+):
     """Open a PENDING refund case for captured money whose booking is gone.
 
-    Idempotent: one open case per payment. The case only *asks* for a refund;
-    an admin still approves it and the provider still has to execute it
-    (refunds.py). Never raises.
+    Refunds everything still held unless `amount` asks for less. Idempotent:
+    one open case per payment; a finished partial refund does not block a case
+    for the remainder. The case only *asks* for a refund; an admin still
+    approves it and the provider still has to execute it (refunds.py). Never
+    raises.
     """
-    from app.services.payments.money import to_decimal
+    from app.services.payments.money import quantize, to_decimal
+    from app.services.refund import OPEN_CASE_STATUSES
 
     try:
         existing = await db.refund.find_first(
-            where={"paymentId": payment.id, "status": {"not": "DENIED"}}
+            where={"paymentId": payment.id, "status": {"in": OPEN_CASE_STATUSES}}
         )
         if existing:
             return existing
         refundable = to_decimal(payment.amount) - to_decimal(
             getattr(payment, "amountRefunded", 0) or 0
         )
+        if amount is not None:
+            refundable = min(refundable, quantize(amount))
         if refundable <= 0:
             return None
         refund = await db.refund.create(
@@ -126,9 +148,9 @@ async def open_refund_case(db: Prisma, payment, *, note: str | None = None):
                 "bookingId": payment.sessionId or payment.id,
                 "paymentId": payment.id,
                 "amount": refundable,
-                "reason": "CANCELLATION",
+                "reason": reason,
                 "status": "PENDING",
-                "source": "SYSTEM",
+                "source": source,
                 "notes": note,
             }
         )
@@ -141,7 +163,15 @@ async def open_refund_case(db: Prisma, payment, *, note: str | None = None):
             action_type="refund",
             action_id=refund.id,
         )
-        return refund
     except Exception:
         logger.exception("Could not open a refund case for payment %s", payment.id)
         return None
+    try:
+        from app.services.notification_events import notify_refund_opened
+
+        await notify_refund_opened(
+            db, refund.id, patient_user_id=payment.userId, amount=refundable
+        )
+    except Exception:
+        logger.exception("Could not tell the patient about refund %s", refund.id)
+    return refund

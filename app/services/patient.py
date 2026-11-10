@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 from prisma import Prisma
 
+from app.config import settings
+
 from app.clock import nepal_now
 from app.media import first_photo_url, thumb_url
 from app.services.photo_policy import is_real_booking, patient_photo_links
@@ -135,7 +137,7 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
             where={"id": user_id}, data={"referralCode": code}
         )
 
-    link = f"https://sahayatri.np/r/{code}"
+    link = f"{settings.app_public_url.rstrip('/')}/r/{code}"
 
     return {
         "name": user.name,
@@ -160,7 +162,7 @@ async def get_patient_referral(db: Prisma, user_id: str):
             where={"id": user_id}, data={"referralCode": code}
         )
 
-    link = f"https://sahayatri.np/r/{code}"
+    link = f"{settings.app_public_url.rstrip('/')}/r/{code}"
     return {"code": code, "link": link}
 
 

@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import get_admin_user, get_current_user, get_db, settings
+from app.services.payment_methods import is_method_enabled, merge_catalog
 from app.services.payments import events as payment_events
 from app.services.payments.gateway import (
     CANCELLED,
@@ -618,11 +619,21 @@ async def _refund_case(db, payment, amount="1575", status="PENDING"):
     return await db.refund.create(data={
         "patientId": "patient-1", "bookingId": payment.sessionId, "paymentId": payment.id,
         "amount": Decimal(amount), "reason": "CANCELLATION", "status": status,
+        "refundMethod": str(payment.method).upper(), "refundWalletMobile": "9812345678",
+        "refundAccountName": "A Patient",
     })
 
 
+@pytest.fixture
+def automatic_refunds(monkeypatch):
+    """The provider API path, which is off while admins pay by hand."""
+    monkeypatch.setattr(settings, "refunds_auto_execute", True)
+
+
 class TestRefunds:
-    async def test_khalti_full_refund_completes_both_records(self, db, gateways_configured):
+    async def test_khalti_full_refund_completes_both_records(
+        self, db, gateways_configured, automatic_refunds
+    ):
         from app.services.payments.refunds import execute_refund
 
         payment = await make_payment(db, method="KHALTI", status=COMPLETED, providerTxnId="T1")
@@ -637,7 +648,9 @@ class TestRefunds:
         assert [t.status for t in db.refundtransaction.rows.values()] == ["COMPLETED"]
         assert [s[1] for s in db.statuses("pay1")] == ["REFUND_PENDING", "REFUNDED"]
 
-    async def test_partial_refunds_draw_down_and_cannot_overshoot(self, db, gateways_configured):
+    async def test_partial_refunds_draw_down_and_cannot_overshoot(
+        self, db, gateways_configured, automatic_refunds
+    ):
         from app.services.payments.refunds import RefundError, execute_refund
 
         payment = await make_payment(db, method="KHALTI", status=COMPLETED, providerTxnId="T1")
@@ -651,7 +664,9 @@ class TestRefunds:
             await execute_refund(db, too_much.id)
         assert db.refund.rows[too_much.id].status == "PENDING"
 
-    async def test_a_provider_refusal_fails_the_refund_and_restores_the_payment(self, db, gateways_configured):
+    async def test_a_provider_refusal_fails_the_refund_and_restores_the_payment(
+        self, db, gateways_configured, automatic_refunds
+    ):
         from app.services.payments.refunds import execute_refund
 
         payment = await make_payment(db, method="KHALTI", status=COMPLETED, providerTxnId="T1")
@@ -664,7 +679,9 @@ class TestRefunds:
         assert db.payment.rows["pay1"].status == COMPLETED
         assert [t.status for t in db.refundtransaction.rows.values()] == ["FAILED"]
 
-    async def test_a_timeout_leaves_the_refund_processing_for_a_human(self, db, gateways_configured):
+    async def test_a_timeout_leaves_the_refund_processing_for_a_human(
+        self, db, gateways_configured, automatic_refunds
+    ):
         from app.services.payments.refunds import execute_refund
 
         payment = await make_payment(db, method="KHALTI", status=COMPLETED, providerTxnId="T1")
@@ -676,14 +693,22 @@ class TestRefunds:
         assert db.payment.rows["pay1"].status == "REFUND_PENDING"
 
     async def test_esewa_refunds_wait_for_the_merchant_panel(self, db, gateways_configured):
-        from app.services.payments.refunds import execute_refund, mark_refund_completed
+        from app.services.payments.refunds import (
+            claim_payout,
+            execute_refund,
+            mark_refund_completed,
+        )
 
         payment = await make_payment(db, status=COMPLETED, providerTxnId="T1")
         refund = await _refund_case(db, payment)
         result = await execute_refund(db, refund.id)
         assert result["manual"] and result["status"] == "PROCESSING"
         assert db.refund.rows[refund.id].status == "PROCESSING"  # approved != refunded
-        await mark_refund_completed(db, refund.id, actor_id="admin-1", provider_refund_id="ES-R1")
+        await claim_payout(db, refund.id, actor_id="admin-1")
+        await mark_refund_completed(
+            db, refund.id, actor_id="admin-1", provider_refund_id="ES-R1",
+            payee_name_confirmed=True,
+        )
         assert db.refund.rows[refund.id].status == "COMPLETED"
         assert db.payment.rows["pay1"].status == "REFUNDED"
 
@@ -707,15 +732,16 @@ class TestRefunds:
         with pytest.raises(RefundError):
             await execute_refund(db, refund.id)
 
-    async def test_cancelling_a_paid_booking_opens_one_refund_case_but_not_for_cash(self, db):
+    async def test_cancelling_a_paid_booking_opens_one_refund_case_but_not_for_uncollected_cash(self, db):
         from app.services.session_lifecycle import after_status_change
 
         await make_hold(db, status="CANCELLED")
         await make_payment(db, status=COMPLETED, providerTxnId="T1")
         await make_payment(db, payment_id="cash1", method="CASH", status=COMPLETED)
+        await make_payment(db, payment_id="cash2", method="CASH", status=PENDING)
         await after_status_change(db, "sess-1", "CANCELLED")
-        await after_status_change(db, "sess-1", "CANCELLED")  # repeated: still one case
-        assert [r.paymentId for r in db.refund.rows.values()] == ["pay1"]
+        await after_status_change(db, "sess-1", "CANCELLED")  # repeated: still one case each
+        assert sorted(r.paymentId for r in db.refund.rows.values()) == ["cash1", "pay1"]
 
 
 # ── reconciliation ──────────────────────────────────────────────────────────
@@ -841,3 +867,87 @@ class TestPaymentMethodsSetting:
         card = next(m for m in status["methods"] if m["id"] == "card")
         assert card["available"] is False
         assert "secret" not in json.dumps(status).lower()
+
+    @staticmethod
+    def _store(db, rows):
+        db.setting.find_unique = AsyncMock(
+            return_value=SimpleNamespace(jsonValue=json.dumps(rows))
+        )
+        db.setting.upsert = AsyncMock()
+
+    ROWS = [
+        {"id": "esewa", "label": "eSewa", "icon": "", "type": "nepal"},
+        {"id": "cash", "label": "Cash", "icon": "", "type": "nepal"},
+    ]
+
+    def test_an_admin_save_is_stored_and_logged(self, api, db):
+        self._store(db, self.ROWS)
+        as_admin()
+        body = {"methods": [{**self.ROWS[1], "enabled": False}, self.ROWS[0]]}
+        response = api.put("/api/v1/settings/payment-methods", json=body)
+        assert response.status_code == 200, response.text
+        db.setting.upsert.assert_awaited_once()
+        assert [r.action for r in db.activitylog.rows.values()] == ["UPDATE_PAYMENT_METHODS"]
+
+    def test_a_method_cannot_be_removed_only_switched_off(self, api, db):
+        self._store(db, self.ROWS)
+        as_admin()
+        response = api.put("/api/v1/settings/payment-methods", json={"methods": [self.ROWS[0]]})
+        assert response.status_code == 400
+        assert "cash" in response.json()["detail"]
+
+    def test_retired_rows_may_drop_out_of_the_list(self, api, db):
+        self._store(db, [*self.ROWS, {"id": "imepay", "label": "IME", "icon": "", "type": "nepal"}])
+        as_admin()
+        response = api.put("/api/v1/settings/payment-methods", json={"methods": self.ROWS})
+        assert response.status_code == 200, response.text
+
+    def test_an_unknown_id_is_refused(self, api, db):
+        self._store(db, self.ROWS)
+        as_admin()
+        body = {"methods": [*self.ROWS, {"id": "bitcoin", "label": "B", "icon": "", "type": "nepal"}]}
+        assert api.put("/api/v1/settings/payment-methods", json=body).status_code == 400
+
+    def test_a_duplicate_is_refused(self, api, db):
+        self._store(db, self.ROWS)
+        as_admin()
+        body = {"methods": [*self.ROWS, {**self.ROWS[0], "id": "ESEWA"}]}
+        assert api.put("/api/v1/settings/payment-methods", json=body).status_code == 400
+
+    def test_a_type_the_checkout_cannot_show_is_refused(self, api, db):
+        self._store(db, self.ROWS)
+        as_admin()
+        body = {"methods": [{**self.ROWS[0], "type": "wallet"}, self.ROWS[1]]}
+        assert api.put("/api/v1/settings/payment-methods", json=body).status_code == 422
+
+    async def test_a_method_missing_from_a_stored_list_cannot_be_booked(self, db):
+        self._store(db, self.ROWS)
+        assert await is_method_enabled(db, "ESEWA") is True
+        assert await is_method_enabled(db, "khalti") is False
+
+    async def test_with_no_stored_list_booking_is_not_blocked(self, db):
+        db.setting.find_unique = AsyncMock(return_value=None)
+        assert await is_method_enabled(db, "khalti") is True
+
+    def test_a_switched_off_method_cannot_be_retried(self, api, db):
+        import asyncio
+
+        asyncio.run(make_hold(db))
+        payment = asyncio.run(make_payment(db))
+        asyncio.run(make_attempt(db, payment))
+        self._store(db, [{**self.ROWS[0], "enabled": False}, self.ROWS[1]])
+        as_patient()
+        assert api.post("/api/v1/payments/pay1/retry").status_code == 409
+
+    def test_the_seed_keeps_what_an_admin_set(self):
+        stored = [
+            {"id": "cash", "label": "Pay in person", "icon": "x", "type": "nepal", "enabled": False},
+            {"id": "imepay", "label": "IME", "icon": "", "type": "nepal"},
+            {"id": "esewa", "label": "eSewa", "icon": "", "type": "nepal"},
+        ]
+        merged = merge_catalog(stored)
+        ids = [m["id"] for m in merged]
+        assert ids[:2] == ["cash", "esewa"]
+        assert "imepay" not in ids and "khalti" in ids
+        assert merged[0] == stored[0]
+        assert merge_catalog(merged) == merged

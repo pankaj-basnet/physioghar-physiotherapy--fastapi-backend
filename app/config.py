@@ -119,6 +119,11 @@ class Settings(BaseSettings):
     # with the provider by reconciliation.
     payment_reconcile_after_minutes: int = 10
 
+    # Admins pay every refund by hand. True sends refunds to provider APIs instead.
+    refunds_auto_execute: bool = False
+    # A hand-paid refund still waiting after this many hours alerts the admins.
+    refund_overdue_after_hours: int = 48
+
     # --- Payment Gateway: ConnectIPS (NCHL) — Phase 2 ---
     connectips_env: str = "uat"
     connectips_merchant_id: str = ""

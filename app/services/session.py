@@ -44,7 +44,11 @@ def _enrich_session(s, payment=None):
             d["longitude"] = None
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
-        d["familyMemberName"] = member.name if member and member.name else None
+        # Someone booked for without being saved as a family member reads the
+        # same way everywhere a session says who it is for.
+        d["familyMemberName"] = (
+            member.name if member and member.name else getattr(s, "careRecipientName", None)
+        )
         return d
     except Exception:
         return {"id": getattr(s, "id", ""), "therapistName": "", "patientName": "", "patientPhone": ""}
@@ -226,6 +230,15 @@ async def create_session(db: Prisma, data: dict):
             create_data["longitude"] = data["longitude"]
         if data.get("landmark"):
             create_data["landmark"] = data["landmark"]
+    for field in (
+        "prescriptionUrl",
+        "prescriptionFileName",
+        "careRecipientName",
+        "careRecipientPhone",
+        "packagePurchaseId",
+    ):
+        if data.get(field):
+            create_data[field] = data[field]
     if data.get("status"):
         create_data["status"] = data["status"]
     if family_member:
@@ -880,4 +893,10 @@ async def resolve_session_request(
         data=data,
         include={"therapist": True, "patient": True, "familyMember": True},
     )
+    if data["status"] == "CANCELLED":
+        # An approved decline ends the visit like any other cancellation: the
+        # payment, points and any refund owed have to follow it.
+        from app.services.session_lifecycle import after_status_change
+
+        await after_status_change(db, session_id, "CANCELLED")
     return _enrich_session(updated), None

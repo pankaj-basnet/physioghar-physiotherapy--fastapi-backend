@@ -3,6 +3,8 @@ import hmac
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from datetime import datetime, timezone
 from prisma import Prisma
+
+from app.services.rewards import issue_welcome_voucher
 from prisma.enums import Role
 
 from app import (
@@ -278,6 +280,9 @@ async def signup(
             joiner_user_id=user.id,
         )
 
+    if user_data.get("referredById") and role_val == "PATIENT":
+        await issue_welcome_voucher(db, user.id)
+
     if role_val == "THERAPIST":
         await create_therapist_signup(db, user, payload)
 
@@ -513,6 +518,7 @@ async def google_auth(
         )
 
     if created and getattr(user, "referredById", None):
+        await issue_welcome_voucher(db, user.id)
         background_tasks.add_task(
             notify_referral_joined,
             db,
