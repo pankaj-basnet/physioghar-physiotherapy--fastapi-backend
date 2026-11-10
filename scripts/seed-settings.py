@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.database import db
+from app.services.payment_methods import PAYMENT_METHOD_CATALOG, merge_catalog
 from app.services.settings import get_setting, upsert_setting
 
 CURRENCIES = [
@@ -19,19 +20,6 @@ CURRENCIES = [
     {"code": "SGD", "name": "Singapore Dollar",   "flag": "\U0001f1f8\U0001f1ec", "symbol": "S$",   "rate": 0.01},
     {"code": "JPY", "name": "Japanese Yen",       "flag": "\U0001f1ef\U0001f1f5", "symbol": "\u00a5", "rate": 1.12},
     {"code": "AED", "name": "UAE Dirham",         "flag": "\U0001f1e6\U0001f1ea", "symbol": "\u062f.\u0625", "rate": 0.028},
-]
-
-# Icons may be a local brand asset path (served by the frontend from
-# /public/payment-icons) or an emoji fallback. ConnectIPS + FonePay were retired
-# (no gateway rail); IME Pay merged into Khalti, shown as "Khalti/IME Pay".
-PAYMENT_METHODS = [
-    {"id": "esewa",  "label": "eSewa",          "icon": "/payment-icons/esewa.svg",  "type": "nepal",         "subtype": "Digital wallet"},
-    {"id": "khalti", "label": "Khalti/IME Pay", "icon": "/payment-icons/khalti.svg", "type": "nepal",         "subtype": "Digital wallet"},
-    {"id": "cash",   "label": "Cash",           "icon": "\U0001f4b5",                "type": "nepal",         "subtype": "Pay on visit"},
-    {"id": "card",       "label": "Card",       "icon": "/payment-icons/card.svg",       "type": "international", "subtype": "Credit/Debit"},
-    {"id": "paypal",     "label": "PayPal",     "icon": "/payment-icons/paypal.svg",     "type": "international", "subtype": "Online wallet"},
-    {"id": "googlepay",  "label": "Google Pay", "icon": "/payment-icons/googlepay.svg",  "type": "international", "subtype": "Mobile wallet"},
-    {"id": "applepay",   "label": "Apple Pay",  "icon": "/payment-icons/applepay.svg",   "type": "international", "subtype": "Mobile wallet"},
 ]
 
 
@@ -48,16 +36,12 @@ async def main():
     methods_row = await get_setting(db, "payment-methods")
     existing = json.loads(methods_row.jsonValue) if methods_row else None
     if existing is None:
-        await upsert_setting(db, "payment-methods", PAYMENT_METHODS)
-        print(f"CREATED payment-methods — {len(PAYMENT_METHODS)} entries")
+        await upsert_setting(db, "payment-methods", PAYMENT_METHOD_CATALOG)
+        print(f"CREATED payment-methods — {len(PAYMENT_METHOD_CATALOG)} entries")
     else:
-        # Reconcile to the canonical catalog: drop retired methods (imepay,
-        # connectips, fonepay) and refresh labels/icons (Khalti/IME Pay, brand
-        # icons), preserving any custom fields already stored on kept rows.
-        existing_by_id = {m.get("id"): m for m in existing}
-        reconciled = [
-            {**existing_by_id.get(m["id"], {}), **m} for m in PAYMENT_METHODS
-        ]
+        # This runs on every container start, so it must leave an admin's
+        # order, labels and on/off alone.
+        reconciled = merge_catalog(existing)
         if reconciled != existing:
             await upsert_setting(db, "payment-methods", reconciled)
             print(f"UPDATED payment-methods — {len(reconciled)} entries")

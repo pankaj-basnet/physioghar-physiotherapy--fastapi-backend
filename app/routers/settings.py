@@ -10,13 +10,20 @@ from app.models.settings import (
     DesignTokensPayload,
     PaymentMethodsPayload,
     PlatformFeePayload,
+    RefundPolicyPayload,
 )
+from app.services.activity_log import log_admin_activity
+from app.services.refund_policy import get_refund_policy, set_refund_policy
 from app.services.platform_fee import (
     get_platform_fee_percent,
     set_platform_fee_percent,
 )
-from app.services.payment_methods import PAYMENT_METHODS_KEY
-from app.services.payments import all_gateways, is_payable_method, normalize_method
+from app.services.payment_methods import (
+    PAYMENT_METHODS_KEY,
+    load_payment_methods,
+    prepare_method_list,
+)
+from app.services.payments import all_gateways, is_payable_method
 from app.services.settings import get_setting, upsert_setting
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
@@ -118,17 +125,27 @@ async def read_payment_gateways(
 @router.put("/payment-methods")
 async def write_payment_methods(
     body: PaymentMethodsPayload,
-    _admin=Depends(get_admin_user),
+    admin=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    ids = [normalize_method(m.id) for m in body.methods]
-    if len(ids) != len(set(ids)):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Each payment method can appear only once.",
+    try:
+        data = prepare_method_list(
+            [m.model_dump() for m in body.methods],
+            await load_payment_methods(db),
         )
-    data = [m.model_dump() for m in body.methods]
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
     await upsert_setting(db, PAYMENT_METHODS_KEY, data)
+    await log_admin_activity(
+        db,
+        admin.id,
+        "UPDATE_PAYMENT_METHODS",
+        "Setting",
+        PAYMENT_METHODS_KEY,
+        {"enabled": [m["id"] for m in data if m["enabled"]], "order": [m["id"] for m in data]},
+    )
     return {"ok": True}
 
 
@@ -148,3 +165,22 @@ async def write_platform_fee(
     db: Prisma = Depends(get_db),
 ):
     return {"percent": await set_platform_fee_percent(db, body.percent)}
+
+
+@router.get("/refund-policy")
+async def read_refund_policy(db: Prisma = Depends(get_db)):
+    """Public: patients see the rules before they book or cancel."""
+    return await get_refund_policy(db)
+
+
+@router.put("/refund-policy")
+async def write_refund_policy(
+    body: RefundPolicyPayload,
+    admin=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    saved = await set_refund_policy(db, body.model_dump())
+    await log_admin_activity(
+        db, admin.id, "UPDATE_REFUND_POLICY", "Setting", "refund-policy", saved
+    )
+    return saved

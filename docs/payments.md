@@ -105,23 +105,44 @@ clients and runs the same verification.
 Approval and execution are separate steps.
 
 ```
-Refund:   PENDING ──approve──▶ PROCESSING ──provider ok──▶ COMPLETED
-             └──deny──▶ DENIED     └──error──▶ FAILED ──retry──▶ PROCESSING
+Refund:   PENDING ──approve──▶ PROCESSING ──admin pays──▶ COMPLETED
+             │        └▶ APPROVED      └──could not send──▶ FAILED ──retry──▶ PROCESSING
+             │       (no wallet yet)
+             └──deny──▶ DENIED
 ```
 
+- Every refund is paid by hand. `REFUNDS_AUTO_EXECUTE=true` sends refunds to
+  provider APIs instead (Khalti only); it is off by default and needs the
+  provider's error handling reviewed before it is turned on.
 - `PUT /admin/refunds/{id}` with `status: "Approved"` on a refund linked to a
-  payment *starts* execution. Khalti is refunded through its API (full or
-  partial). eSewa and cash stay `PROCESSING` until an admin records the
-  refund (`POST /admin/refunds/{id}/mark-completed`) once they have made it in
-  the merchant panel or in person.
+  payment starts the payout. If the case has no wallet (cases the system or an
+  admin opened), it waits as `APPROVED` and the patient is asked through
+  `PUT /payments/refunds/{id}/payout-details`. An admin can enter them with
+  `PUT /admin/refunds/{id}/payout-details`.
+- To pay: `POST /admin/refunds/{id}/claim`, send the money, then
+  `POST /admin/refunds/{id}/mark-completed` with the reference, or
+  `/mark-failed` with a reason. `detailsWrong: true` clears the wallet and asks
+  the patient again. `/release` hands a claim back. A reference can only be used
+  once per method; only cash can go without one.
 - A refund can never exceed captured − refunded − in-flight.
-- A provider timeout leaves the refund `PROCESSING`; an admin checks the
-  merchant panel and then marks it completed or failed
-  (`/mark-failed`). `POST /admin/refunds/{id}/execute` retries a failed refund.
+- `POST /admin/refunds/{id}/execute` puts a failed refund back in the queue.
+- Payouts waiting over `REFUND_OVERDUE_AFTER_HOURS` (48) raise one admin
+  notification, from the reconcile job.
+- `GET/PUT /settings/refund-policy` holds the claim window in days, the late
+  cancellation cutoff in hours and the late refund percent. The window counts
+  from the visit's scheduled date, or the payment date when there is no visit,
+  and closes new patient claims only.
+- A patient cancelling inside the cutoff is owed that percent of the session
+  fee; the platform fee is kept. Any other cancellation is refunded in full.
 - Each execution is a `RefundTransaction`
   (`GET /admin/refunds/{id}/transactions`).
-- Cancelling or deleting a paid (non-cash) booking opens a `SYSTEM` refund
-  case for an admin to decide on.
+- Cancelling or deleting a paid booking, on any path, opens a `SYSTEM` refund
+  case for an admin to decide on and tells the patient. Cash counts only once
+  it was collected (`COMPLETED`); uncollected cash is simply cancelled.
+- Packages are paid once for all their visits. A cancelled package visit is
+  not refunded; the patient can schedule it again. An admin ends a whole
+  package with `POST /packages/purchases/{id}/cancel`: visits not started are
+  called off and a case opens for the paid share of every visit not completed.
 - Patients see their cases at `GET /payments/refunds/mine`.
 - Cases filed before refunds were linked to payments (`paymentId` null) can
   only be resolved by hand, as before.
@@ -151,17 +172,37 @@ concurrent runs are safe.
 | POST | `/payments/webhooks/stripe` | Stripe | 503 until Stripe is enabled |
 | POST | `/payments/reconcile` | Admin | |
 | GET | `/payments/refunds/mine` | Authenticated | |
+| POST | `/payments/refunds` | Patient | Claim on own captured payment inside the refund window, one open case per payment. eSewa, Khalti or Fonepay, always with a number and account name |
+| PUT | `/payments/refunds/{id}/payout-details` | Patient | Own approved case that has no wallet yet |
 | POST | `/payments` | **Admin** (was any user) | Records an off-flow payment as PENDING |
 | PUT | `/payments/{id}/status` | Admin | Within the state machine; `reason` query param |
 | GET | `/settings/payment-methods` | Public | Only payable, enabled methods |
 | GET | `/settings/payment-gateways` | Admin | Gateway status/capabilities; never credentials |
 | POST | `/admin/refunds/{id}/execute` | Admin | |
-| POST | `/admin/refunds/{id}/mark-completed` | Admin | `{"providerRefundId"?}` |
-| POST | `/admin/refunds/{id}/mark-failed` | Admin | `{"reason"?}` |
+| POST | `/admin/refunds/{id}/claim` | Admin | Takes the payout, so only one admin sends it |
+| POST | `/admin/refunds/{id}/release` | Admin | Hands a claim back |
+| PUT | `/admin/refunds/{id}/payout-details` | Admin | Enters or corrects the wallet and starts the payout |
+| POST | `/admin/refunds/{id}/mark-completed` | Admin | `{"providerRefundId", "paidVia", "paidOn"?, "proofUrl"?, "adminNote"?, "payeeNameConfirmed"}` |
+| POST | `/admin/refunds/{id}/mark-failed` | Admin | `{"reason", "detailsWrong"?}` |
+| GET / PUT | `/settings/refund-policy` | Public / Admin | Claim window, late cutoff, late refund percent |
 | GET | `/admin/refunds/{id}/transactions` | Admin | |
 
-`PaymentResponse` gained `provider`, `amountRefunded` and `paidAt`. The
-`PUT /settings/payment-methods` items accept `enabled`.
+`PaymentResponse` gained `provider`, `amountRefunded` and `paidAt`.
+
+### Managing payment methods
+
+`PUT /settings/payment-methods` (Admin → Settings) sets each method's order,
+label, icon and `enabled`. Ids must be known to the platform, and a stored
+method cannot be left out: turn it off instead. A method missing from a stored
+list cannot be booked. Every save is written to the activity log.
+
+`scripts/seed-settings.py` runs on every container start and only adds new
+catalog methods and removes retired ones (`imepay`, `connectips`), so an
+admin's choices survive a restart. Adding a gateway is still a code change:
+implement the rail, add it to the registry and, for redirect gateways, to
+`VENDORS` in the web callback route. Refund payout wallets are a separate list
+(`app/models/refund.py`), so turning a method off at checkout does not stop
+refunds to it.
 
 ## Sandbox testing
 

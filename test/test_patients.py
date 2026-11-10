@@ -1,3 +1,4 @@
+from app.config import settings
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -40,7 +41,7 @@ class TestPatientDashboard:
         assert body["completedSessions"] == 5
         assert body["upcomingSessions"] == 5
         assert body["referralCode"] == "SAHA-TEST1234"
-        assert body["referralLink"] == "https://sahayatri.np/r/SAHA-TEST1234"
+        assert body["referralLink"] == f"{settings.app_public_url}/r/SAHA-TEST1234"
         assert body["nextSession"]["therapistName"] == "Dr. Therapist"
         assert body["nextSession"]["therapistId"] == "therapist-1"
 
@@ -117,7 +118,7 @@ class TestPatientDashboard:
         assert response.status_code == 200
         body = response.json()
         assert body["referralCode"] == "SAHA-FRESH123"
-        assert body["referralLink"] == "https://sahayatri.np/r/SAHA-FRESH123"
+        assert body["referralLink"] == f"{settings.app_public_url}/r/SAHA-FRESH123"
         mock_db.user.update.assert_called_once()
 
     def test_dashboard_requires_auth(self, client):
@@ -134,7 +135,7 @@ class TestPatientReferral:
         assert response.status_code == 200
         body = response.json()
         assert body["code"] == "SAHA-TEST1234"
-        assert body["link"] == "https://sahayatri.np/r/SAHA-TEST1234"
+        assert body["link"] == f"{settings.app_public_url}/r/SAHA-TEST1234"
 
     def test_referral_generates_code(self, patient_client, mock_db):
         patient_no_ref = MOCK_PATIENT.__class__(
@@ -166,7 +167,7 @@ class TestPatientReferral:
         assert response.status_code == 200
         body = response.json()
         assert body["code"] == "SAHA-NEWCODE"
-        assert body["link"] == "https://sahayatri.np/r/SAHA-NEWCODE"
+        assert body["link"] == f"{settings.app_public_url}/r/SAHA-NEWCODE"
         mock_db.user.update.assert_called_once()
 
     def test_referral_requires_auth(self, client):

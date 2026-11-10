@@ -29,7 +29,9 @@ DEFAULT_CONFIG = {
     # bringing another therapist and Rs 500 for bringing a patient. Kept as
     # separate keys rather than one number so the therapist tier can move
     # without touching the patient one.
-    "referralAwardPatientReferrer": 500,
+    "referralAwardPatientReferrer": 250,
+    # Rupees off the referred friend's first visit, given as a voucher at signup.
+    "refereeDiscountNpr": 200,
     "referralAwardTherapistRefersTherapist": 1000,
     "referralAwardTherapistRefersPatient": 500,
     # The prototype shows one figure, the referrer's -- the referee is not

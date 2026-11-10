@@ -15,7 +15,7 @@ def user(role):
 
 class TestTiers:
     def test_a_patient_referring_a_friend_earns_the_friend_rate(self):
-        assert _referral_amount(DEFAULT_CONFIG, user("PATIENT"), user("PATIENT")) == 500
+        assert _referral_amount(DEFAULT_CONFIG, user("PATIENT"), user("PATIENT")) == 250
 
     def test_a_therapist_bringing_a_therapist_earns_the_higher_tier(self):
         assert _referral_amount(DEFAULT_CONFIG, user("THERAPIST"), user("THERAPIST")) == 1000

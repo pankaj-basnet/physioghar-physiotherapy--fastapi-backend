@@ -66,6 +66,9 @@ class NotificationType(StrEnum):
     REFUND_REQUESTED = "REFUND_REQUESTED"
     REFUND_APPROVED = "REFUND_APPROVED"
     REFUND_DENIED = "REFUND_DENIED"
+    REFUND_DETAILS_NEEDED = "REFUND_DETAILS_NEEDED"
+    REFUND_COMPLETED = "REFUND_COMPLETED"
+    REFUND_DELAYED = "REFUND_DELAYED"
 
     # -- Therapist lifecycle --
     APPLICATION_APPROVED = "APPLICATION_APPROVED"
@@ -141,6 +144,9 @@ _PAYMENTS = (
     NotificationType.REFUND_REQUESTED,
     NotificationType.REFUND_APPROVED,
     NotificationType.REFUND_DENIED,
+    NotificationType.REFUND_DETAILS_NEEDED,
+    NotificationType.REFUND_COMPLETED,
+    NotificationType.REFUND_DELAYED,
 )
 _ACCOUNT = (
     NotificationType.APPLICATION_APPROVED,
@@ -916,6 +922,73 @@ async def notify_refund_decided(
         values={"amount": _npr(amount), "reason_note": _reason_note(deny_reason)},
         ref_type=RefType.REFUND,
         ref_id=refund_id,
+    )
+
+
+async def notify_refund_details_needed(
+    db: Prisma, refund_id: str, *, patient_user_id: str, amount
+) -> None:
+    """We need the patient's wallet. Sent again each time it is needed: the
+    first details may have turned out to be wrong."""
+    await _announce(
+        db,
+        patient_user_id,
+        type=NotificationType.REFUND_DETAILS_NEEDED,
+        audience=Audience.PATIENT,
+        values={"amount": _npr(amount)},
+        ref_type=RefType.REFUND,
+        ref_id=refund_id,
+        once=False,
+    )
+
+
+_PAYOUT_LABELS = {
+    "ESEWA": "eSewa",
+    "KHALTI": "Khalti",
+    "FONEPAY": "Fonepay",
+    "CASH": "cash",
+    "BANK": "bank transfer",
+}
+
+
+async def notify_refund_completed(
+    db: Prisma,
+    refund_id: str,
+    *,
+    patient_user_id: str,
+    amount,
+    paid_via: str | None = None,
+    reference: str | None = None,
+) -> None:
+    """The money has been sent, with the reference to trace it by."""
+    await _announce(
+        db,
+        patient_user_id,
+        type=NotificationType.REFUND_COMPLETED,
+        audience=Audience.PATIENT,
+        values={
+            "amount": _npr(amount),
+            "method": _PAYOUT_LABELS.get(paid_via or "", paid_via or "your wallet"),
+            "reference_note": f"Reference: {reference}." if reference else "",
+        },
+        ref_type=RefType.REFUND,
+        ref_id=refund_id,
+    )
+
+
+async def notify_refund_delayed(
+    db: Prisma, refund_id: str, *, patient_user_id: str, amount
+) -> None:
+    """A payout could not be sent. Can happen more than once on a case."""
+    await _announce(
+        db,
+        patient_user_id,
+        type=NotificationType.REFUND_DELAYED,
+        audience=Audience.PATIENT,
+        values={"amount": _npr(amount)},
+        ref_type=RefType.REFUND,
+        ref_id=refund_id,
+        once=False,
     )
 
 

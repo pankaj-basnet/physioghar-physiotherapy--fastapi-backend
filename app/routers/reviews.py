@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from prisma import Prisma
+
+from app.services.rewards import award_review_bonus
 from prisma.enums import Role
 
 from app import (
@@ -100,6 +102,10 @@ async def submit_review(
         },
     )
     await recompute_therapist_rating(db, session.therapistId)
+    therapist = await db.therapist.find_unique(where={"id": session.therapistId})
+    await award_review_bonus(
+        db, current_user.id, review.id, getattr(therapist, "name", None) or "your therapist"
+    )
     return ReviewResponse.model_validate(review)
 
 

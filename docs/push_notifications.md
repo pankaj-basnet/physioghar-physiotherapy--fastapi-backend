@@ -155,6 +155,9 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `PAYMENT_RECEIVED` | PATIENT | `{method}`, `{amount}`, `{visit_details}` |
 | `REFUND_REQUESTED` | PATIENT | `{amount}`, `{booking_suffix}` |
 | `REFUND_APPROVED` | PATIENT | `{amount}` |
+| `REFUND_DETAILS_NEEDED` | PATIENT | `{amount}` |
+| `REFUND_COMPLETED` | PATIENT | `{amount}`, `{method}`, `{reference_note}` |
+| `REFUND_DELAYED` | PATIENT | `{amount}` |
 | `REFUND_DENIED` | PATIENT | `{amount}`, `{reason_note}` |
 | `APPLICATION_APPROVED` | THERAPIST | `{your}` |
 | `APPLICATION_REJECTED` | THERAPIST | `{your}`, `{reason_note}` |

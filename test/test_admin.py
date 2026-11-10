@@ -481,6 +481,29 @@ class TestAdminBookings:
         captured_kwargs = mock_db.session.find_many.call_args.kwargs
         assert captured_kwargs["where"]["patientId"] == "patient-1"
 
+    def test_list_bookings_allows_missing_phone_numbers(self, admin_client, mock_db):
+        """Phone is optional (Google sign-ups have none); it must not 500 the list."""
+        from types import SimpleNamespace
+
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(
+                **{
+                    **{k: getattr(MOCK_SESSION, k) for k in ("id", "patientId", "therapistId", "date", "time", "type", "status", "address", "fee", "notes", "createdAt", "updatedAt")},
+                    "patient": SimpleNamespace(id="patient-1", name="John Doe", phone=None),
+                    "therapist": SimpleNamespace(id="therapist-1", name="Dr. Jane Smith", userId="user-2"),
+                }
+            )
+        ]
+        mock_db.session.count.return_value = 1
+        mock_db.user.find_unique.return_value = SimpleNamespace(name="Dr. Jane Smith", phone=None)
+
+        response = admin_client.get("/api/v1/admin/bookings")
+
+        assert response.status_code == 200
+        item = response.json()["items"][0]
+        assert item["patientPhone"] == ""
+        assert item["therapistPhone"] == ""
+
     def test_bookings_forbidden_for_non_admin(self, patient_client):
         response = patient_client.get("/api/v1/admin/bookings")
         assert response.status_code == 403

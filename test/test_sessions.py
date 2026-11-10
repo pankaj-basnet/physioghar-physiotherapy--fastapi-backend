@@ -398,7 +398,9 @@ class TestASlotSurvivesItsDeadSessions:
 
         from app.services.session import create_session
 
-        mock_db.therapist.find_unique.return_value = None
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(
+            id="therapist-1", listingType="BOOKABLE"
+        )
         # The service's own check says the slot is free...
         mock_db.session.count.return_value = 0
         mock_db.session.find_many.return_value = []

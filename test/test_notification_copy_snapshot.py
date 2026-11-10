@@ -123,6 +123,24 @@ async def _refund_decided(db, decision, deny_reason=None):
     )
 
 
+async def _refund_details_needed(db):
+    await events.notify_refund_details_needed(
+        db, "refund-1", patient_user_id=PATIENT_USER_ID, amount=1500
+    )
+
+
+async def _refund_completed(db, **kwargs):
+    await events.notify_refund_completed(
+        db, "refund-1", patient_user_id=PATIENT_USER_ID, amount=1500, **kwargs
+    )
+
+
+async def _refund_delayed(db):
+    await events.notify_refund_delayed(
+        db, "refund-1", patient_user_id=PATIENT_USER_ID, amount=1500
+    )
+
+
 async def _application(db, **kwargs):
     await events.notify_application_decided(
         db, user_id=THERAPIST_USER_ID, therapist_id="therapist-1", **kwargs
@@ -222,6 +240,13 @@ SCENARIOS = {
     "refund_opened_with_booking": ({}, lambda db: _refund_opened(db, booking_id="session-1")),
     "refund_opened_without_booking": ({}, lambda db: _refund_opened(db)),
     "refund_approved": ({}, lambda db: _refund_decided(db, "APPROVED")),
+    "refund_details_needed": ({}, _refund_details_needed),
+    "refund_completed_with_reference": (
+        {},
+        lambda db: _refund_completed(db, paid_via="KHALTI", reference="0AB12CD"),
+    ),
+    "refund_completed_in_cash": ({}, lambda db: _refund_completed(db, paid_via="CASH")),
+    "refund_delayed": ({}, _refund_delayed),
     "refund_denied_with_reason": (
         {},
         lambda db: _refund_decided(db, "DENIED", "The session was attended"),
