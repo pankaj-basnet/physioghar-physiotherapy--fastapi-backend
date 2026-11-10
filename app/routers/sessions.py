@@ -345,6 +345,12 @@ async def book_session(
                 "familyMemberId": data.familyMemberId,
                 "notes": data.notes,
                 "healthCondition": data.healthCondition,
+                "bookingFor": data.bookingFor,
+                "hasPrescription": data.hasPrescription,
+                "prescriptionUrl": data.prescriptionUrl,
+                "recipientName": data.recipientName,
+                "recipientPhone": data.recipientPhone,
+                "recipientAddress": data.recipientAddress,
             },
         )
     except ValueError as e:

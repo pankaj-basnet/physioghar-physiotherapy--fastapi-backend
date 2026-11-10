@@ -10,6 +10,23 @@ from app.services.photo_policy import is_real_booking, patient_photo_links
 logger = logging.getLogger(__name__)
 
 
+RECIPIENT_FIELDS = {
+    "recipient_name": "recipient_name",
+    "recipient_phone": "recipient_phone",
+    "recipient_address": "recipient_address",
+    "recipient_latitude": "recipient_latitude",
+    "recipient_longitude": "recipient_longitude",
+}
+
+REQUIRED_RECIPIENT_FIELDS = ("recipient_name", "recipient_phone", "recipient_address")
+
+### Helper funcation
+
+# def _pick(data: dict, camel: str, snake: str):
+#     """Read a field sent as camelCase or snake_case."""
+#     value = data.get(camel)
+#     return value if value is not None else data.get(snake)
+
 def _enrich_session(s, payment=None):
     if s is None:
         return {"id": "", "therapistName": "", "patientName": "", "patientPhone": ""}
@@ -174,6 +191,8 @@ def _starts_in_past(date_value, time_str: str) -> bool:
     return slot_is_past(date_key, time_str)
 
 
+
+
 async def create_session(db: Prisma, data: dict):
     therapist_id = data.get("therapistId")
     if not therapist_id:
@@ -217,7 +236,44 @@ async def create_session(db: Prisma, data: dict):
         "fee": data["fee"],
         "notes": data.get("notes"),
         "healthCondition": data.get("healthCondition"),
+        
     }
+    ### ---- Booking logic ----
+    bookingFor = data.get("bookingFor")
+    if bookingFor not in ("SELF", "OTHER"):
+        raise ValueError("Invalid bookingFor value")
+
+    create_data["bookingFor"] = bookingFor
+
+    recipient = {}
+    for key, value in RECIPIENT_FIELDS.items():
+        recipient[key] = data.get(key) or data.get(value)
+
+    if bookingFor == "OTHER":
+        missing = [
+            k for k in REQUIRED_RECIPIENT_FIELDS
+            if not recipient.get(k) or not str(recipient[k]).strip()
+        ]
+        if missing:
+            raise ValueError(
+                "Recipient details required when booking for someone else: "
+                + ", ".join(missing)
+            )
+        # Recipient latitude/longitude stay optional.
+        create_data.update({k: v for k, v in recipient.items() if v is not None})
+    # SELF: recipient fields are deliberately NOT copied into create_data,
+    # even if the client sent them, so stale form data can't leak into the row.
+
+    ## ------------------ prescription ----------------------
+
+    hasPrescription = data.get("hasPrescription")
+    if hasPrescription is not None:
+        create_data["hasPrescription"] = hasPrescription
+
+    prescriptionUrl = data.get("prescriptionUrl")
+    if prescriptionUrl is not None:
+        create_data["prescriptionUrl"] = prescriptionUrl
+
     # A clinic visit happens at the clinic, so a pinned home point on one would
     # only send the therapist to the wrong place.
     if create_data["type"] == "HOME_VISIT":

@@ -2,6 +2,12 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from app.models.visit_location import VisitLocation
+from enum import Enum
+
+
+class BookingFor(str, Enum):
+    SELF = "SELF"
+    OTHER = "OTHER"
 
 
 class PaymentCreate(BaseModel):
@@ -52,6 +58,15 @@ class BookingPaymentRequest(VisitLocation):
     fee: float = Field(ge=0, le=1000000)
     notes: str | None = Field(default=None, max_length=2000)
     healthCondition: str | None = Field(default=None, max_length=2000)
+    bookingFor :BookingFor = Field(...)
+    hasPrescription: bool = Field(default=False)
+    prescriptionUrl: str | None = None
+    recipientName: str | None = None
+    recipientPhone: str | None = None
+    recipientAddress: str | None = None
+    recipientLatitude: float | None = None
+    recipientLongitude: float | None = None
+
     familyMemberId: str | None = Field(default=None, max_length=64)
     currency: str = Field(default="NPR", max_length=8)
     paymentMethod: str = Field(default="CASH", max_length=32)
@@ -86,6 +101,15 @@ class SessionPaymentResponse(BaseModel):
     landmark: str | None = None
     fee: float
     notes: str | None = None
+    healthCondition: str | None = Field(default=None, max_length=2000)
+    bookingFor :BookingFor = Field(...)
+    hasPrescription: bool = Field(default=False)
+    prescriptionUrl: str | None = None
+    recipientName: str | None = None
+    recipientPhone: str | None = None
+    recipientAddress: str | None = None
+    recipientLatitude: float | None = None
+    recipientLongitude: float | None = None
     createdAt: datetime
     updatedAt: datetime
 
