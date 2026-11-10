@@ -2,10 +2,11 @@ from typing import TypedDict
 
 from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jwt import PyJWTError
 from prisma import Prisma
 
-from app import get_db, settings
+from app import get_db
+from app.tokens import decode_access_token
 
 
 class PaginationParams(TypedDict):
@@ -48,20 +49,14 @@ async def get_current_user(
 ):
     token = credentials.credentials
     try:
-        payload = jwt.decode(
-            token,
-            settings.secret_key,
-            algorithms=[settings.algorithm],
-            issuer=settings.jwt_issuer,
-            audience=settings.jwt_audience,
-        )
+        payload = decode_access_token(token)
         user_id: str = payload.get("sub")
         if user_id is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token",
             )
-    except JWTError:
+    except PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
@@ -90,20 +85,14 @@ async def get_current_user_lenient(
     Used for /auth/me so the auth context can load the user during onboarding."""
     token = credentials.credentials
     try:
-        payload = jwt.decode(
-            token,
-            settings.secret_key,
-            algorithms=[settings.algorithm],
-            issuer=settings.jwt_issuer,
-            audience=settings.jwt_audience,
-        )
+        payload = decode_access_token(token)
         user_id: str = payload.get("sub")
         if user_id is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token",
             )
-    except JWTError:
+    except PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
@@ -132,17 +121,11 @@ async def get_optional_user(
         return None
     token = credentials.credentials
     try:
-        payload = jwt.decode(
-            token,
-            settings.secret_key,
-            algorithms=[settings.algorithm],
-            issuer=settings.jwt_issuer,
-            audience=settings.jwt_audience,
-        )
+        payload = decode_access_token(token)
         user_id: str = payload.get("sub")
         if user_id is None:
             return None
-    except JWTError:
+    except PyJWTError:
         return None
 
     user = await db.user.find_unique(where={"id": user_id})
@@ -163,20 +146,14 @@ async def get_therapist_user(
     so they can complete their onboarding application."""
     token = credentials.credentials
     try:
-        payload = jwt.decode(
-            token,
-            settings.secret_key,
-            algorithms=[settings.algorithm],
-            issuer=settings.jwt_issuer,
-            audience=settings.jwt_audience,
-        )
+        payload = decode_access_token(token)
         user_id: str = payload.get("sub")
         if user_id is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token",
             )
-    except JWTError:
+    except PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from jose import JWTError
+from jwt import PyJWTError
 from prisma.errors import PrismaError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -52,8 +52,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             errors.append({"field": loc, "message": msg})
         return _error_response(422, "Validation error", errors=errors)
 
-    @app.exception_handler(JWTError)
-    async def jwt_exception_handler(request: Request, exc: JWTError) -> JSONResponse:
+    @app.exception_handler(PyJWTError)
+    async def jwt_exception_handler(request: Request, exc: PyJWTError) -> JSONResponse:
         return _error_response(401, "Invalid or expired token")
 
     @app.exception_handler(PrismaError)

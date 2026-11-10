@@ -28,7 +28,6 @@ from app.upload_utils import (
     validate_upload_file,
     write_upload_file,
 )
-from jose import JWTError, jwt
 
 router = APIRouter(prefix="/uploads", tags=["Uploads"])
 

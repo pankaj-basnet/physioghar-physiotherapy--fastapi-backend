@@ -137,10 +137,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         auth_header = request.headers.get("authorization", "")
         if auth_header.startswith("Bearer "):
             try:
-                from jose import jwt
+                from app.tokens import decode_access_token
 
                 token = auth_header[7:]
-                payload = jwt.decode(token, options={"verify_signature": False})
+                payload = decode_access_token(token)
                 user_id = payload.get("sub")
                 if user_id:
                     return f"user:{user_id}"
