@@ -174,7 +174,9 @@ class TestSummary:
             "therapistId": "therapist-1",
             "status": "COMPLETED",
         }
-        assert mock_db.payment.find_many.call_args.kwargs["where"]["sessionId"] == {"in": ["s1"]}
+        assert mock_db.payment.find_many.call_args.kwargs["where"]["OR"] == [
+            {"sessionId": {"in": ["s1"]}}
+        ]
         assert mock_db.payoutrequest.find_many.call_args.kwargs["where"] == {"therapistId": "therapist-1"}
 
     def test_no_session_means_no_payment_query(self, therapist_client, mock_db):

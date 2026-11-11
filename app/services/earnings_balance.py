@@ -13,6 +13,11 @@ therapist earns the session fee: the platform fee is on top of it and a
 discount is the platform's cost, so neither changes the share. A partial refund
 takes the same fraction off the fee.
 
+A package is paid once, up front, by one payment that belongs to the purchase
+and to no single visit. Each completed visit of an online-paid package earns its
+own fee. Cancelling a package refunds only the visits not yet done, so that
+refund never reduces a completed visit's share.
+
 Known gap: a refund after money was withdrawn can push `total_earned` below
 `withdrawn`. `available` clamps at zero; nothing claws the difference back.
 """
@@ -74,15 +79,16 @@ def _pays_the_therapist(payment) -> bool:
     )
 
 
-def _latest_online_payments(payments) -> dict[str, object]:
-    """The payment that stands for each session: the latest-paid qualifying one."""
+def _latest_online_payments(payments, key) -> dict[str, object]:
+    """The qualifying payment per `key(payment)`: the latest-paid one."""
     chosen: dict[str, object] = {}
     for payment in payments:
-        if not payment.sessionId or not _pays_the_therapist(payment):
+        owner = key(payment)
+        if not owner or not _pays_the_therapist(payment):
             continue
-        current = chosen.get(payment.sessionId)
+        current = chosen.get(owner)
         if current is None or _paid_at_key(payment) > _paid_at_key(current):
-            chosen[payment.sessionId] = payment
+            chosen[owner] = payment
     return chosen
 
 
@@ -91,8 +97,14 @@ def _paid_at_key(payment) -> datetime:
 
 
 def _share(session, payment) -> Decimal:
-    """The therapist's part of one session: the fee less the refunded fraction."""
+    """The therapist's part of one session: the fee less the refunded fraction.
+
+    A package payment covers many visits, so its refunds say nothing about this
+    one and the fee stands.
+    """
     fee = _quantize(_money(session.fee))
+    if payment.sessionId != session.id:
+        return fee
     paid = _money(payment.amount)
     refunded = _money(payment.amountRefunded or 0)
     if paid <= 0 or refunded <= 0:
@@ -108,11 +120,17 @@ def _visit_end(session) -> datetime:
 
 def earned_sessions(sessions, payments, now: datetime, hold_days: int) -> list[EarnedSession]:
     """Every completed session that earns the therapist money, in input order."""
-    payment_of = _latest_online_payments(payments)
+    payment_of = _latest_online_payments(payments, lambda p: p.sessionId)
+    package_payment_of = _latest_online_payments(
+        payments, lambda p: getattr(p, "packagePurchaseId", None)
+    )
     release_line = to_nepal(now) - timedelta(days=hold_days)
     earned = []
     for session in sessions:
         payment = payment_of.get(session.id)
+        package = getattr(session, "packagePurchaseId", None)
+        if payment is None and package:
+            payment = package_payment_of.get(package)
         if session.status != "COMPLETED" or payment is None:
             continue
         ended = _visit_end(session)

@@ -20,6 +20,17 @@ from app.services.payout_accounts import account_label, lock_therapist_payouts
 _PAYING_STATUSES = ["COMPLETED", "REFUND_PENDING", "PARTIALLY_REFUNDED"]
 
 
+async def _paying_payments(db: Prisma, sessions) -> list:
+    """Payments that paid for these visits: one per visit, or one per package."""
+    lookups = [{"sessionId": {"in": [s.id for s in sessions]}}]
+    packages = sorted({s.packagePurchaseId for s in sessions if getattr(s, "packagePurchaseId", None)})
+    if packages:
+        lookups.append({"packagePurchaseId": {"in": packages}})
+    return await db.payment.find_many(
+        where={"OR": lookups, "status": {"in": _PAYING_STATUSES}}
+    )
+
+
 async def load_earnings(
     db: Prisma, therapist_id: str, now: datetime | None = None
 ) -> tuple[EarningsBalance, list]:
@@ -28,16 +39,7 @@ async def load_earnings(
     sessions = await db.session.find_many(
         where={"therapistId": therapist_id, "status": "COMPLETED"}
     )
-    payments = (
-        await db.payment.find_many(
-            where={
-                "sessionId": {"in": [s.id for s in sessions]},
-                "status": {"in": _PAYING_STATUSES},
-            }
-        )
-        if sessions
-        else []
-    )
+    payments = await _paying_payments(db, sessions) if sessions else []
     requests = await db.payoutrequest.find_many(
         where={"therapistId": therapist_id},
         order=[{"requestedAt": "desc"}, {"id": "desc"}],

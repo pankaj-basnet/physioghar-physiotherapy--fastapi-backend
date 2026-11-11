@@ -8,13 +8,21 @@ NOW = datetime(2026, 11, 20, 6, 0, tzinfo=UTC)
 HOLD = 7
 
 
-def session(sid="s1", fee=1500.0, ended_at=NOW - timedelta(days=10), date=None, status="COMPLETED"):
+def session(
+    sid="s1",
+    fee=1500.0,
+    ended_at=NOW - timedelta(days=10),
+    date=None,
+    status="COMPLETED",
+    package=None,
+):
     return SimpleNamespace(
         id=sid,
         fee=fee,
         endedAt=ended_at,
         date=date or datetime(2026, 11, 1),
         status=status,
+        packagePurchaseId=package,
     )
 
 
@@ -26,8 +34,10 @@ def payment(
     amount="1500.00",
     refunded="0",
     paid_at=NOW - timedelta(days=10),
+    package=None,
 ):
     return SimpleNamespace(
+        packagePurchaseId=package,
         sessionId=sid,
         status=status,
         method=method,
@@ -291,3 +301,40 @@ class TestEarnedSessions:
             ("a", Decimal("1000.00"), True),
             ("b", Decimal("500.00"), False),
         ]
+
+
+class TestPackageVisits:
+    """A package is paid once, up front; each completed visit earns its own fee."""
+
+    def test_a_visit_of_an_online_paid_package_earns_its_fee(self):
+        visits = [session("v1", package="pk1"), session("v2", package="pk1")]
+        paid = payment(sid=None, package="pk1", amount="3100.00")
+        result = balance(visits, [paid])
+        assert result.total_earned == Decimal("3000.00")
+
+    def test_a_cash_package_is_excluded(self):
+        paid = payment(sid=None, package="pk1", method="CASH", provider=None)
+        assert balance([session("v1", package="pk1")], [paid]).total_earned == 0
+
+    def test_unsettled_or_fully_refunded_package_payments_are_excluded(self):
+        for status in ("PENDING", "FAILED", "CANCELLED", "REFUNDED"):
+            paid = payment(sid=None, package="pk1", status=status)
+            assert balance([session("v1", package="pk1")], [paid]).total_earned == 0, status
+
+    def test_the_refund_of_unused_visits_does_not_take_from_a_completed_one(self):
+        # 4 visits paid 6000; 2 unused were refunded 3000; the 2 done keep their fee.
+        done = [session("v1", package="pk1"), session("v2", package="pk1")]
+        paid = payment(
+            sid=None, package="pk1", status="PARTIALLY_REFUNDED", amount="6000.00", refunded="3000.00"
+        )
+        assert balance(done, [paid]).total_earned == Decimal("3000.00")
+
+    def test_another_purchase_payment_is_ignored(self):
+        paid = payment(sid=None, package="other")
+        assert balance([session("v1", package="pk1")], [paid]).total_earned == 0
+
+    def test_a_visit_still_on_hold_is_held_like_any_other(self):
+        fresh = session("v1", package="pk1", ended_at=NOW - timedelta(days=2))
+        result = balance([fresh], [payment(sid=None, package="pk1")])
+        assert result.total_earned == 0
+        assert result.on_hold == Decimal("1500.00")

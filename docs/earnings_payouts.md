@@ -14,6 +14,12 @@ Computed on the fly from sessions, payments and payout requests; nothing is cach
   `PARTIALLY_REFUNDED`. `REFUNDED`, `PENDING`, `FAILED`, `CANCELLED`, cash and
   manual never count. A session counts once; with several qualifying payments the
   one with the latest `paidAt` stands for it.
+- **Package visits:** a package is paid once, up front, by one `Payment` that
+  belongs to the `PackagePurchase` (`Payment.packagePurchaseId`) and to no single
+  visit. A completed visit with a `packagePurchaseId` counts when that payment
+  qualifies by the same rules, and earns its own `fee` (the purchase price over
+  its visits). Cancelling a package refunds only the visits not yet done, so
+  `amountRefunded` on a package payment never reduces a completed visit.
 - **Earned amount:** the session `fee` (a Float, converted through its text and
   rounded to 2 decimals). The platform fee is added on top of the fee and a
   discount is the platform's cost, so neither changes the therapist's share. A
