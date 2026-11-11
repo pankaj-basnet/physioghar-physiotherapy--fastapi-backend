@@ -27,6 +27,7 @@ from app.routers import (
     cart_router,
     coverage_router,
     earnings_router,
+    packages_router,
     patients_router,
     payments_router,
     payout_accounts_router,
@@ -75,6 +76,7 @@ _test_app.include_router(settings_router, prefix="/api/v1")
 _test_app.include_router(admin_extras_router, prefix="/api/v1")
 _test_app.include_router(admin_notification_templates_router, prefix="/api/v1")
 _test_app.include_router(admin_payouts_router, prefix="/api/v1")
+_test_app.include_router(packages_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")
@@ -202,6 +204,7 @@ MOCK_PAYMENT = SimpleNamespace(
 MOCK_REPORT = SimpleNamespace(
     id="report-1",
     patientId="patient-1",
+    therapistId="therapist-1",
     sessionId=None,
     title="Test Report",
     content="Report content",
@@ -258,7 +261,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "payoutaccount", "payoutrequest"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher"]
 METHODS = [
     "find_unique",
     "find_many",

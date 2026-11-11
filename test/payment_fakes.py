@@ -54,6 +54,7 @@ _UNIQUE = {
     "payment": [("provider", "providerTxnId"), ("userId", "idempotencyKey")],
     "paymentevent": [("provider", "eventId")],
     "paymentattempt": [("requestRef",), ("paymentId", "attemptNo")],
+    "refundtransaction": [("paidVia", "providerRefundId")],
 }
 
 
@@ -173,6 +174,19 @@ class FakeTable:
         return self.rows.pop(where["id"], None)
 
 
+class _FakeTransaction:
+    """`async with db.tx() as tx`, which here is the database itself."""
+
+    def __init__(self, db):
+        self.db = db
+
+    async def __aenter__(self):
+        return self.db
+
+    async def __aexit__(self, *_exc):
+        return False
+
+
 class FakeDB:
     TABLES = (
         "payment", "paymentattempt", "paymentevent", "paymentauditlog", "refund",
@@ -183,6 +197,9 @@ class FakeDB:
     def __init__(self):
         for name in self.TABLES:
             setattr(self, name, FakeTable(name))
+
+    def tx(self):
+        return _FakeTransaction(self)
 
     def statuses(self, payment_id: str) -> list[tuple[str, str, str]]:
         """The audit trail of a payment as (from, to, source)."""

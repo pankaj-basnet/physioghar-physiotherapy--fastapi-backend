@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from prisma import Prisma
+
+from app.services.rewards import award_review_bonus
 from prisma.enums import Role
 from prisma.errors import UniqueViolationError
 
@@ -107,6 +109,10 @@ async def submit_review(
         # Another request reviewed the same session between the check and here.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=ALREADY_REVIEWED)
     await recompute_therapist_rating(db, session.therapistId)
+    therapist = await db.therapist.find_unique(where={"id": session.therapistId})
+    await award_review_bonus(
+        db, current_user.id, review.id, getattr(therapist, "name", None) or "your therapist"
+    )
     return review_response(review)
 
 

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import secrets
 import string
 
-from jose import jwt
+import jwt
 from passlib.context import CryptContext
 from prisma import Prisma
 

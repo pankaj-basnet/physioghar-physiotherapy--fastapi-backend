@@ -359,8 +359,38 @@ _DEFS: tuple[TemplateDef, ...] = (
         "A refund was approved.",
         (AMOUNT,),
         "Refund approved",
-        "Your refund of {amount} is approved. It will reach your original "
-        "payment method within a few working days.",
+        "Your refund of {amount} is approved. We will send it within a few "
+        "working days and let you know when it is done.",
+    ),
+    TemplateDef(
+        _N.REFUND_DETAILS_NEEDED,
+        _P,
+        "A refund is approved but we need to know which wallet to send it to.",
+        (AMOUNT,),
+        "Tell us where to send your refund",
+        "Your refund of {amount} is approved. Please add your eSewa, Khalti or "
+        "Fonepay number so we can send it.",
+    ),
+    TemplateDef(
+        _N.REFUND_COMPLETED,
+        _P,
+        "An admin has sent the refund. `reference_note` is empty for cash.",
+        (
+            AMOUNT,
+            Placeholder("method", "eSewa"),
+            Placeholder("reference_note", "Reference: 0AB12CD."),
+        ),
+        "Refund sent",
+        "We have sent your refund of {amount} through {method}. {reference_note}",
+    ),
+    TemplateDef(
+        _N.REFUND_DELAYED,
+        _P,
+        "An admin could not send the refund and will try again.",
+        (AMOUNT,),
+        "Your refund is delayed",
+        "We could not send your refund of {amount} yet. Our team will try again "
+        "and keep you updated.",
     ),
     TemplateDef(
         _N.REFUND_DENIED,

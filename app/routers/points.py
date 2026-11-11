@@ -1,6 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from prisma import Prisma
 
+from app.config import settings
+from app.models.points import RewardCatalogPayload
+from app.services import rewards
+
 from app import (
     ApplyPointsRequest,
     ApplyPointsResponse,
@@ -116,7 +120,7 @@ async def my_referrals(
 
     return ReferralSummaryResponse(
         code=code,
-        link="https://sahayatri.np/r/{}".format(code),
+        link="{}/r/{}".format(settings.app_public_url.rstrip("/"), code),
         awardPoints=headline,
         totalEarned=total_earned,
         referrals=entries,
@@ -198,3 +202,66 @@ async def write_config(
     db: Prisma = Depends(get_db),
 ):
     return await save_config(db, data.model_dump(exclude_unset=True))
+
+
+# -- Rewards catalogue and vouchers -----------------------------------------
+
+
+def _voucher_payload(voucher) -> dict:
+    return {
+        "id": voucher.id,
+        "code": voucher.code,
+        "rewardId": voucher.rewardId,
+        "title": voucher.title,
+        "scope": voucher.scope,
+        "kind": voucher.kind,
+        "value": voucher.value,
+        "expiresAt": voucher.expiresAt,
+    }
+
+
+@router.get("/rewards")
+async def list_rewards(
+    _user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """What points can buy. A reward switched off is not listed."""
+    catalog = await rewards.get_catalog(db)
+    return {"rewards": [r for r in catalog if r.get("enabled", True)]}
+
+
+@router.post("/rewards/{reward_id}/redeem", status_code=status.HTTP_201_CREATED)
+async def redeem_reward(
+    reward_id: str,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    voucher, balance, error = await rewards.redeem_reward(db, current_user.id, reward_id)
+    if error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
+    return {"voucher": _voucher_payload(voucher), "balance": balance}
+
+
+@router.get("/me/vouchers")
+async def my_vouchers(
+    scope: str | None = None,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    vouchers = await rewards.list_vouchers(db, current_user.id, scope)
+    return {"vouchers": [_voucher_payload(v) for v in vouchers]}
+
+
+@router.get("/admin/rewards")
+async def read_rewards_catalog(_admin=Depends(get_admin_user), db: Prisma = Depends(get_db)):
+    return {"rewards": await rewards.get_catalog(db)}
+
+
+@router.put("/admin/rewards")
+async def write_rewards_catalog(
+    body: RewardCatalogPayload,
+    _admin=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    items = [item.model_dump() for item in body.rewards]
+    return {"rewards": await rewards.save_catalog(db, items)}

@@ -22,6 +22,7 @@ class SessionUpdate(BaseModel):
     time: str | None = Field(default=None, max_length=10)
     notes: str | None = Field(default=None, max_length=2000)
     healthCondition: str | None = Field(default=None, max_length=2000)
+    cancellationReason: str | None = Field(default=None, max_length=32)
 
 
 class MyReview(BaseModel):
@@ -64,6 +65,12 @@ class SessionResponse(BaseModel):
     fee: float
     notes: str | None = None
     healthCondition: str | None = None
+    # Links to the file through the prescription route, which does its own
+    # access check; the link alone grants nothing.
+    prescriptionUrl: str | None = None
+    prescriptionFileName: str | None = None
+    careRecipientName: str | None = None
+    careRecipientPhone: str | None = None
     # The visit's timer. `startedAt`/`endedAt` are UTC instants (render them in
     # Nepal time); `durationMinutes` is the actual length once it has ended.
     # `plannedMinutes` is the booked slot length snapshotted at start, shown as

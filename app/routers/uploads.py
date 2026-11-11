@@ -8,7 +8,12 @@ from prisma.enums import Role
 
 from app import get_current_user, get_db, get_optional_user, settings
 from app.database import db
-from app.services.photo_policy import HIDDEN_STATUSES
+from app.services.photo_policy import HIDDEN_STATUSES, is_real_booking
+from app.services.prescriptions import (
+    ALLOWED_PRESCRIPTION_EXTENSIONS,
+    MAX_PRESCRIPTION_SIZE,
+    prescription_url,
+)
 from app.media import (
     InvalidImage,
     is_photo_url,
@@ -23,7 +28,6 @@ from app.upload_utils import (
     validate_upload_file,
     write_upload_file,
 )
-from jose import JWTError, jwt
 
 router = APIRouter(prefix="/uploads", tags=["Uploads"])
 
@@ -33,6 +37,8 @@ THERAPISTS_ROOT = UPLOAD_ROOT / "Therapists"
 PATIENTS_ROOT = UPLOAD_ROOT / "Patients"
 APPLICATIONS_ROOT = UPLOAD_ROOT / "TherapistApplications"
 EVIDENCE_ROOT = UPLOAD_ROOT / "ComplaintEvidence"
+PRESCRIPTIONS_ROOT = UPLOAD_ROOT / "Prescriptions"
+MAX_PRESCRIPTIONS_PER_PATIENT = 100
 
 ALLOWED_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 
@@ -735,4 +741,79 @@ async def serve_evidence_file(
     elif current_user.role != Role.ADMIN:
         raise HTTPException(status_code=403, detail="Access denied")
 
+    return serve_upload_response(file_path, filename)
+
+
+# ---------------------------------------------------------------------------
+# Prescriptions attached while booking a visit
+# ---------------------------------------------------------------------------
+
+@router.post("/prescriptions")
+async def upload_prescription(
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+):
+    """Store a patient's prescription and return the link to book with."""
+    if current_user.role != Role.PATIENT:
+        raise HTTPException(status_code=403, detail="Only patients can upload prescriptions")
+
+    name = file.filename or "prescription"
+    if Path(name).suffix.lower() not in ALLOWED_PRESCRIPTION_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Please upload a JPG, PNG or PDF file")
+    content = await file.read()
+    if len(content) > MAX_PRESCRIPTION_SIZE:
+        raise HTTPException(status_code=413, detail="The file must be 5 MB or smaller")
+    ext, content = validate_upload_file(name, content)
+
+    owner_id = _sanitize_id(current_user.id)
+    directory = PRESCRIPTIONS_ROOT / owner_id
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if sum(1 for _ in directory.iterdir()) >= MAX_PRESCRIPTIONS_PER_PATIENT:
+        raise HTTPException(status_code=429, detail="Too many prescriptions uploaded")
+
+    filename = f"{uuid.uuid4().hex}{ext}"
+    write_upload_file(directory / filename, content)
+    return {
+        "url": prescription_url(owner_id, filename),
+        "fileName": name[:255],
+        "fileSize": len(content),
+    }
+
+
+async def _may_view_prescription(db: Prisma, user, owner_id: str, url: str) -> bool:
+    if user.role == Role.ADMIN or user.id == owner_id:
+        return True
+    if user.role != Role.THERAPIST:
+        return False
+    therapist = await db.therapist.find_unique(where={"userId": user.id})
+    if therapist is None:
+        return False
+    session = await db.session.find_first(
+        where={"therapistId": therapist.id, "prescriptionUrl": url}
+    )
+    return session is not None and is_real_booking(session.status)
+
+
+@router.get("/prescriptions/{owner_id}/{filename}")
+async def serve_prescription(
+    owner_id: str,
+    filename: str,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Medical record: the patient, their booked therapist, and admins only."""
+    owner_id = _sanitize_id(owner_id)
+    filename = _sanitize_id(filename)
+
+    # Checked before the file is looked for, so a refusal cannot reveal
+    # whether a file exists.
+    url = prescription_url(owner_id, filename)
+    if not await _may_view_prescription(db, current_user, owner_id, url):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    file_path = (PRESCRIPTIONS_ROOT / owner_id / filename).resolve()
+    if not file_path.is_relative_to(PRESCRIPTIONS_ROOT.resolve()):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
     return serve_upload_response(file_path, filename)

@@ -6,6 +6,7 @@ from prisma.enums import Role, SessionType
 
 from app import get_current_user, get_db, get_therapist_by_user
 from app.clock import nepal_today
+from app.services.payments.revenue import HELD_STATUSES, fully_refunded_sessions
 from app.services.photo_policy import patient_photo_links, profile_photos
 
 router = APIRouter(prefix="/therapist", tags=["Therapist Earnings"])
@@ -192,16 +193,16 @@ async def get_therapist_payouts(
         where={"therapistId": therapist.id, "status": "COMPLETED"},
         order={"date": "desc"},
     )
-    # A visit whose money went back to the patient earns the therapist nothing.
+    # A visit whose money all went back to the patient earns the therapist nothing.
     completed_ids = [s.id for s in completed_sessions]
-    refunded_payments = (
+    session_payments = (
         await db.payment.find_many(
-            where={"sessionId": {"in": completed_ids}, "status": "REFUNDED"}
+            where={"sessionId": {"in": completed_ids}, "status": {"in": ["REFUNDED", *HELD_STATUSES]}}
         )
         if completed_ids
         else []
     )
-    refunded = {p.sessionId for p in refunded_payments or []}
+    refunded = fully_refunded_sessions(session_payments or [])
     completed_sessions = [s for s in completed_sessions if s.id not in refunded]
 
     from collections import defaultdict

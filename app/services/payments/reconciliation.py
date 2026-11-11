@@ -141,5 +141,35 @@ async def reconcile(db: Prisma, *, limit: int = 100, notify=None) -> dict:
         summary["results"][result] = summary["results"].get(result, 0) + 1
 
     summary["eventsRetried"] = await _retry_events(db, notify)
+    summary["refundsOverdue"] = await flag_overdue_refunds(db)
     logger.info("Payment reconciliation: %s", summary)
     return summary
+
+
+async def flag_overdue_refunds(db: Prisma) -> int:
+    """Tell admins, once each, about hand-paid refunds still waiting. Returns
+    how many were flagged; never stops the reconciliation run."""
+    from app.services.notification import log_admin_notification
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=settings.refund_overdue_after_hours)
+    flagged = 0
+    try:
+        overdue = await db.refundtransaction.find_many(
+            where={"status": "PROCESSING", "createdAt": {"lt": cutoff}, "overdueAlertedAt": None},
+            take=100,
+        )
+        for txn in overdue or []:
+            await db.refundtransaction.update(
+                where={"id": txn.id}, data={"overdueAlertedAt": datetime.now(timezone.utc)}
+            )
+            await log_admin_notification(
+                db,
+                category="refund",
+                message=f"Refund of Rs {float(txn.amount):,.0f} is still waiting to be paid",
+                action_type="refund",
+                action_id=txn.refundId,
+            )
+            flagged += 1
+    except Exception:
+        logger.exception("Could not flag overdue refunds")
+    return flagged

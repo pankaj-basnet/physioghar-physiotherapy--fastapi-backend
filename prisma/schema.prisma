@@ -107,7 +107,7 @@ model User {
 
   /// Raw code as typed at signup, kept even if the code is later reissued.
   referredByCode String?
-  /// Resolved referrer. Set once at signup and never changed — retro
+  /// Resolved referrer. Set once at signup and never changed - retro
   /// attribution is a farming vector.
   referredById  String?
   referredBy    User?    @relation("Referrals", fields: [referredById], references: [id], onDelete: SetNull)
@@ -123,6 +123,8 @@ model User {
   reviews     Review[] @relation("PatientReviews")
   reports     Report[]
   cartItems   CartItem[]
+  packagePurchases PackagePurchase[]
+  rewardVouchers   RewardVoucher[]
   payments    Payment[]
   refunds     Refund[]     @relation("PatientRefunds")
   activityLogs ActivityLog[]
@@ -224,6 +226,7 @@ model Therapist {
   updatedAt  DateTime @updatedAt
 
   sessions Session[]
+  packagePurchases PackagePurchase[]
   reviewedBy Review[]
   payoutAccounts PayoutAccount[]
   payoutRequests PayoutRequest[]
@@ -308,7 +311,24 @@ model Session {
   landmark        String?
   fee             Float
   notes           String?
+  /// Why the patient called it off, chosen on the cancel screen.
+  cancellationReason String?
+  /// Who called it off: PATIENT, THERAPIST or ADMIN. Null on older rows and on
+  /// system cancellations, which are refunded in full.
+  cancelledBy     String?
+  cancelledAt     DateTime?
   healthCondition String?
+  /// A doctor's prescription the patient attached while booking. Private: served
+  /// only to the patient, the visit's therapist and admins.
+  prescriptionUrl      String?
+  prescriptionFileName String?
+  /// Who the visit is for, when the patient booked for someone not saved as a
+  /// family member. Null when they booked for themselves.
+  careRecipientName    String?
+  careRecipientPhone   String?
+  /// The package this visit is drawn from. Null for a one-off booking.
+  packagePurchaseId String?
+  packagePurchase   PackagePurchase? @relation(fields: [packagePurchaseId], references: [id], onDelete: SetNull)
   /// When the therapist actually began the visit (a UTC instant), written once
   /// by POST /sessions/{id}/start. Null until then, and null for every row that
   /// existed before the timer shipped.
@@ -345,7 +365,7 @@ model Session {
   // The unconditional version that used to be here covered cancelled and
   // held sessions too, so a single cancellation made its slot unbookable
   // forever. `prisma migrate dev` will report the partial index as drift and
-  // offer to drop it — do not accept that.
+  // offer to drop it - do not accept that.
 }
 
 model Review {
@@ -422,6 +442,9 @@ model Payment {
   amountRefunded Decimal  @default(0) @db.Decimal(12, 2)
   /// Client-supplied key that makes POST /payments/process safe to retry.
   idempotencyKey String?
+  /// The package this pays for. Null for a session or a shop payment.
+  packagePurchaseId String?
+  packagePurchase   PackagePurchase? @relation(fields: [packagePurchaseId], references: [id], onDelete: SetNull)
   paidAt         DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -502,9 +525,27 @@ model RefundTransaction {
   status           String   @default("PROCESSING")
   failureReason    String?
   actorId          String?
+  /// The admin paying this by hand. Claimed first, so two admins never both send it.
+  claimedBy        String?
+  claimedAt        DateTime?
+  /// How the money actually went: ESEWA, KHALTI, FONEPAY, CASH or BANK.
+  paidVia          String?
+  paidAt           DateTime?
+  /// A receipt from POST /uploads/complaint-evidence.
+  proofUrl         String?
+  adminNote        String?
+  /// The admin checked the receiving account is in the patient's name.
+  payeeNameConfirmed Boolean @default(false)
+  /// Where it was sent, kept even if the case's details are later corrected.
+  destinationMethod String?
+  destinationMobile String?
+  destinationName   String?
+  /// Set once admins have been told this payout is overdue.
+  overdueAlertedAt DateTime?
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
+  @@unique([paidVia, providerRefundId])
   @@index([refundId])
   @@index([paymentId])
   @@index([status])
@@ -562,7 +603,7 @@ model PointTransaction {
   refType  String?
   refId    String?
 
-  /// Guards against double-crediting when a request is retried — the most
+  /// Guards against double-crediting when a request is retried - the most
   /// common failure mode in a points system.
   idempotencyKey String? @unique
 
@@ -837,6 +878,8 @@ enum RefundReason {
   DOUBLE_CHARGE
   SERVICE_QUALITY
   CANCELLATION
+  WRONG_AMOUNT
+  OTHER
 }
 
 enum RefundStatus {
@@ -870,6 +913,20 @@ model Refund {
   complaintId String?      @unique
   complaint   Complaint?   @relation(fields: [complaintId], references: [id])
   notes       String?
+  /// What the patient wrote on their claim. `notes` is the admin's and the system's.
+  patientNote String?
+  /// A screenshot from POST /uploads/complaint-evidence.
+  evidenceUrl String?
+  /// What the patient says they should have paid (a WRONG_AMOUNT claim).
+  expectedAmount Decimal? @db.Decimal(12, 2)
+  /// Where the patient wants the money: ESEWA, KHALTI or BANK. Null on cases
+  /// opened by the system or an admin, which go back to the original payment.
+  /// When it differs from the payment's method, no provider refund is run.
+  refundMethod        String?
+  refundWalletMobile  String?
+  refundBankName      String?
+  refundAccountName   String?
+  refundAccountNumber String?
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
@@ -977,6 +1034,11 @@ model Package {
   cadence   String
   blurb     String
   points    String[]
+  /// [{weeks, sessions, sessionsPerWeek, price}]. A package with none cannot be bought.
+  durationOptions Json @default("[]")
+  /// [{title, description}], one per stage of the programme.
+  weeklyPlan      Json @default("[]")
+  purchases PackagePurchase[]
   featured  Boolean  @default(false)
   sortOrder Int      @default(0)
   isActive  Boolean  @default(true)
@@ -1079,4 +1141,70 @@ model PayoutRequest {
   @@unique([therapistId, idempotencyKey])
   @@index([therapistId, status])
   @@index([status, requestedAt])
+}
+
+/// One patient's copy of a package, from cart through to its last visit. Name,
+/// sessions and price are snapshots, so editing a package never rewrites what
+/// someone already bought.
+model PackagePurchase {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  packageId       String?
+  package         Package?  @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  packageName     String
+  weeks           Int
+  sessionsTotal   Int
+  sessionsPerWeek Int
+  price           Int
+  discount        Int       @default(0)
+  amount          Int
+  /// CART, PENDING_PAYMENT, ACTIVE, COMPLETED or CANCELLED.
+  status          String    @default("CART")
+  paymentId       String?
+  paymentMethod   String?
+  voucherCode     String?
+  voucherTitle    String?
+  holdExpiresAt   DateTime?
+  purchasedAt     DateTime?
+  therapistId     String?
+  therapist       Therapist? @relation(fields: [therapistId], references: [id], onDelete: SetNull)
+  startDate       DateTime?
+  endDate         DateTime?
+  weekdays        String[]
+  visitTime       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  sessions Session[]
+  payments Payment[]
+
+  @@index([userId, status])
+  @@index([status, holdExpiresAt])
+}
+
+/// A reward a patient has redeemed, or been given, and not yet spent.
+model RewardVoucher {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  code       String    @unique
+  rewardId   String
+  title      String
+  /// SESSION, PACKAGE or SHOP: what it can be spent on.
+  scope      String
+  /// AMOUNT, PERCENT or FREE_SESSION.
+  kind       String
+  value      Int
+  pointsCost Int       @default(0)
+  /// ACTIVE or USED. Expiry is read from `expiresAt`.
+  status     String    @default("ACTIVE")
+  expiresAt  DateTime
+  usedAt     DateTime?
+  refType    String?
+  refId      String?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId, status])
+  @@index([refType, refId])
 }

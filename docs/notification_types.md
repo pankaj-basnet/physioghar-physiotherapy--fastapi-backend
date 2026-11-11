@@ -100,7 +100,10 @@ Notes:
 |---|---|---|---|---|
 | `PAYMENT_RECEIVED` | `PAYMENTS` | **Payer** | A payment reaches status `COMPLETED`: `POST /payments/process` (which always settles), or an admin settling one with `PUT /payments/{id}/status`. `POST /payments` is also wired but records payments as `PENDING` today, so it does not fire. | `PAYMENT` / payment id |
 | `REFUND_REQUESTED` | `PAYMENTS` | **Patient** | `POST /admin/refunds` opens a case on their booking. | `REFUND` / refund id |
-| `REFUND_APPROVED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Approved`. | `REFUND` / refund id |
+| `REFUND_APPROVED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Approved` on a case that has payout details. | `REFUND` / refund id |
+| `REFUND_DETAILS_NEEDED` | `PAYMENTS` | **Patient** | A refund is approved with no wallet on file, or an admin found the wallet details wrong. | `REFUND` / refund id |
+| `REFUND_COMPLETED` | `PAYMENTS` | **Patient** | `POST /admin/refunds/{id}/mark-completed`. Carries the payment reference. | `REFUND` / refund id |
+| `REFUND_DELAYED` | `PAYMENTS` | **Patient** | `POST /admin/refunds/{id}/mark-failed` for any reason other than wrong details. | `REFUND` / refund id |
 | `REFUND_DENIED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Denied`. Carries the admin's reason when one was recorded. | `REFUND` / refund id |
 | `PAYOUT_APPROVED` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/approve`. Names the reference, the amount and the account (label and masked number). | `PAYOUT` / payout request id |
 | `PAYOUT_PAID` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/mark-paid`. | `PAYOUT` / payout request id |

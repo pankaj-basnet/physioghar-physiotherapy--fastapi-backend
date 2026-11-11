@@ -5,6 +5,7 @@ from prisma import Prisma
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.media import first_photo_url, thumb_url
 from app.services.payout_retention import prepare_therapist_deletion
+from app.services.payments.revenue import HELD_STATUSES, net_amount
 
 
 STATUS_MAP = {
@@ -559,7 +560,7 @@ async def get_admin_earnings(db: Prisma) -> dict:
 
     payments = await db.payment.find_many(
         where={
-            "status": "COMPLETED",
+            "status": {"in": HELD_STATUSES},
             "createdAt": {"gte": month_start.replace(tzinfo=None)},
         }
     )
@@ -580,7 +581,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
 
     now = nepal_now()
     payments = await db.payment.find_many(
-        where={"status": "COMPLETED"},
+        where={"status": {"in": HELD_STATUSES}},
         order={"createdAt": "asc"},
     )
 
@@ -590,7 +591,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     daily = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            daily[to_nepal(p.createdAt).date().isoformat()] += float(p.amount or 0)
+            daily[to_nepal(p.createdAt).date().isoformat()] += net_amount(p)
     daily_points = []
     for i in range(13, -1, -1):
         day = (now - timedelta(days=i)).date()
@@ -607,7 +608,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
         start = monday - timedelta(weeks=i)
         end = start + timedelta(days=7)
         total = sum(
-            float(p.amount or 0)
+            net_amount(p)
             for p in payments
             if p.createdAt and start <= to_nepal(p.createdAt).date() < end
         )
@@ -617,7 +618,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     monthly = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += float(p.amount or 0)
+            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += net_amount(p)
     monthly_points = []
     for i in range(5, -1, -1):
         d = now.replace(day=1) - timedelta(days=i * 31)
@@ -769,10 +770,10 @@ async def get_admin_bookings(
             "id": s.id,
             "patient": patient.name if patient else "",
             "patientId": s.patientId,
-            "patientPhone": patient.phone if patient else "",
+            "patientPhone": (patient.phone or "") if patient else "",
             "therapist": therapy_user.name if therapy_user else "",
             "therapistId": s.therapistId,
-            "therapistPhone": therapy_user.phone if therapy_user else "",
+            "therapistPhone": (therapy_user.phone or "") if therapy_user else "",
             "date": s.date.strftime("%Y-%m-%d") if s.date else "",
             "originalTime": s.time or "",
             "sessionType": SESSION_TYPE_MAP.get(s.type, s.type),

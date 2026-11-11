@@ -40,7 +40,7 @@ from app import (
 )
 
 from app.clock import nepal_now
-from app.services.session_lifecycle import after_status_change
+from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 #: What a patient may set on their own session: call it off, or ask the
 #: therapist to move or cancel it. Marking it under way or complete is the
@@ -76,6 +76,7 @@ async def _run_status_follow_ups(
     new_status: str | None,
     previous_status: str,
     actor_user_id: str | None,
+    actor_role=None,
     background_tasks: BackgroundTasks,
 ) -> None:
     """Everything that must follow a status write, wherever it came from.
@@ -130,6 +131,8 @@ async def _run_status_follow_ups(
     # Cash collected at the visit, or an unpaid booking that will never be
     # paid: the session's pending payments follow its status.
     if new_status in ("COMPLETED", "CANCELLED") and previous != new_status:
+        if new_status == "CANCELLED" and actor_role is not None:
+            await record_who_cancelled(db, session_id, actor_role)
         for payment_id in await after_status_change(db, session_id, new_status):
             background_tasks.add_task(notify_payment_received, db, payment_id)
 
@@ -507,6 +510,7 @@ async def update_session_by_id(
         new_status=payload.get("status"),
         previous_status=previous_status,
         actor_user_id=current_user.id,
+        actor_role=current_user.role,
         background_tasks=background_tasks,
     )
 
@@ -592,6 +596,8 @@ async def cancel_session(
     await notify_session_cancelled(db, session_id, actor_user_id=current_user.id)
     # The payment and any points spent go with it -- the row is about to be
     # removed, and nothing would ever settle them afterwards.
+    if _status_text(session.status) != "CANCELLED":
+        await record_who_cancelled(db, session_id, current_user.role)
     await after_status_change(db, session_id, "CANCELLED")
     had_review = await db.review.find_unique(where={"sessionId": session_id})
     await delete_session(db, session_id)
