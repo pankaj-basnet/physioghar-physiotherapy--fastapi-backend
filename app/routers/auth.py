@@ -45,6 +45,7 @@ from app import (
 from app.media import first_photo_url
 from app.services.email.notifications import send_application_received_email
 from app.services.otp import create_otp, send_otp_email, verify_otp
+from app.services.payout_retention import prepare_user_deletion
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -459,6 +460,7 @@ async def delete_account(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Current password is incorrect",
             )
+    await prepare_user_deletion(db, current_user.id)
     # Their photo files first: the cascade below removes the rows that say where
     # the files are.
     from app.routers.uploads import remove_user_photos

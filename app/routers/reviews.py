@@ -3,44 +3,63 @@ from prisma import Prisma
 
 from app.services.rewards import award_review_bonus
 from prisma.enums import Role
+from prisma.errors import UniqueViolationError
 
 from app import (
     PaginationParams,
     ReviewCreate,
     ReviewListResponse,
     ReviewResponse,
+    ReviewUpdate,
     TherapistToRate,
     create_review,
-    get_completed_sessions_without_review,
     get_current_user,
     get_db,
-    get_review_by_patient_and_therapist,
+    get_ratable_sessions,
     get_review_by_session,
     get_reviews_for_patient,
     pagination_params,
     recompute_therapist_rating,
+    review_response,
+    update_review,
 )
+from app.media import first_photo_url
+from app.services.review_rules import can_edit, rate_until, review_state, utc_now
 
 router = APIRouter(prefix="/reviews", tags=["Reviews"])
 
+ALREADY_REVIEWED = "This session has already been reviewed"
 
-@router.get("/therapists-to-rate", response_model=list[TherapistToRate])
-async def list_therapists_to_rate(
+
+def _patient_only(current_user) -> None:
+    if current_user.role != Role.PATIENT:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+
+
+@router.get("/to-rate", response_model=list[TherapistToRate])
+@router.get(
+    "/therapists-to-rate",
+    response_model=list[TherapistToRate],
+    deprecated=True,
+    description="Alias of `/reviews/to-rate`, kept for released apps.",
+)
+async def list_sessions_to_rate(
     limit: int = Query(100, ge=0),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    if current_user.role != Role.PATIENT:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    _patient_only(current_user)
 
-    sessions = await get_completed_sessions_without_review(db, current_user.id, limit=limit)
+    sessions = await get_ratable_sessions(db, current_user.id, limit=limit)
     return [
         TherapistToRate(
             sessionId=s.id,
             therapistId=s.therapist.id,
             therapistName=s.therapist.name,
+            therapistPhoto=first_photo_url(getattr(s.therapist, "mediaUrls", None)),
             sessionDate=s.date,
             sessionType=s.type,
+            rateUntil=rate_until(s),
         )
         for s in sessions
     ]
@@ -52,61 +71,75 @@ async def submit_review(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    if current_user.role != Role.PATIENT:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    _patient_only(current_user)
 
-    if data.rating < 1 or data.rating > 5:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Rating must be between 1 and 5",
-        )
-
-    existing = await get_review_by_session(db, data.sessionId)
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This session has already been reviewed",
-        )
-
-    session = await db.session.find_unique(
-        where={"id": data.sessionId},
-    )
+    session = await db.session.find_unique(where={"id": data.sessionId})
     if not session or session.patientId != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
 
-    # Only a visit that happened can be reviewed. The list of sessions to rate
-    # already filters on this, but the endpoint took any session id, so a
-    # booked-but-future or cancelled session could be rated by calling it
-    # directly -- and the rating would count toward the therapist's average.
-    if session.status != "COMPLETED":
+    existing = await get_review_by_session(db, session.id)
+    state = review_state(session, existing, utc_now())
+    if state == "NONE":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only a completed session can be reviewed",
         )
-
-    already = await get_review_by_patient_and_therapist(db, current_user.id, session.therapistId)
-    if already:
+    if state == "RATED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=ALREADY_REVIEWED)
+    if state == "CLOSED":
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You have already reviewed this therapist",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The rating window for this session has closed",
         )
 
-    review = await create_review(
-        db,
-        {
-            "sessionId": data.sessionId,
-            "patientId": current_user.id,
-            "therapistId": session.therapistId,
-            "rating": data.rating,
-            "comment": data.comment,
-        },
-    )
+    try:
+        review = await create_review(
+            db,
+            {
+                "sessionId": session.id,
+                "patientId": current_user.id,
+                "therapistId": session.therapistId,
+                "rating": data.rating,
+                "comment": data.comment,
+                "tags": data.tags,
+                "showName": data.showName,
+            },
+        )
+    except UniqueViolationError:
+        # Another request reviewed the same session between the check and here.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=ALREADY_REVIEWED)
     await recompute_therapist_rating(db, session.therapistId)
     therapist = await db.therapist.find_unique(where={"id": session.therapistId})
     await award_review_bonus(
         db, current_user.id, review.id, getattr(therapist, "name", None) or "your therapist"
     )
-    return ReviewResponse.model_validate(review)
+    return review_response(review)
+
+
+@router.put("/{review_id}", response_model=ReviewResponse)
+async def edit_review(
+    review_id: str,
+    data: ReviewUpdate,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    _patient_only(current_user)
+
+    review = await db.review.find_unique(where={"id": review_id})
+    if not review or review.patientId != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
+    now = utc_now()
+    if not can_edit(review, now):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The edit window for this review has closed",
+        )
+
+    changes = data.model_dump(include=data.model_fields_set)
+    updated = await update_review(db, review_id, {**changes, "editedAt": now})
+    await recompute_therapist_rating(db, review.therapistId)
+    return review_response(updated, now)
 
 
 @router.get("", response_model=ReviewListResponse)
@@ -118,7 +151,8 @@ async def list_my_reviews(
     reviews, total = await get_reviews_for_patient(
         db, current_user.id, **pagination
     )
+    now = utc_now()
     return ReviewListResponse(
-        reviews=[ReviewResponse.model_validate(r) for r in reviews],
+        reviews=[review_response(r, now) for r in reviews],
         total=total,
     )

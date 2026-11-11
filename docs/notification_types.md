@@ -58,6 +58,7 @@ rows with `readAt == null` for that user.
 | `LEAVE` | `ScheduleBlockRequest.id` | The therapist's availability/leave screen. |
 | `REFERRAL` | See per-type notes | Refer & earn screen. |
 | `POINTS` | *(none — `refId` is null)* | Rewards/points screen. |
+| `PAYOUT` | `PayoutRequest.id` | The therapist's payout detail (`GET /therapist/payouts/{id}`). |
 
 ## The registry
 
@@ -81,8 +82,8 @@ is the unit a user will later switch push on or off. It lives in
 | `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
 | `SESSION_CANCELLED` | `BOOKINGS` | **Both** (separate rows, different copy) | A session's status moves to `CANCELLED`; the copy says who cancelled. | `SESSION` / session id |
 | `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
-| `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | `PUT /sessions/{id}` sets status `COMPLETED`. | `SESSION` / session id |
-| `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when no review of that therapist exists yet. | `SESSION` / session id |
+| `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | A session's status moves to `COMPLETED` (`POST /sessions/{id}/end`, or an admin through `PUT /sessions/{id}`). | `SESSION` / session id |
+| `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when that session can be rated: it has no review and its rating window (14 days from the visit's end) is open. Tapping it opens the rating screen for the session. | `SESSION` / session id |
 
 Notes:
 
@@ -104,6 +105,13 @@ Notes:
 | `REFUND_COMPLETED` | `PAYMENTS` | **Patient** | `POST /admin/refunds/{id}/mark-completed`. Carries the payment reference. | `REFUND` / refund id |
 | `REFUND_DELAYED` | `PAYMENTS` | **Patient** | `POST /admin/refunds/{id}/mark-failed` for any reason other than wrong details. | `REFUND` / refund id |
 | `REFUND_DENIED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Denied`. Carries the admin's reason when one was recorded. | `REFUND` / refund id |
+| `PAYOUT_APPROVED` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/approve`. Names the reference, the amount and the account (label and masked number). | `PAYOUT` / payout request id |
+| `PAYOUT_PAID` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/mark-paid`. | `PAYOUT` / payout request id |
+| `PAYOUT_REJECTED` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/reject`. Carries the payout team's reason; the money is back in the balance. | `PAYOUT` / payout request id |
+
+The three payout notices are **feed-only by default**: their template has
+`push_default=False`, so no push is sent until an admin switches push on for
+them in the template editor. Every other type pushes by default.
 
 ### Therapist lifecycle
 

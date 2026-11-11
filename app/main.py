@@ -18,6 +18,7 @@ from app.rate_limit.access_list import AccessListManager
 from app.rate_limit.log import log_startup
 from app.rate_limit.metrics import MetricsCollector
 from app.rate_limit.middleware import RateLimitMiddleware
+from app.services.payout_schema import ensure_payout_objects
 from app.services.push.dispatch import drain_pending
 from app.services.reminder_scheduler import (
     start_reminder_scheduler,
@@ -28,6 +29,7 @@ from app.routers import (
     admin_router,
     admin_extras_router,
     admin_notification_templates_router,
+    admin_payouts_router,
     auth_router,
     availability_router,
     cart_router,
@@ -39,6 +41,8 @@ from app.routers import (
     coverage_router,
     patients_router,
     payments_router,
+    payout_accounts_router,
+    therapist_payouts_router,
     products_router,
     reports_router,
     reviews_router,
@@ -62,6 +66,8 @@ async def lifespan(app: FastAPI):
 
     await db.connect()
     logger.info("database connected")
+
+    await ensure_payout_objects(db)
 
     start_reminder_scheduler()
 
@@ -147,9 +153,12 @@ app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(products_router, prefix="/api/v1")
 app.include_router(cart_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
+app.include_router(payout_accounts_router, prefix="/api/v1")
+app.include_router(therapist_payouts_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(admin_extras_router, prefix="/api/v1")
 app.include_router(admin_notification_templates_router, prefix="/api/v1")
+app.include_router(admin_payouts_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(uploads_router, prefix="/api/v1")
 app.include_router(reviews_router, prefix="/api/v1")

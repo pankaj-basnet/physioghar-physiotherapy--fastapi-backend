@@ -20,6 +20,7 @@ from app import (
     SessionListResponse,
     SessionResponse,
     SessionUpdate,
+    attach_review_state,
     create_session,
     delete_session,
     end_session,
@@ -226,6 +227,17 @@ def _check_status_change(role, session, new_status) -> None:
 router = APIRouter(prefix="/sessions", tags=["Sessions"])
 
 
+async def _response(db: Prisma, user, session: dict) -> SessionResponse:
+    """One session as its caller sees it: a patient's carries its review state.
+
+    Every route that answers with a single session goes through here, so the
+    state a client caches from a write is the same as the one it reads back.
+    """
+    if user.role == Role.PATIENT:
+        await attach_review_state(db, [session])
+    return SessionResponse.model_validate(session)
+
+
 # ─── Visit timer ──────────────────────────────────────────────────────────────
 
 #: Chosen error code -> (HTTP status, what the therapist reads).
@@ -361,7 +373,7 @@ async def book_session(
     # Off the response path: the patient gets their booking back even if the
     # feed write fails.
     background_tasks.add_task(notify_session_booked, db, session["id"])
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.patch("/{session_id}/reschedule", response_model=SessionResponse)
@@ -388,7 +400,7 @@ async def reschedule_session_by_id(
             status_code=status.HTTP_400_BAD_REQUEST, detail=error
         )
     background_tasks.add_task(notify_session_rescheduled, db, session_id)
-    return SessionResponse.model_validate(updated)
+    return await _response(db, current_user, updated)
 
 
 @router.get("", response_model=SessionListResponse)
@@ -401,6 +413,7 @@ async def list_sessions(
         sessions, total = await get_sessions_for_patient(
             db, current_user.id, **pagination
         )
+        await attach_review_state(db, sessions)
     elif current_user.role == Role.THERAPIST:
         therapist = await get_therapist_by_user(db, current_user.id)
         if not therapist:
@@ -456,7 +469,7 @@ async def get_session_by_id(
         therapist = await get_therapist_by_user(db, current_user.id)
         if not therapist or session.get("therapistId") != therapist.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.put("/{session_id}", response_model=SessionResponse)
@@ -501,7 +514,7 @@ async def update_session_by_id(
         background_tasks=background_tasks,
     )
 
-    return SessionResponse.model_validate(updated)
+    return await _response(db, current_user, updated)
 
 
 @router.post("/{session_id}/start", response_model=SessionResponse)
@@ -522,7 +535,7 @@ async def start_session_by_id(
     # Off the response path: the therapist's clock must not wait on a feed
     # write, and a failed notification never un-starts the visit.
     background_tasks.add_task(notify_session_started, db, session_id)
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.post("/{session_id}/end", response_model=SessionResponse)
@@ -554,7 +567,7 @@ async def end_session_by_id(
         actor_user_id=current_user.id,
         background_tasks=background_tasks,
     )
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

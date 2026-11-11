@@ -170,13 +170,18 @@ async def get_therapist_transactions(
     }
 
 
-@router.get("/earnings/payouts")
+@router.get("/earnings/payouts", deprecated=True)
 async def get_therapist_payouts(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
+    """Deprecated: a monthly list derived from completed sessions, not real payouts.
+
+    It stays for released apps. New clients use `GET /therapist/earnings/summary`
+    and `GET /therapist/payouts` (see `docs/earnings_payouts.md`).
+    """
     if current_user.role != Role.THERAPIST:
         return {"payouts": [], "total": 0, "page": page, "limit": limit}
 

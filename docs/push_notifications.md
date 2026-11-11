@@ -94,7 +94,8 @@ event, such as a cancellation, have separate templates.
 
 **Model.** `NotificationTemplate(type, audience, locale)` holds one override;
 `NotificationTypeSetting(type, audience)` holds the push switch. Defaults need no
-database row.
+database row: with none, push follows the template's `push_default` (on, except
+the payout notices, which are feed-only until an admin switches them on).
 
 **Rendering.** A producer in `notification_events.py` works out the facts (who,
 when, how much) and any wording that depends on a branch (home visit or clinic,
@@ -159,6 +160,9 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `REFUND_COMPLETED` | PATIENT | `{amount}`, `{method}`, `{reference_note}` |
 | `REFUND_DELAYED` | PATIENT | `{amount}` |
 | `REFUND_DENIED` | PATIENT | `{amount}`, `{reason_note}` |
+| `PAYOUT_APPROVED` | THERAPIST | `{reference}`, `{amount}`, `{account}` |
+| `PAYOUT_PAID` | THERAPIST | `{amount}`, `{account}` |
+| `PAYOUT_REJECTED` | THERAPIST | `{reference}`, `{reason}` |
 | `APPLICATION_APPROVED` | THERAPIST | `{your}` |
 | `APPLICATION_REJECTED` | THERAPIST | `{your}`, `{reason_note}` |
 | `RATE_CHANGE_APPROVED` | THERAPIST | `{new_rate}` |
@@ -182,7 +186,10 @@ A test (`test_notification_template_docs.py`) fails when this table drifts from
 the registry and prints the replacement.
 
 **Push switch.** `pushEnabled: false` on a `(type, audience)` skips the push
-only; the feed row is still written (`safe_notify(..., push=False)`).
+only; the feed row is still written (`safe_notify(..., push=False)`). A type with
+no switch row follows `TemplateDef.push_default`, which is on for every type
+except `PAYOUT_APPROVED`, `PAYOUT_PAID` and `PAYOUT_REJECTED`; for those an
+explicit `pushEnabled: true` turns the push on.
 
 **Admin endpoints** (`get_admin_user`, under `/api/v1`; every change writes an
 `ActivityLog` entry):
@@ -202,6 +209,19 @@ template (`PUT .../ne`), and recipients whose latest device registered with
 `locale: "ne"` get it. Until a template has `ne` text they get the English one.
 To ship Nepali defaults instead, add a locale table next to `DEFAULT_TEMPLATES`
 and extend the resolution in `Overrides.resolve`.
+
+## Rating request
+
+When a visit completes, the patient gets `SESSION_RATE_REQUEST` (category
+`BOOKINGS`, default title "How was your session?", body "How was your session
+with {therapist_name}? Tap to rate.") if that session can still be rated: it has
+no review yet and its rating window is open (14 days from the visit's end, or
+from its date when it has no end time; `REVIEW_RATING_WINDOW_DAYS`). Otherwise
+the patient gets the plain `SESSION_COMPLETED`. `refType` is `SESSION` and
+`refId` is the session id, so the app opens the rating screen for that session
+from the tap. The rule is `review_state(...) == "RATABLE"` in
+`app/services/review_rules.py`, the same one behind `GET /reviews/to-rate`. See
+[reviews.md](reviews.md).
 
 ## Visit reminders
 

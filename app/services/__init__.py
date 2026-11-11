@@ -153,12 +153,15 @@ from app.services.patient import (
     upsert_patient_profile,
 )
 from app.services.review import (
+    attach_review_state,
     create_review,
-    get_completed_sessions_without_review,
+    get_public_reviews,
+    get_ratable_sessions,
     recompute_therapist_rating,
-    get_review_by_patient_and_therapist,
     get_review_by_session,
     get_reviews_for_patient,
+    review_response,
+    update_review,
 )
 from app.services.admin import (
     create_therapist_by_admin,

@@ -11,6 +11,7 @@ change.
 """
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -179,6 +180,23 @@ async def _points_matured(db, user_id):
     await events.notify_points_matured(db, user_id, 500)
 
 
+async def _payout_decided(db, decision, **overrides):
+    request = SimpleNamespace(
+        **{
+            "id": "po-1",
+            "reference": "PO-0419",
+            "amount": 10000,
+            "accountType": "ESEWA",
+            "accountLabel": "eSewa",
+            "accountNumber": "9841234210",
+            "rejectReason": None,
+            "therapist": SimpleNamespace(id="therapist-1", userId=THERAPIST_USER_ID),
+            **overrides,
+        }
+    )
+    await events.notify_payout_decided(db, request, decision)
+
+
 # name -> (arrangement kwargs, producer call)
 SCENARIOS = {
     "booked_home_visit": ({}, lambda db: _booked(db)),
@@ -213,11 +231,11 @@ SCENARIOS = {
     "cancelled_no_actor": ({}, lambda db: _cancelled(db, None)),
     "started": ({}, lambda db: events.notify_session_started(db, "session-1")),
     "completed_rate_request": (
-        {},
+        {"session": _session(endedAt=datetime.now(UTC))},
         lambda db: events.notify_session_completed(db, "session-1"),
     ),
     "completed_already_reviewed": (
-        {"reviewed": True},
+        {"session": _session(endedAt=datetime.now(UTC)), "reviewed": True},
         lambda db: events.notify_session_completed(db, "session-1"),
     ),
     "payment_for_home_visit": ({"payment": _payment()}, _payment_received),
@@ -334,6 +352,14 @@ SCENARIOS = {
     ),
     "points_matured_patient": ({}, lambda db: _points_matured(db, PATIENT_USER_ID)),
     "points_matured_therapist": ({}, lambda db: _points_matured(db, THERAPIST_USER_ID)),
+    "payout_approved": ({}, lambda db: _payout_decided(db, "APPROVED")),
+    "payout_paid": ({}, lambda db: _payout_decided(db, "PAID")),
+    "payout_rejected": (
+        {},
+        lambda db: _payout_decided(
+            db, "REJECTED", rejectReason="The eSewa name did not match your profile name."
+        ),
+    ),
 }
 
 
