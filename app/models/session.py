@@ -2,12 +2,6 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from app.models.visit_location import VisitLocation
-from enum import Enum
-
-
-class BookingFor(str, Enum):
-    SELF = "SELF"
-    OTHER = "OTHER"
 
 
 class SessionCreate(VisitLocation):
@@ -20,14 +14,6 @@ class SessionCreate(VisitLocation):
     familyMemberId: str | None = Field(default=None, max_length=64)
     notes: str | None = Field(default=None, max_length=2000)
     healthCondition: str | None = Field(default=None, max_length=2000)
-    bookingFor :BookingFor = Field(...)
-    hasPrescription: bool = Field(default=False)
-    prescriptionUrl: str | None = None 
-    recipientName: str | None = None
-    recipientPhone: str | None = None
-    recipientAddress: str | None = None
-    recipientLatitude: float | None = None
-    recipientLongitude: float | None = None
 
 
 class SessionUpdate(BaseModel):
@@ -79,15 +65,12 @@ class SessionResponse(BaseModel):
     fee: float
     notes: str | None = None
     healthCondition: str | None = None
-    bookingFor :BookingFor = Field(...)
-    hasPrescription: bool = Field(default=False)
+    # Links to the file through the prescription route, which does its own
+    # access check; the link alone grants nothing.
     prescriptionUrl: str | None = None
-    recipientName: str | None = None
-    recipientPhone: str | None = None
-    recipientAddress: str | None = None
-    recipientLatitude: float | None = None
-    recipientLongitude: float | None = None
-
+    prescriptionFileName: str | None = None
+    careRecipientName: str | None = None
+    careRecipientPhone: str | None = None
     # The visit's timer. `startedAt`/`endedAt` are UTC instants (render them in
     # Nepal time); `durationMinutes` is the actual length once it has ended.
     # `plannedMinutes` is the booked slot length snapshotted at start, shown as

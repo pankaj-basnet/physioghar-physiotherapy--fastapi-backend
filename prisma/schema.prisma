@@ -17,11 +17,6 @@ enum Role {
   ADMIN
 }
 
-enum BookingFor {
-  SELF
-  OTHER
-}
-
 enum UserStatus {
   PENDING
   APPROVED
@@ -305,14 +300,6 @@ model Session {
   time            String
   type            SessionType   @default(HOME_VISIT)
   status          SessionStatus @default(SCHEDULED)
-  hasPrescription Boolean      @default(false)
-  prescriptionUrl  String?
-  bookingFor      BookingFor   @default(SELF)
-  recipientName  String?
-  recipientPhone String?
-  recipientAddress String?
-  recipientLatitude Float?
-  recipientLongitude Float?
   address         String
   /// Where a home visit is, when the patient pinned it rather than only typing
   /// it. Both or neither, inside Nepal; always null for a clinic visit. Shown

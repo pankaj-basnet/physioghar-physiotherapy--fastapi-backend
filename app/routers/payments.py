@@ -249,6 +249,10 @@ async def process_booking_payment(
         "familyMemberId": data.familyMemberId,
         "notes": data.notes,
         "healthCondition": data.healthCondition,
+        "prescriptionUrl": data.prescriptionUrl,
+        "prescriptionFileName": data.prescriptionFileName,
+        "careRecipientName": data.careRecipientName,
+        "careRecipientPhone": data.careRecipientPhone,
     }
     # Gateway bookings start as a PENDING_HOLD — the slot is NOT considered
     # booked until the payment is actually confirmed (see confirm_payment).

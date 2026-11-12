@@ -185,62 +185,6 @@ def _validate_application_session(session: str) -> str:
     return safe
 
 
-@router.post("/sessions/{session_id}/prescription")
-async def upload_session_prescription(
-    session_id: str,
-    file: UploadFile = File(...),
-    current_user=Depends(get_current_user),
-    db: Prisma = Depends(get_db),
-):
-    session_id = _sanitize_id(session_id)
-
-    session = await db.session.find_unique(where={"id": session_id})
-    if session is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-
-    if current_user.role not in (Role.PATIENT, Role.ADMIN):
-        raise HTTPException(status_code=403, detail="Not authorized")
-    if current_user.role == Role.PATIENT and session.patientId != current_user.id:
-        raise HTTPException(status_code=403, detail="Not authorized")
-
-    profile = await db.patientprofile.find_unique(
-        where={"userId": session.patientId}
-    )
-    if profile is None:
-        raise HTTPException(status_code=404, detail="Patient profile not found")
-
-    original = file.filename or "prescription.pdf"
-    content = await file.read()
-    ext, content = validate_upload_file(original, content)
-
-    if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Prescription must be an image or PDF",
-        )
-
-    filename = f"{uuid.uuid4().hex}{ext}"
-
-    # The existing patient-file serving route uses the patient profile ID.
-    dest = PATIENTS_ROOT / profile.id / filename
-    write_upload_file(dest, content)
-
-    url = (
-        f"/api/v1/uploads/patients/{profile.id}/{filename}"
-        f"?name={quote(original)}&size={len(content)}"
-    )
-
-    await db.session.update(
-        where={"id": session_id},
-        data={
-            "prescriptionUrl": url,
-            "hasPrescription": True,
-        },
-    )
-    return {"sessionId": session_id, "prescriptionUrl": url}
-
-
-
 @router.post("/therapist-application")
 async def upload_therapist_application(
     files: list[UploadFile] = File(...),

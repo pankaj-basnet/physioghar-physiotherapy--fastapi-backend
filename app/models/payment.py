@@ -2,12 +2,6 @@ from datetime import date, datetime
 from pydantic import BaseModel, Field
 
 from app.models.visit_location import VisitLocation
-from enum import Enum
-
-
-class BookingFor(str, Enum):
-    SELF = "SELF"
-    OTHER = "OTHER"
 
 
 class PaymentCreate(BaseModel):
@@ -78,15 +72,6 @@ class BookingPaymentRequest(VisitLocation):
     fee: float = Field(ge=0, le=1000000)
     notes: str | None = Field(default=None, max_length=2000)
     healthCondition: str | None = Field(default=None, max_length=2000)
-    bookingFor :BookingFor = Field(...)
-    hasPrescription: bool = Field(default=False)
-    prescriptionUrl: str | None = None
-    recipientName: str | None = None
-    recipientPhone: str | None = None
-    recipientAddress: str | None = None
-    recipientLatitude: float | None = None
-    recipientLongitude: float | None = None
-
     familyMemberId: str | None = Field(default=None, max_length=64)
     #: From POST /uploads/prescriptions; must be one this patient uploaded.
     prescriptionUrl: str | None = Field(default=None, max_length=300)
@@ -131,15 +116,11 @@ class SessionPaymentResponse(BaseModel):
     landmark: str | None = None
     fee: float
     notes: str | None = None
-    healthCondition: str | None = Field(default=None, max_length=2000)
-    bookingFor :BookingFor = Field(...)
-    hasPrescription: bool = Field(default=False)
+    healthCondition: str | None = None
     prescriptionUrl: str | None = None
-    recipientName: str | None = None
-    recipientPhone: str | None = None
-    recipientAddress: str | None = None
-    recipientLatitude: float | None = None
-    recipientLongitude: float | None = None
+    prescriptionFileName: str | None = None
+    careRecipientName: str | None = None
+    careRecipientPhone: str | None = None
     createdAt: datetime
     updatedAt: datetime
 
