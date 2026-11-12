@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -99,3 +100,22 @@ class ApplyPointsResponse(BaseModel):
     # discount. Returned so the client can show both figures honestly.
     sessionFee: float
     payable: float
+
+
+class RewardCatalogItem(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=1, max_length=120)
+    subtitle: str = Field(default="", max_length=120)
+    description: str = Field(default="", max_length=500)
+    category: Literal["DISCOUNTS", "SESSIONS", "SHOP"]
+    scope: Literal["SESSION", "PACKAGE", "SHOP"]
+    kind: Literal["AMOUNT", "PERCENT", "FREE_SESSION"]
+    value: int = Field(ge=0)
+    points: int = Field(gt=0)
+    validDays: int = Field(default=30, gt=0)
+    codePrefix: str = Field(default="PG", min_length=1, max_length=10)
+    enabled: bool = True
+
+
+class RewardCatalogPayload(BaseModel):
+    rewards: list[RewardCatalogItem]

@@ -9,7 +9,7 @@ Three things are worth proving per producer, and each is tested below:
 That last one is the point of the whole fire-and-forget arrangement: a booking
 must not 500 because an insert into the feed failed.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -52,6 +52,18 @@ SESSION_RUNNING = SimpleNamespace(
         "plannedMinutes": 60,
     }
 )
+
+
+def ended_visit(ended_ago: timedelta = timedelta(minutes=1), **overrides) -> SimpleNamespace:
+    """The running visit as the database holds it right after `/end` wrote it."""
+    return SimpleNamespace(
+        **{
+            **vars(SESSION_RUNNING),
+            "endedAt": datetime.now(UTC) - ended_ago,
+            **overrides,
+        }
+    )
+
 
 PATIENT_USER_ID = "patient-1"
 THERAPIST_USER_ID = "therapist-user-1"
@@ -403,7 +415,7 @@ class TestStatusTransitions:
     def test_completing_asks_the_patient_to_rate_and_records_it_for_the_therapist(
         self, therapist_client, mock_db
     ):
-        session_feed_ready(mock_db, SESSION_RUNNING)
+        session_feed_ready(mock_db, ended_visit())
         mock_db.session.update_many.return_value = SimpleNamespace(count=1)
         mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         mock_db.review.find_first.return_value = None
@@ -422,12 +434,12 @@ class TestStatusTransitions:
             THERAPIST_USER_ID
         }
 
-    def test_no_rating_prompt_once_the_therapist_has_been_rated(
+    def test_no_rating_prompt_once_the_session_has_been_rated(
         self, therapist_client, mock_db
     ):
-        # `POST /reviews` refuses a second review of the same therapist, so the
+        # `POST /reviews` refuses a second review of the same session, so the
         # prompt would lead to a dead end.
-        session_feed_ready(mock_db, SESSION_RUNNING)
+        session_feed_ready(mock_db, ended_visit())
         mock_db.session.update_many.return_value = SimpleNamespace(count=1)
         mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         mock_db.review.find_first.return_value = SimpleNamespace(id="review-1")
@@ -586,7 +598,8 @@ class TestHardDelete:
         response = patient_client.delete("/api/v1/sessions/session-1")
 
         assert response.status_code == 204
-        mock_db.session.delete.assert_awaited()
+        # The row is kept as CANCELLED: its payment and refund case point at it.
+        assert mock_db.session.update.await_args.kwargs["data"] == {"status": "CANCELLED"}
 
 
 # ── therapist lifecycle ────────────────────────────────────────────────────
@@ -987,3 +1000,85 @@ class TestSafety:
         row = written(mock_db)[0]
         assert type(row["type"]) is str
         assert type(row["refType"]) is str
+
+
+class TestRateRequestFollowsTheSessionRule:
+    """`SESSION_RATE_REQUEST` goes out only for a session that can be rated."""
+
+    @staticmethod
+    def arrange(mock_db, session, review=None):
+        mock_db.session.find_unique.return_value = session
+        mock_db.notification.find_first.return_value = None
+        mock_db.review.find_first.return_value = review
+
+    async def test_a_ratable_session_asks_the_patient_to_rate_it(self, mock_db):
+        self.arrange(mock_db, ended_visit())
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        rows = by_type(mock_db, NotificationType.SESSION_RATE_REQUEST)
+        assert [r["userId"] for r in rows] == [PATIENT_USER_ID]
+        assert rows[0]["refType"] == "SESSION"
+        assert rows[0]["refId"] == "session-1"
+        assert recipients(mock_db, NotificationType.SESSION_COMPLETED) == {THERAPIST_USER_ID}
+
+    async def test_an_already_reviewed_session_gets_the_plain_completion(self, mock_db):
+        self.arrange(mock_db, ended_visit(), review=SimpleNamespace(id="review-1"))
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        assert by_type(mock_db, NotificationType.SESSION_RATE_REQUEST) == []
+        assert recipients(mock_db, NotificationType.SESSION_COMPLETED) == {
+            PATIENT_USER_ID,
+            THERAPIST_USER_ID,
+        }
+
+    async def test_a_closed_window_gets_the_plain_completion(self, mock_db):
+        self.arrange(mock_db, ended_visit(ended_ago=timedelta(days=15)))
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        assert by_type(mock_db, NotificationType.SESSION_RATE_REQUEST) == []
+        assert PATIENT_USER_ID in recipients(mock_db, NotificationType.SESSION_COMPLETED)
+
+    async def test_a_window_still_open_by_a_day_asks(self, mock_db):
+        self.arrange(mock_db, ended_visit(ended_ago=timedelta(days=13)))
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        assert recipients(mock_db, NotificationType.SESSION_RATE_REQUEST) == {PATIENT_USER_ID}
+
+    async def test_a_visit_with_no_end_time_counts_from_its_date(self, mock_db):
+        recent = datetime.now(UTC) - timedelta(days=2)
+        self.arrange(mock_db, ended_visit(endedAt=None, date=recent))
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        assert recipients(mock_db, NotificationType.SESSION_RATE_REQUEST) == {PATIENT_USER_ID}
+
+    async def test_the_review_is_looked_up_by_session_not_by_therapist(self, mock_db):
+        # A review of this therapist from an earlier visit must not silence
+        # the prompt for this one.
+        self.arrange(mock_db, ended_visit())
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        mock_db.review.find_first.assert_awaited_once_with(where={"sessionId": "session-1"})
+
+    async def test_a_failed_review_lookup_falls_back_to_the_plain_completion(self, mock_db):
+        self.arrange(mock_db, ended_visit())
+        mock_db.review.find_first.side_effect = RuntimeError("db down")
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        assert by_type(mock_db, NotificationType.SESSION_RATE_REQUEST) == []
+        assert PATIENT_USER_ID in recipients(mock_db, NotificationType.SESSION_COMPLETED)
+
+    async def test_the_copy_is_the_contract_wording(self, mock_db):
+        self.arrange(mock_db, ended_visit())
+
+        await events.notify_session_completed(mock_db, "session-1")
+
+        row = by_type(mock_db, NotificationType.SESSION_RATE_REQUEST)[0]
+        assert row["title"] == "How was your session?"
+        assert row["body"] == "How was your session with Dr. Therapist? Tap to rate."

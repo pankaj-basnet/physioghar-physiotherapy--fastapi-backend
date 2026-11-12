@@ -61,7 +61,11 @@ def _enrich_session(s, payment=None):
             d["longitude"] = None
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
-        d["familyMemberName"] = member.name if member and member.name else None
+        # Someone booked for without being saved as a family member reads the
+        # same way everywhere a session says who it is for.
+        d["familyMemberName"] = (
+            member.name if member and member.name else getattr(s, "careRecipientName", None)
+        )
         return d
     except Exception:
         return {"id": getattr(s, "id", ""), "therapistName": "", "patientName": "", "patientPhone": ""}
@@ -282,6 +286,15 @@ async def create_session(db: Prisma, data: dict):
             create_data["longitude"] = data["longitude"]
         if data.get("landmark"):
             create_data["landmark"] = data["landmark"]
+    for field in (
+        "prescriptionUrl",
+        "prescriptionFileName",
+        "careRecipientName",
+        "careRecipientPhone",
+        "packagePurchaseId",
+    ):
+        if data.get(field):
+            create_data[field] = data[field]
     if data.get("status"):
         create_data["status"] = data["status"]
     if family_member:
@@ -621,10 +634,13 @@ async def reset_session_to_scheduled(
         pending_payments = await db.payment.find_many(
             where={"sessionId": session_id, "status": "PENDING"}
         )
+        from app.services.payments.state import transition_payment
+
         for payment in pending_payments:
             try:
-                await db.payment.update(
-                    where={"id": payment.id}, data={"status": "CANCELLED"}
+                await transition_payment(
+                    db, payment, "CANCELLED", source="admin",
+                    actor_id=admin_user_id, detail="visit reset",
                 )
             except Exception:
                 logger.warning("Reset: could not void payment %s", payment.id, exc_info=True)
@@ -933,4 +949,10 @@ async def resolve_session_request(
         data=data,
         include={"therapist": True, "patient": True, "familyMember": True},
     )
+    if data["status"] == "CANCELLED":
+        # An approved decline ends the visit like any other cancellation: the
+        # payment, points and any refund owed have to follow it.
+        from app.services.session_lifecycle import after_status_change
+
+        await after_status_change(db, session_id, "CANCELLED")
     return _enrich_session(updated), None

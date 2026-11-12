@@ -4,6 +4,8 @@ from prisma import Prisma
 
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.media import first_photo_url, thumb_url
+from app.services.payout_retention import prepare_therapist_deletion
+from app.services.payments.revenue import HELD_STATUSES, net_amount
 
 
 STATUS_MAP = {
@@ -300,6 +302,7 @@ async def delete_admin_therapist(db: Prisma, key: str):
     if not u:
         return False
     if t:
+        await prepare_therapist_deletion(db, t.id)
         await db.therapist.delete(where={"id": t.id})
     await db.user.delete(where={"id": u.id})
     return True
@@ -557,14 +560,14 @@ async def get_admin_earnings(db: Prisma) -> dict:
 
     payments = await db.payment.find_many(
         where={
-            "status": "COMPLETED",
+            "status": {"in": HELD_STATUSES},
             "createdAt": {"gte": month_start.replace(tzinfo=None)},
         }
     )
     # The platform's own money is the platform fee on each payment. Summing
     # the whole amount reported therapists' session fees (and, before amounts
     # were held in rupees, other currencies) as platform earnings.
-    total = sum((getattr(p, "platformFee", None) or 0) for p in payments)
+    total = sum(float(getattr(p, "platformFee", None) or 0) for p in payments)
 
     return {
         "platform_earnings": total,
@@ -578,7 +581,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
 
     now = nepal_now()
     payments = await db.payment.find_many(
-        where={"status": "COMPLETED"},
+        where={"status": {"in": HELD_STATUSES}},
         order={"createdAt": "asc"},
     )
 
@@ -588,7 +591,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     daily = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            daily[to_nepal(p.createdAt).date().isoformat()] += p.amount
+            daily[to_nepal(p.createdAt).date().isoformat()] += net_amount(p)
     daily_points = []
     for i in range(13, -1, -1):
         day = (now - timedelta(days=i)).date()
@@ -605,7 +608,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
         start = monday - timedelta(weeks=i)
         end = start + timedelta(days=7)
         total = sum(
-            p.amount
+            net_amount(p)
             for p in payments
             if p.createdAt and start <= to_nepal(p.createdAt).date() < end
         )
@@ -615,7 +618,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     monthly = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += p.amount
+            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += net_amount(p)
     monthly_points = []
     for i in range(5, -1, -1):
         d = now.replace(day=1) - timedelta(days=i * 31)
@@ -767,10 +770,10 @@ async def get_admin_bookings(
             "id": s.id,
             "patient": patient.name if patient else "",
             "patientId": s.patientId,
-            "patientPhone": patient.phone if patient else "",
+            "patientPhone": (patient.phone or "") if patient else "",
             "therapist": therapy_user.name if therapy_user else "",
             "therapistId": s.therapistId,
-            "therapistPhone": therapy_user.phone if therapy_user else "",
+            "therapistPhone": (therapy_user.phone or "") if therapy_user else "",
             "date": s.date.strftime("%Y-%m-%d") if s.date else "",
             "originalTime": s.time or "",
             "sessionType": SESSION_TYPE_MAP.get(s.type, s.type),
@@ -1120,6 +1123,7 @@ async def delete_admin_performance(db: Prisma, therapist_id: str):
     if not t:
         return False
 
+    await prepare_therapist_deletion(db, therapist_id)
     await db.therapist.delete(where={"id": therapist_id})
     await db.user.delete(where={"id": t.userId})
     return True

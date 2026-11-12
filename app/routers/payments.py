@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 from prisma import Prisma
 from prisma.enums import Role
 
@@ -8,12 +8,14 @@ from app import (
     GatewayConfigError,
     GatewayError,
     GatewayInitiationResponse,
+    InvalidTransition,
     PaginationParams,
     PaymentConfirmRequest,
     PaymentConfirmResponse,
     PaymentCreate,
     PaymentListResponse,
     PaymentResponse,
+    PaymentRetryResponse,
     SessionPaymentResponse,
     create_payment,
     create_session,
@@ -26,32 +28,91 @@ from app import (
     get_or_404,
     get_payment,
     get_payments_for_user,
-    get_therapist_by_user,
     is_gateway_method,
+    is_payable_method,
     normalize_method,
     notify_payment_received,
     notify_session_booked,
     pagination_params,
-    update_payment,
+    transition_payment,
     update_session,
+)
+from app.models.refund import PatientRefundClaim, PayoutDetails
+from app.services.payment_methods import is_method_enabled
+from app.services.prescriptions import is_own_prescription_url
+from app.services.rewards import (
+    FREE_SESSION,
+    SCOPE_SESSION,
+    claim_voucher,
+    find_usable_voucher,
+    voucher_discount,
 )
 from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
 from app.services.points import get_config as get_points_config, redeem
 from app.services.session_lifecycle import after_status_change
-from app.services.payments.gateway import CANCELLED as _CANCELLED, FAILED as _FAILED, REFUNDED as _REFUNDED
 from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
-from app.services.payments import CANCELLED as PAYMENT_CANCELLED
-from app.services.payments import FAILED as PAYMENT_FAILED
 from app.services.payments import PENDING as PAYMENT_PENDING
-from app.services.session import get_session, is_slot_booked
+from app.services.payments import events as payment_events
+from app.services.payments.booking import promote_hold_after_payment
+from app.services.payments.money import gateway_total, quantize, to_decimal
+from app.services.payments.reconciliation import reconcile
+from app.services.payments.service import (
+    find_attempt_by_reference,
+    process_verification,
+    resolve_callback_payment,
+    start_attempt,
+    verify_with_provider,
+)
+from app.services.payments.state import ALL_STATUSES, CAPTURED_STATUSES, status_of
+from app.services.payments.refunds import RefundError, execute_refund
+from app.services.refund import (
+    claim_windows,
+    file_patient_claim,
+    patient_case_view,
+    set_payout_details,
+)
+from app.services.session import get_session
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
 
 #: The only values Payment.status may hold. Every revenue figure sums
 #: "COMPLETED"; an admin tool writing "Paid" made a settled payment vanish
 #: from all of them.
-VALID_PAYMENT_STATUSES = {"PENDING", "COMPLETED", _FAILED, _CANCELLED, _REFUNDED}
+VALID_PAYMENT_STATUSES = set(ALL_STATUSES)
+
+_SLOT_TAKEN = "That time slot was just booked — please choose another."
+
+
+def _booked_notifier(background_tasks: BackgroundTasks, db):
+    """How a settled payment announces its booking from a request: in the
+    background, so the notification can never cost the patient the booking."""
+
+    def notify(session_id: str):
+        background_tasks.add_task(notify_session_booked, db, session_id)
+
+    return notify
+
+
+def _initiation_response(initiation) -> GatewayInitiationResponse:
+    return GatewayInitiationResponse(
+        type=initiation.type,
+        url=initiation.url,
+        formFields=initiation.form_fields,
+        expiresAt=initiation.expires_at,
+    )
+
+
+def _customer(user) -> dict:
+    return {"name": user.name, "email": user.email, "phone": user.phone}
+
+
+def _gateway_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, GatewayConfigError):
+        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Payment gateway error: {exc}"
+    )
 
 
 # ── Booking flow ─────────────────────────────────────────────────────────────
@@ -73,6 +134,42 @@ async def _session_price_npr(db: Prisma, therapist_id: str, fallback: float) -> 
     return float(fallback)
 
 
+async def _cancel_booking(db, session_id: str) -> None:
+    await update_session(db, session_id, {"status": "CANCELLED"})
+    await after_status_change(db, session_id, "CANCELLED")
+
+
+async def _replay_idempotent_booking(db, payment, current_user):
+    """A retried POST /process with the same Idempotency-Key: hand back the
+    booking it already made instead of making a second one. A gateway
+    payment still waiting on its hold gets a fresh checkout attempt."""
+    session = await get_session(db, payment.sessionId) if payment.sessionId else None
+    if not session or not session.get("id"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This request was already processed.",
+        )
+    initiation = None
+    if (
+        is_gateway_method(payment.method)
+        and status_of(payment) == PAYMENT_PENDING
+        and session.get("status") == "PENDING_HOLD"
+    ):
+        gateway = get_gateway(payment.method)
+        try:
+            initiation = _initiation_response(
+                await start_attempt(db, payment, gateway, {"customer": _customer(current_user)})
+            )
+        except (GatewayConfigError, GatewayError) as exc:
+            raise _gateway_http_error(exc)
+        payment = await get_payment(db, payment.id)
+    return BookingPaymentResponse(
+        session=SessionPaymentResponse.model_validate(session),
+        payment=PaymentResponse.model_validate(payment),
+        initiation=initiation,
+    )
+
+
 @router.post(
     "/process",
     response_model=BookingPaymentResponse,
@@ -81,6 +178,7 @@ async def _session_price_npr(db: Prisma, therapist_id: str, fallback: float) -> 
 async def process_booking_payment(
     data: BookingPaymentRequest,
     background_tasks: BackgroundTasks,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=64),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
@@ -88,7 +186,44 @@ async def process_booking_payment(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
 
     method = normalize_method(data.paymentMethod)
+    # Only cash and configured gateways can take money. Every other method
+    # ("card", "paypal", "connectips", ...) used to settle as COMPLETED on the
+    # spot with nothing charged.
+    if not is_payable_method(method) or not await is_method_enabled(db, method):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{data.paymentMethod} is not available. Please choose another payment method.",
+        )
+    if data.prescriptionUrl and not is_own_prescription_url(
+        data.prescriptionUrl, current_user.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That prescription could not be attached. Please upload it again.",
+        )
     is_gateway = is_gateway_method(method)
+    gateway = get_gateway(method)
+
+    if idempotency_key:
+        previous = await db.payment.find_first(
+            where={"userId": current_user.id, "idempotencyKey": idempotency_key}
+        )
+        if previous:
+            return await _replay_idempotent_booking(db, previous, current_user)
+
+    voucher = None
+    if data.voucherCode:
+        if data.pointsToUse > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Use either points or a voucher on a booking, not both.",
+            )
+        voucher = await find_usable_voucher(db, current_user.id, data.voucherCode, SCOPE_SESSION)
+        if voucher is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="That voucher cannot be used on this booking.",
+            )
 
     # Opportunistic sweep of abandoned gateway holds.
     await expire_stale_pending_holds(db)
@@ -96,7 +231,9 @@ async def process_booking_payment(
     # The price is the therapist's and the platform fee the admin's setting:
     # neither is taken on the client's word, and both are rupees.
     session_fee = await _session_price_npr(db, data.therapistId, data.fee)
-    platform_fee = platform_fee_for(session_fee, await get_platform_fee_percent(db))
+    platform_fee = quantize(
+        platform_fee_for(session_fee, await get_platform_fee_percent(db))
+    )
 
     session_data = {
         "therapistId": data.therapistId,
@@ -112,17 +249,10 @@ async def process_booking_payment(
         "familyMemberId": data.familyMemberId,
         "notes": data.notes,
         "healthCondition": data.healthCondition,
-        "bookingFor": data.bookingFor,
-        "hasPrescription": data.hasPrescription,
-        "prescriptionUrl": data.prescriptionUrl,
-        "recipientName": data.recipientName,
-        "recipientPhone": data.recipientPhone,
-        "recipientAddress": data.recipientAddress,
     }
     # Gateway bookings start as a PENDING_HOLD — the slot is NOT considered
     # booked until the payment is actually confirmed (see confirm_payment).
-    # Manual methods are immediately final, so the session is SCHEDULED at
-    # once (legacy behaviour).
+    # Cash is immediately final, so the session is SCHEDULED at once.
     if is_gateway:
         session_data["status"] = "PENDING_HOLD"
 
@@ -130,27 +260,51 @@ async def process_booking_payment(
         session = await create_session(db, session_data)
     except ValueError as e:
         if str(e) == "CONFLICT":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="That time slot was just booked — please choose another.",
-            )
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_SLOT_TAKEN)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     # Points come off the session fee, before anything is charged. A refusal
     # (not enough points, over the cap) undoes the booking it was part of.
-    discount = 0.0
+    fee = to_decimal(session_fee)
+    discount = to_decimal(0)
     if data.pointsToUse > 0:
         row, error = await redeem(
             db, current_user.id, data.pointsToUse, session_id=session["id"], fee=session_fee
         )
         if error:
-            await update_session(db, session["id"], {"status": "CANCELLED"})
-            await after_status_change(db, session["id"], "CANCELLED")
+            await _cancel_booking(db, session["id"])
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
         config = await get_points_config(db)
-        discount = min(data.pointsToUse * float(config["pointToNpr"]), session_fee)
+        discount = min(data.pointsToUse * to_decimal(config["pointToNpr"]), fee)
 
-    amount = max(session_fee - discount, 0.0) + platform_fee
+    if voucher:
+        if not await claim_voucher(db, voucher.id, "SESSION", session["id"]):
+            await _cancel_booking(db, session["id"])
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="That voucher has already been used."
+            )
+        discount = to_decimal(voucher_discount(voucher, session_fee))
+        if voucher.kind == FREE_SESSION:
+            platform_fee = to_decimal(0)
+
+    # Whole rupees, rounded half-up once, here: what is stored is exactly what
+    # the gateway is asked to charge and later verified against.
+    amount = gateway_total(max(fee - discount, to_decimal(0)) + platform_fee)
+
+    if is_gateway and amount == 0:
+        # Nothing to charge (points covered it all): no gateway hand-off.
+        is_gateway = False
+        await update_session(db, session["id"], {"status": "SCHEDULED"})
+        session = await get_session(db, session["id"]) or session
+    elif is_gateway and amount < gateway.min_amount:
+        await _cancel_booking(db, session["id"])
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"{data.paymentMethod} needs at least Rs {gateway.min_amount:,.0f}. "
+                "Please choose another payment method."
+            ),
+        )
 
     payment = await create_payment(
         db,
@@ -162,25 +316,23 @@ async def process_booking_payment(
             "currency": "NPR",
             "platformFee": platform_fee,
             "paymentType": data.paymentType,
-            "transactionRef": data.transactionRef,
-            "cardLast4": data.cardLast4,
+            # Card details and client-claimed references are not taken from
+            # the browser any more: a gateway sets transactionRef itself.
+            "transactionRef": "ZERO-AMOUNT" if amount == 0 else None,
             "walletMobile": data.walletMobile,
             "billingCountry": data.billingCountry,
-            # Gateway payments start as PENDING; manual methods are immediately final.
+            "provider": gateway.name if is_gateway else "manual",
+            "idempotencyKey": idempotency_key,
+            # Gateway payments are PENDING until the provider confirms them.
             # Cash is PENDING too: it is collected at the visit, and becomes
-            # COMPLETED when the visit is marked complete. Other manual methods
-            # keep settling at once.
-            "status": (
-                PAYMENT_PENDING
-                if is_gateway or is_cash(method)
-                else PAYMENT_COMPLETED
-            ),
+            # COMPLETED when the visit is marked complete.
+            "status": PAYMENT_COMPLETED if amount == 0 else PAYMENT_PENDING,
         },
     )
 
-    from app.services.notification import log_admin_notification
+    if is_cash(method) and amount > 0:
+        from app.services.notification import log_admin_notification
 
-    if is_cash(method):
         await log_admin_notification(
             db,
             category="payment",
@@ -191,73 +343,32 @@ async def process_booking_payment(
             action_type="payment",
             action_id=payment.id,
         )
-    elif not is_gateway:
-        # Only log the notification for immediately confirmed (manual) payments.
-        # Gateway payments will get notified via the confirm endpoint.
-        await log_admin_notification(
-            db,
-            category="payment",
-            message=(
-                f"Payment of Rs {amount:,.0f} "
-                f"processed via {data.paymentMethod}"
-            ),
-            action_type="payment",
-            action_id=payment.id,
-        )
 
     initiation = None
     if is_gateway:
-        gateway = get_gateway(method)
         try:
-            initiate_payload = await gateway.initiate(
-                db,
-                payment,
-                {
-                    "customer": {
-                        "name": current_user.name,
-                        "email": current_user.email,
-                        "phone": current_user.phone,
-                    }
-                },
-            )
-            initiation = GatewayInitiationResponse(
-                type=initiate_payload.type,
-                url=initiate_payload.url,
-                formFields=initiate_payload.form_fields,
-                expiresAt=initiate_payload.expires_at,
+            initiation = _initiation_response(
+                await start_attempt(db, payment, gateway, {"customer": _customer(current_user)})
             )
             # The gateway may have updated payment (e.g. Khalti storing pidx in
             # transactionRef). Re-read so the response is consistent.
             payment = await get_payment(db, payment.id)
-        except GatewayConfigError as exc:
-            # Gateway not configured — let the patient know clearly instead of
-            # silently marking the booking as paid. The tentative hold session
-            # is cancelled, so the slot is never leaked as booked.
-            await update_session(db, session["id"], {"status": "CANCELLED"})
-            await after_status_change(db, session["id"], "CANCELLED")
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=str(exc),
-            )
-        except GatewayError as exc:
-            await update_session(db, session["id"], {"status": "CANCELLED"})
-            await after_status_change(db, session["id"], "CANCELLED")
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Payment gateway error: {exc}",
-            )
+        except (GatewayConfigError, GatewayError) as exc:
+            # Never silently mark the booking as paid. The tentative hold is
+            # cancelled, so the slot is never leaked as booked.
+            await _cancel_booking(db, session["id"])
+            raise _gateway_http_error(exc)
 
     # The booking and the receipt are two different pieces of news: one says a
     # therapist is coming, the other that the money left. Both are backgrounded
     # so neither can cost the patient their confirmed booking.
     if not is_gateway:
         # A gateway booking is only "booked" once the payment is confirmed;
-        # the session notification fires from confirm_payment at that point.
+        # the session notification fires when the payment settles.
         background_tasks.add_task(notify_session_booked, db, session["id"])
-    # Only money that has actually moved. This used to fire for every booking,
-    # so a cash booking -- and a gateway hold not yet paid -- told the patient
-    # "payment received".
-    if payment.status == PAYMENT_COMPLETED:
+    # Only money that has actually moved. A cash booking -- and a gateway
+    # hold not yet paid -- must not tell the patient "payment received".
+    if status_of(payment) == PAYMENT_COMPLETED and amount > 0:
         background_tasks.add_task(notify_payment_received, db, payment.id)
 
     return BookingPaymentResponse(
@@ -267,84 +378,56 @@ async def process_booking_payment(
     )
 
 
-# ── Confirm (webhook / status refresh) ───────────────────────────────────────
+@router.post("/{payment_id}/retry", response_model=PaymentRetryResponse)
+async def retry_payment(
+    payment_id: str,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Start a new checkout for a gateway payment that is still waiting.
 
-
-async def _promote_hold_after_payment(db, payment, background_tasks):
-    """Lift a PENDING_HOLD session to SCHEDULED once its payment is confirmed.
-
-    Returns "CONFLICT" if another patient took the slot while the hold was
-    open (the hold is cancelled and an admin refund is flagged); "COMPLETED"
-    when the booking is promoted; None if there is nothing pending.
+    Same payment, same booking hold: retrying can never create a second
+    booking or a second payment. Once the payment has failed or the hold has
+    been released, the patient books again instead.
     """
-    if not payment.sessionId:
-        return None
-    held = await get_session(db, payment.sessionId)
-    if not held or not held.get("id"):
-        return None
-    if held.get("status") == "SCHEDULED":
-        return None  # already promoted -- a repeated confirm
-    if held.get("status") != "PENDING_HOLD":
-        # The money arrived for a booking that no longer exists (the hold
-        # expired, or the patient cancelled it before paying). The payment is
-        # real and stays COMPLETED; what is owed is a refund, and it used to
-        # be reported as a plain success with no booking behind it.
-        from app.services.notification import log_admin_notification
-
-        await log_admin_notification(
-            db,
-            category="refund",
-            message=(
-                f"Payment {payment.id} settled for session {held['id']}, "
-                f"which is {held.get('status')}; refund required."
-            ),
-            action_type="refund",
-            action_id=payment.id,
+    payment = await get_or_404(db, "payment", payment_id)
+    if current_user.role != Role.ADMIN and payment.userId != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+    if not is_gateway_method(payment.method):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Only online payments can be retried."
         )
-        return "REFUND_REQUIRED"
-    if await is_slot_booked(
-        db,
-        held["therapistId"],
-        held["date"],
-        held["time"],
-        exclude_session_id=held["id"],
-    ):
-        await update_session(db, held["id"], {"status": "CANCELLED"})
-        await after_status_change(db, held["id"], "CANCELLED")
-        from app.services.notification import log_admin_notification
-
-        await log_admin_notification(
-            db,
-            category="refund",
-            message=(
-                f"Payment {payment.id} settled but its time slot was taken — "
-                f"session {held['id']} cancelled; refund required."
-            ),
-            action_type="refund",
-            action_id=payment.id,
+    if status_of(payment) != PAYMENT_PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This payment is {status_of(payment).lower()} and cannot be retried.",
         )
-        return "CONFLICT"
-    await update_session(db, held["id"], {"status": "SCHEDULED"})
-    background_tasks.add_task(notify_session_booked, db, held["id"])
-    return "COMPLETED"
+    session = await get_session(db, payment.sessionId) if payment.sessionId else None
+    if not session or session.get("status") != "PENDING_HOLD":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking has expired — please book again.",
+        )
+    if not await is_method_enabled(db, payment.method):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This payment method is no longer available — please book again.",
+        )
+    gateway = get_gateway(payment.method)
+    try:
+        initiation = await start_attempt(
+            db, payment, gateway, {"customer": _customer(current_user)}
+        )
+    except (GatewayConfigError, GatewayError) as exc:
+        raise _gateway_http_error(exc)
+    payment = await get_payment(db, payment.id)
+    return PaymentRetryResponse(
+        payment=PaymentResponse.model_validate(payment),
+        initiation=_initiation_response(initiation),
+    )
 
 
-async def _release_hold_after_failure(db, payment):
-    """Free a tentative slot the moment its gateway payment fails or cancels.
-
-    A PENDING_HOLD never locks the slot (see `is_slot_booked` and the partial
-    unique index), but leaving it until the 20-minute sweep means the patient's
-    session list keeps a ghost booking and any reader that does not know to
-    exclude holds could still treat the time as taken. Cancelling it now makes
-    the release immediate and unambiguous: the slot is booked on success only.
-    """
-    if not payment.sessionId:
-        return
-    held = await get_session(db, payment.sessionId)
-    if not held or held.get("status") != "PENDING_HOLD":
-        return
-    await update_session(db, held["id"], {"status": "CANCELLED"})
-    await after_status_change(db, held["id"], "CANCELLED")
+# ── Confirm / callbacks ──────────────────────────────────────────────────────
 
 
 @router.post(
@@ -354,16 +437,14 @@ async def _release_hold_after_failure(db, payment):
 async def confirm_payment(
     payment_id: str,
     data: PaymentConfirmRequest,
-    # Required: `_promote_hold_after_payment` backgrounds the "your therapist
-    # is coming" notification through this. It was missing, so the single
-    # branch that matters -- a gateway payment settling -- raised NameError.
-    # The money was already taken and marked COMPLETED by then, the patient
-    # got a 500, and the PENDING_HOLD was left for the sweep to cancel twenty
-    # minutes later. Paid, and no booking.
+    # Required: settling a hold backgrounds the "your therapist is coming"
+    # notification through this.
     background_tasks: BackgroundTasks,
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
+    """Owner-authenticated verification, kept for existing clients. The web
+    callback route uses the public POST /payments/callback/{provider}."""
     payment = await get_or_404(db, "payment", payment_id)
 
     if current_user.role != Role.ADMIN and payment.userId != current_user.id:
@@ -382,68 +463,130 @@ async def confirm_payment(
         )
 
     # Already settled — confirm is idempotent.
-    if payment.status == PAYMENT_COMPLETED:
+    if status_of(payment) == PAYMENT_COMPLETED:
         return PaymentConfirmResponse(
             payment=PaymentResponse.model_validate(payment),
             result="already_completed",
         )
 
     gateway = get_gateway(payment.method)
+    ref = gateway.callback_reference(data.params)
+    attempt = await find_attempt_by_reference(db, gateway.name, ref) if ref else None
+    if attempt is not None and attempt.paymentId != payment.id:
+        attempt = None  # another payment's attempt: verify() rejects the mismatch
+    elif attempt is None and not ref:
+        attempt = await db.paymentattempt.find_first(
+            where={"paymentId": payment.id}, order={"attemptNo": "desc"}
+        )
+
     try:
-        verification = await gateway.verify(db, payment, data.params)
+        verification = await verify_with_provider(db, payment, gateway, data.params, attempt)
     except (GatewayConfigError, GatewayError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Payment gateway error: {exc}",
         )
 
-    new_status = verification.status
-    updates: dict = {}
-    if verification.ref:
-        updates["transactionRef"] = verification.ref
-    if payment.status != new_status:
-        updates["status"] = new_status
-
-    if updates:
-        payment = await update_payment(db, payment.id, updates)
-
-    # A failed or cancelled gateway payment frees its tentative slot at once,
-    # so a failure never leaves the time looking booked.
-    if new_status in (PAYMENT_FAILED, PAYMENT_CANCELLED):
-        await _release_hold_after_failure(db, payment)
-
-    # Log admin notification only on the first transition to COMPLETED.
-    # payment.status reflects the just-applied update, so compare against the
-    # target rather than the pre-update value.
-    if new_status == PAYMENT_COMPLETED and payment.status == PAYMENT_COMPLETED:
-        from app.services.notification import log_admin_notification
-
-        await log_admin_notification(
-            db,
-            category="payment",
-            message=(
-                f"Payment {payment.id} completed via {payment.method} "
-                f"(Rs {payment.amount:,.0f})"
-            ),
-            action_type="payment",
-            action_id=payment.id,
-        )
-
-        # The slot was never locked while the payment was pending — promote the
-        # hold to a real booking now, or flag a conflict if the slot got taken.
-        promote_result = await _promote_hold_after_payment(
-            db, payment, background_tasks
-        )
-        if promote_result in ("CONFLICT", "REFUND_REQUIRED"):
-            return PaymentConfirmResponse(
-                payment=PaymentResponse.model_validate(payment),
-                result=promote_result,
-            )
-
+    payment, result = await process_verification(
+        db, payment, gateway, verification,
+        source="confirm", actor_id=current_user.id, attempt=attempt,
+        notify=_booked_notifier(background_tasks, db),
+    )
     return PaymentConfirmResponse(
         payment=PaymentResponse.model_validate(payment),
-        result=new_status,
+        result=result,
     )
+
+
+@router.post("/callback/{provider}", response_model=PaymentConfirmResponse)
+async def gateway_callback(
+    provider: str,
+    data: PaymentConfirmRequest,
+    background_tasks: BackgroundTasks,
+    db: Prisma = Depends(get_db),
+):
+    """The gateway's redirect parameters, forwarded by the web callback route.
+
+    Public on purpose: a patient who comes back in another browser, the app's
+    webview or with an expired session must still have their payment
+    verified. Nothing here takes the caller's word for anything -- the
+    callback has to name an attempt we issued (and, for eSewa, carry a valid
+    signature) before the provider is asked, and only the provider's answer
+    changes the payment. Every callback is persisted first; a replay is
+    recognised and cannot run the follow-ups twice.
+    """
+    gateway = get_gateway(provider)
+    if gateway.name in ("manual", "unsupported"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown payment provider")
+    if not gateway.is_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"{gateway.name} is not configured",
+        )
+
+    params = data.params or {}
+    payment, attempt = await resolve_callback_payment(db, gateway, params)
+    authentic = gateway.callback_is_authentic(params)
+    event, is_new = await payment_events.record_event(
+        db, provider=gateway.name, event_type="callback", payload=params,
+        payment_id=getattr(payment, "id", None), signature_valid=authentic,
+    )
+    if payment is None:
+        await payment_events.finish_event(db, event, payment_events.IGNORED, "unknown reference")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+    if not authentic:
+        await payment_events.finish_event(db, event, payment_events.IGNORED, "bad signature")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid callback")
+
+    # A replay of a callback for a payment that has already settled: nothing
+    # to verify, nothing to repeat.
+    if not is_new and status_of(payment) in CAPTURED_STATUSES:
+        return PaymentConfirmResponse(
+            payment=PaymentResponse.model_validate(payment), result="already_completed"
+        )
+
+    try:
+        verification = await verify_with_provider(db, payment, gateway, params, attempt)
+    except (GatewayConfigError, GatewayError) as exc:
+        await payment_events.finish_event(db, event, payment_events.FAILED, str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Payment gateway error: {exc}",
+        )
+
+    payment, result = await process_verification(
+        db, payment, gateway, verification,
+        source="callback", attempt=attempt,
+        notify=_booked_notifier(background_tasks, db),
+    )
+    await payment_events.finish_event(db, event, payment_events.PROCESSED)
+    return PaymentConfirmResponse(
+        payment=PaymentResponse.model_validate(payment), result=result,
+    )
+
+
+@router.post("/webhooks/stripe")
+async def stripe_webhook():
+    """Reserved for Stripe's signed webhook. Stripe is not enabled (merchant
+    eligibility pending), so events are refused rather than half-handled;
+    Stripe retries a non-2xx delivery for up to three days."""
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Stripe is not enabled"
+    )
+
+
+@router.post("/reconcile")
+async def reconcile_payments(
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Admin: re-check unsettled gateway payments with their providers now
+    (also run on a schedule by scripts/reconcile-payments.py)."""
+
+    async def notify(session_id: str):
+        await notify_session_booked(db, session_id)
+
+    return await reconcile(db, notify=notify)
 
 
 @router.get("/{payment_id}/status", response_model=PaymentResponse)
@@ -454,7 +597,7 @@ async def get_payment_status(
 ):
     """Return the current stored status of a payment. Client-side polling
     hits this after redirecting back from the gateway; the actual server-side
-    verification happens via POST /confirm.
+    verification happens via the callback (or confirm).
     """
     payment = await get_or_404(db, "payment", payment_id)
     if current_user.role != Role.ADMIN and payment.userId != current_user.id:
@@ -475,40 +618,57 @@ async def get_payment_status(
 )
 async def make_payment(
     data: PaymentCreate,
-    background_tasks: BackgroundTasks,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    # A payment can only be attached to the caller's own booking. Any session
-    # id used to be accepted, and settling that session then counted it.
-    if data.sessionId and current_user.role != Role.ADMIN:
-        owned = await db.session.find_unique(where={"id": data.sessionId})
-        if not owned or owned.patientId != current_user.id:
+    """Admin: record a payment made outside the booking flow.
+
+    Patients pay through POST /payments/process. This route used to accept
+    any amount and method from any user, and a patient-created "cash" row on
+    their own booking became revenue when the visit was completed. The row
+    starts PENDING; settling it goes through PUT /payments/{id}/status and
+    the state machine.
+    """
+    payer_id = current_user.id
+    if data.sessionId:
+        session = await db.session.find_unique(where={"id": data.sessionId})
+        if not session:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        payer_id = session.patientId
     payment = await create_payment(
         db,
         {
-            "userId": current_user.id,
-            "amount": data.amount,
+            "userId": payer_id,
+            "amount": quantize(data.amount, data.currency),
             "method": data.method,
             "sessionId": data.sessionId,
             "currency": data.currency,
-            "platformFee": data.platformFee,
+            "platformFee": quantize(data.platformFee, data.currency),
             "paymentType": data.paymentType,
             "transactionRef": data.transactionRef,
-            "cardLast4": data.cardLast4,
             "walletMobile": data.walletMobile,
             "billingCountry": data.billingCountry,
+            "provider": "manual",
+            "status": PAYMENT_PENDING,
         },
     )
-    # Only a settled payment is worth a receipt; this endpoint also records
-    # ones that land PENDING.
-    if getattr(payment, "status", None) == "COMPLETED":
-        background_tasks.add_task(notify_payment_received, db, payment.id)
     return PaymentResponse.model_validate(payment)
 
 
 # ── Listing / read ───────────────────────────────────────────────────────────
+
+
+async def _with_therapy_details(db: Prisma, payments: list) -> list[PaymentResponse]:
+    from app.services.payment import therapy_details
+
+    details = await therapy_details(db, payments)
+    windows = await claim_windows(db, payments)
+    return [
+        PaymentResponse.model_validate(p).model_copy(
+            update={**details.get(p.id, {}), **windows.get(p.id, {})}
+        )
+        for p in payments
+    ]
 
 
 @router.get("", response_model=PaymentListResponse)
@@ -524,9 +684,75 @@ async def list_payments(
             db, current_user.id, **pagination
         )
     return PaymentListResponse(
-        payments=[PaymentResponse.model_validate(p) for p in payments],
+        payments=await _with_therapy_details(db, payments),
         total=total,
     )
+
+
+@router.get("/refunds/mine")
+async def list_my_refunds(
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """The caller's refund cases and where each one is (Pending, Processing,
+    Completed, ...), so a patient can follow their money back."""
+    rows = await db.refund.find_many(
+        where={"patientId": current_user.id},
+        order={"createdAt": "desc"},
+        take=100,
+        include={"transactions": True},
+    )
+    return {"items": [patient_case_view(r) for r in rows or []]}
+
+
+@router.put("/refunds/{refund_id}/payout-details")
+async def submit_refund_payout_details(
+    refund_id: str,
+    data: PayoutDetails,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """A patient says which of their wallets to send an approved refund to.
+    The payout then joins the admins' queue."""
+    await set_payout_details(db, refund_id, data.model_dump(), patient_id=current_user.id)
+    try:
+        await execute_refund(db, refund_id, actor_id=current_user.id)
+    except RefundError as exc:
+        raise HTTPException(status_code=exc.code, detail=str(exc))
+    refund = await db.refund.find_unique(
+        where={"id": refund_id}, include={"transactions": True}
+    )
+    return patient_case_view(refund)
+
+
+@router.post("/refunds", status_code=status.HTTP_201_CREATED)
+async def claim_refund(
+    data: PatientRefundClaim,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """A patient claims a refund on one of their own payments. The server
+    works out the amount; an admin decides, as for any other case."""
+    if current_user.role != Role.PATIENT:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    refund = await file_patient_claim(db, current_user.id, data.model_dump())
+
+    from app.services.notification import log_admin_notification
+    from app.services.notification_events import notify_refund_opened
+
+    background_tasks.add_task(
+        notify_refund_opened, db, refund.id,
+        patient_user_id=current_user.id, amount=refund.amount,
+    )
+    background_tasks.add_task(
+        log_admin_notification, db,
+        category="refund",
+        message=f"Refund claimed on payment {data.paymentId}",
+        action_type="refund",
+        action_id=refund.id,
+    )
+    return patient_case_view(refund)
 
 
 @router.get("/{payment_id}", response_model=PaymentResponse)
@@ -538,7 +764,7 @@ async def get_payment_by_id(
     payment = await get_or_404(db, "payment", payment_id)
     if current_user.role != Role.ADMIN and payment.userId != current_user.id:
         raise HTTPException(status_code=404, detail="Payment not found")
-    return PaymentResponse.model_validate(payment)
+    return (await _with_therapy_details(db, [payment]))[0]
 
 
 # ── Admin ────────────────────────────────────────────────────────────────────
@@ -549,9 +775,12 @@ async def update_payment_status(
     payment_id: str,
     new_status: str,
     background_tasks: BackgroundTasks,
-    _=Depends(get_admin_user),
+    reason: str | None = None,
+    admin=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
+    """Admin override, within the state machine: e.g. marking cash received,
+    or recording a refund made in a merchant panel. Every change is audited."""
     existing = await get_or_404(db, "payment", payment_id)
     new_status = (new_status or "").upper()
     if new_status not in VALID_PAYMENT_STATUSES:
@@ -559,7 +788,13 @@ async def update_payment_status(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="status must be one of " + ", ".join(sorted(VALID_PAYMENT_STATUSES)),
         )
-    updated = await update_payment(db, payment_id, {"status": new_status})
-    if new_status == PAYMENT_COMPLETED:
-        await _promote_hold_after_payment(db, updated, background_tasks)
+    try:
+        updated, changed = await transition_payment(
+            db, existing, new_status, source="admin",
+            actor_id=getattr(admin, "id", None), detail=reason or "admin status update",
+        )
+    except InvalidTransition as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if changed and new_status == PAYMENT_COMPLETED:
+        await promote_hold_after_payment(db, updated, _booked_notifier(background_tasks, db))
     return PaymentResponse.model_validate(updated)

@@ -4,7 +4,58 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from prisma import Prisma
+from prisma import Json, Prisma
+
+KNEE = {
+    "name": "Knee Replacement Therapy",
+    "tag": "Post-surgery · Home visits",
+    "icon": "Activity",
+    "price": 6000,
+    "cadence": "from 1 week · 4 sessions",
+    "blurb": "Guided recovery with a licensed physiotherapist at your home.",
+    "points": [
+        "Pain and swelling control",
+        "Stair practice and balance work",
+        "Home exercise plan",
+    ],
+    "sortOrder": 0,
+    "durationOptions": [
+        {"weeks": 1, "sessions": 4, "sessionsPerWeek": 4, "price": 6000},
+        {"weeks": 2, "sessions": 8, "sessionsPerWeek": 4, "price": 11000},
+        {"weeks": 3, "sessions": 12, "sessionsPerWeek": 4, "price": 15500},
+    ],
+    "weeklyPlan": [
+        {
+            "title": "Week 1 · Protect & mobilise",
+            "description": "Pain and swelling control, gentle knee bending exercises, assisted walking with support.",
+        },
+        {
+            "title": "Week 2 · Strengthen",
+            "description": "Thigh and hip strengthening, stair practice, balance work and a home exercise plan.",
+        },
+        {
+            "title": "Week 3 · Return to routine",
+            "description": "Longer walks, independent stairs, and a plan for keeping your strength.",
+        },
+    ],
+}
+
+
+def durations_for(price: int) -> list[dict]:
+    """Three durations for a package priced per month of 12 or so sessions."""
+    per_visit = round(price / 8, -2)
+    return [
+        {"weeks": 1, "sessions": 3, "sessionsPerWeek": 3, "price": int(per_visit * 3)},
+        {"weeks": 2, "sessions": 6, "sessionsPerWeek": 3, "price": int(per_visit * 6 * 0.95)},
+        {"weeks": 4, "sessions": 12, "sessionsPerWeek": 3, "price": int(per_visit * 12 * 0.9)},
+    ]
+
+
+def plan_for(item: dict) -> list[dict]:
+    return [
+        {"title": f"Stage {i} · Focus", "description": point}
+        for i, point in enumerate(item["points"], start=1)
+    ]
 
 SEED_DATA = [
     {
@@ -59,13 +110,24 @@ async def main():
     db = Prisma(auto_register=True)
     await db.connect()
 
-    for item in SEED_DATA:
+    for item in [KNEE, *SEED_DATA]:
+        options = item.get("durationOptions") or durations_for(item["price"])
+        plan = item.get("weeklyPlan") or plan_for(item)
         existing = await db.package.find_first(where={"name": item["name"]})
         if existing:
-            print(f"SKIP  {item['name']} -- already exists (id={existing.id})")
+            # Older rows predate durations; without them they cannot be bought.
+            if not existing.durationOptions:
+                await db.package.update(
+                    where={"id": existing.id},
+                    data={"durationOptions": Json(options), "weeklyPlan": Json(plan)},
+                )
+                print(f"UPDATED {item['name']} -- added durations")
+            else:
+                print(f"SKIP  {item['name']} -- already exists (id={existing.id})")
             continue
 
-        created = await db.package.create(data=item)
+        row = {**item, "durationOptions": Json(options), "weeklyPlan": Json(plan)}
+        created = await db.package.create(data=row)
         print(f"CREATED {created.name} -- id={created.id}, price={created.price}")
 
     await db.disconnect()

@@ -14,6 +14,7 @@ from app import (
     notify_refund_opened,
     notify_request_resolved,
     pagination_params,
+    settings,
 )
 from app.services.email.notifications import (
     send_account_verified_email,
@@ -109,17 +110,38 @@ from app.services.service_area import (
     update_service_area,
 )
 from app.models.session import SessionResponse
+from app.services.notification_events import (
+    notify_refund_completed,
+    notify_refund_delayed,
+    notify_refund_details_needed,
+)
+from app.services.payments.refunds import (
+    RefundError,
+    claim_payout,
+    execute_refund,
+    has_destination,
+    mark_refund_completed,
+    mark_refund_failed,
+    release_payout,
+)
+from app.services.payments.state import status_of
 from app.models.refund import (
     AssignRequest,
     ManualCaseCreate,
     ManualCaseResponse,
+    PayoutDetails,
     RefundCreate,
     RefundListResponse,
     RefundResponse,
     RefundStatsResponse,
     RefundUpdate,
+    RefundCompleteRequest,
+    RefundExecutionResponse,
+    RefundFailRequest,
+    RefundTransactionResponse,
 )
 from app.services.refund import (
+    STATUS_MAP,
     assign_refund,
     create_manual_case,
     create_refund,
@@ -127,6 +149,7 @@ from app.services.refund import (
     get_refund,
     get_refund_stats,
     get_refunds,
+    set_payout_details,
     update_refund,
 )
 from app.services.activity_log import log_admin_activity, get_activity_logs
@@ -1316,7 +1339,27 @@ async def update_refund_by_id(
     db: Prisma = Depends(get_db),
 ):
     existing = await get_or_404(db, "refund", refund_id)
-    updated = await update_refund(db, refund_id, data.model_dump(exclude_none=True))
+    fields = data.model_dump(exclude_none=True)
+    previous_status = status_of(existing)
+    if STATUS_MAP.get(fields.get("status")) == previous_status:
+        fields.pop("status")  # A re-save of the form, not a decision.
+    _check_refund_decision(fields.get("status"), previous_status)
+    # Approving a refund linked to a payment *starts* the payout: the case goes
+    # to PROCESSING for an admin to send, and is only COMPLETED once they have
+    # recorded it. With no payout details yet it waits as APPROVED while the
+    # patient is asked. Unlinked legacy cases simply stay APPROVED.
+    linked = bool(getattr(existing, "paymentId", None))
+    execute = fields.get("status") == "Approved" and linked
+    needs_details = execute and not settings.refunds_auto_execute and not has_destination(existing)
+    if execute and not needs_details:
+        fields.pop("status")
+    updated = await update_refund(db, refund_id, fields)
+    if execute and not needs_details:
+        try:
+            await execute_refund(db, refund_id, actor_id=current_user.id)
+        except RefundError as exc:
+            raise HTTPException(status_code=exc.code, detail=str(exc))
+        updated = await get_refund(db, refund_id)
     action = "UPDATE_REFUND"
     if data.status:
         if data.status == "Approved":
@@ -1326,22 +1369,194 @@ async def update_refund_by_id(
     # Only a decision is news. This endpoint is also used to correct amounts
     # and notes, and re-saving a decided refund must not tell the patient
     # twice -- hence the transition guard as well as the producer's own key.
-    previous_status = getattr(existing, "status", None)
     if action in ("APPROVE_REFUND", "DENY_REFUND") and previous_status not in (
         "APPROVED",
         "DENIED",
     ):
-        background_tasks.add_task(
-            notify_refund_decided,
-            db,
-            refund_id,
-            patient_user_id=updated.get("patientId"),
-            decision="APPROVED" if action == "APPROVE_REFUND" else "DENIED",
-            amount=updated.get("amount"),
-            deny_reason=updated.get("denyReason"),
-        )
+        if needs_details:
+            background_tasks.add_task(
+                notify_refund_details_needed,
+                db,
+                refund_id,
+                patient_user_id=updated.get("patientId"),
+                amount=updated.get("amount"),
+            )
+        else:
+            background_tasks.add_task(
+                notify_refund_decided,
+                db,
+                refund_id,
+                patient_user_id=updated.get("patientId"),
+                decision="APPROVED" if action == "APPROVE_REFUND" else "DENIED",
+                amount=updated.get("amount"),
+                deny_reason=updated.get("denyReason"),
+            )
     await log_admin_activity(db, current_user.id, action, "Refund", refund_id, {"status": data.status})
     return RefundResponse(**updated)
+
+
+def _check_refund_decision(new_status: str | None, current: str) -> None:
+    """Payouts move through their own endpoints, so a form can never mark
+    money as sent, or deny a refund that is on its way."""
+    if new_status is None:
+        return
+    if new_status not in ("Approved", "Denied", "Pending"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Use the payout actions to change this refund.",
+        )
+    if new_status == "Pending" or current in ("PROCESSING", "COMPLETED"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A {current.lower()} refund cannot be changed to {new_status.lower()}.",
+        )
+
+
+async def _refund_execution(db, refund_id: str, action: str, admin_id: str, run) -> RefundExecutionResponse:
+    await get_or_404(db, "refund", refund_id)
+    try:
+        execution = await run()
+    except RefundError as exc:
+        raise HTTPException(status_code=exc.code, detail=str(exc))
+    await log_admin_activity(db, admin_id, action, "Refund", refund_id, {"status": execution.get("status")})
+    return RefundExecutionResponse(
+        refund=RefundResponse(**(await get_refund(db, refund_id))),
+        execution=execution,
+    )
+
+
+@router.post("/refunds/{refund_id}/execute", response_model=RefundExecutionResponse)
+async def execute_refund_by_id(
+    refund_id: str,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Put a failed refund back in the queue to be paid."""
+    return await _refund_execution(
+        db, refund_id, "EXECUTE_REFUND", current_user.id,
+        lambda: execute_refund(db, refund_id, actor_id=current_user.id),
+    )
+
+
+@router.post("/refunds/{refund_id}/claim", response_model=RefundExecutionResponse)
+async def claim_refund_payout(
+    refund_id: str,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Take this payout, so no other admin sends the same money."""
+    return await _refund_execution(
+        db, refund_id, "CLAIM_REFUND", current_user.id,
+        lambda: claim_payout(db, refund_id, actor_id=current_user.id),
+    )
+
+
+@router.post("/refunds/{refund_id}/release", response_model=RefundExecutionResponse)
+async def release_refund_payout(
+    refund_id: str,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Hand a claimed payout back to the queue."""
+    return await _refund_execution(
+        db, refund_id, "RELEASE_REFUND", current_user.id,
+        lambda: release_payout(db, refund_id),
+    )
+
+
+@router.put("/refunds/{refund_id}/payout-details", response_model=RefundExecutionResponse)
+async def set_refund_payout_details(
+    refund_id: str,
+    body: PayoutDetails,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Enter or correct where a refund goes, for example after a phone call."""
+    await get_or_404(db, "refund", refund_id)
+    await set_payout_details(db, refund_id, body.model_dump())
+    return await _refund_execution(
+        db, refund_id, "SET_REFUND_PAYOUT_DETAILS", current_user.id,
+        lambda: execute_refund(db, refund_id, actor_id=current_user.id),
+    )
+
+
+@router.post("/refunds/{refund_id}/mark-completed", response_model=RefundExecutionResponse)
+async def mark_refund_completed_by_id(
+    refund_id: str,
+    body: RefundCompleteRequest,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Record the payout an admin just made."""
+    result = await _refund_execution(
+        db, refund_id, "COMPLETE_REFUND", current_user.id,
+        lambda: mark_refund_completed(
+            db,
+            refund_id,
+            actor_id=current_user.id,
+            provider_refund_id=body.providerRefundId,
+            paid_via=body.paidVia,
+            paid_on=body.paidOn,
+            proof_url=body.proofUrl,
+            admin_note=body.adminNote,
+            payee_name_confirmed=body.payeeNameConfirmed,
+        ),
+    )
+    background_tasks.add_task(
+        notify_refund_completed,
+        db,
+        refund_id,
+        patient_user_id=result.refund.patientId,
+        amount=result.refund.amount,
+        paid_via=(result.refund.payout or {}).get("paidVia"),
+        reference=(result.refund.payout or {}).get("reference"),
+    )
+    return result
+
+
+@router.post("/refunds/{refund_id}/mark-failed", response_model=RefundExecutionResponse)
+async def mark_refund_failed_by_id(
+    refund_id: str,
+    body: RefundFailRequest,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Record that a payout could not be sent. It can be retried, and when the
+    patient's details were wrong they are asked for them again."""
+    result = await _refund_execution(
+        db, refund_id, "FAIL_REFUND", current_user.id,
+        lambda: mark_refund_failed(
+            db,
+            refund_id,
+            actor_id=current_user.id,
+            reason=body.reason,
+            details_wrong=body.detailsWrong,
+        ),
+    )
+    background_tasks.add_task(
+        notify_refund_details_needed if body.detailsWrong else notify_refund_delayed,
+        db,
+        refund_id,
+        patient_user_id=result.refund.patientId,
+        amount=result.refund.amount,
+    )
+    return result
+
+
+@router.get("/refunds/{refund_id}/transactions", response_model=list[RefundTransactionResponse])
+async def list_refund_transactions(
+    refund_id: str,
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Every provider execution of this refund case, newest first."""
+    await get_or_404(db, "refund", refund_id)
+    rows = await db.refundtransaction.find_many(
+        where={"refundId": refund_id}, order={"createdAt": "desc"}
+    )
+    return [RefundTransactionResponse.model_validate(r) for r in rows or []]
 
 
 @router.put("/refunds/{refund_id}/assign", response_model=RefundResponse)
@@ -1363,7 +1578,13 @@ async def delete_refund_by_id(
     current_user=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    await get_or_404(db, "refund", refund_id)
+    existing = await get_or_404(db, "refund", refund_id)
+    # A refund that reached the provider is part of the payment's history.
+    if str(getattr(existing.status, "value", existing.status)) in ("PROCESSING", "COMPLETED"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A refund that was sent to the provider cannot be deleted.",
+        )
     await delete_refund(db, refund_id)
     await log_admin_activity(db, current_user.id, "DELETE_REFUND", "Refund", refund_id)
 

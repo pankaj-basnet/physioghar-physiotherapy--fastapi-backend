@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.payments.gateway import GatewayVerification
+
 from .conftest import MOCK_PAYMENT, MOCK_SESSION
 
 PAYMENT_CREATE_DATA = {
@@ -45,14 +47,24 @@ class TestProcessBooking:
 
 
 class TestCreatePayment:
-    def test_create_payment(self, patient_client, mock_db):
+    def test_create_payment(self, admin_client, mock_db):
         mock_db.payment.create.return_value = MOCK_PAYMENT
 
-        response = patient_client.post("/api/v1/payments", json=PAYMENT_CREATE_DATA)
+        response = admin_client.post("/api/v1/payments", json=PAYMENT_CREATE_DATA)
 
         assert response.status_code == 201
         assert response.json()["id"] == "payment-1"
         assert response.json()["amount"] == 1000.0
+        created = mock_db.payment.create.await_args.kwargs["data"]
+        assert created["status"] == "PENDING"
+
+    def test_a_patient_cannot_create_payment_rows(self, patient_client, mock_db):
+        # A patient-made "cash" row on their own booking became revenue when
+        # the visit completed. Patients pay through /payments/process only.
+        response = patient_client.post("/api/v1/payments", json=PAYMENT_CREATE_DATA)
+
+        assert response.status_code == 403
+        mock_db.payment.create.assert_not_awaited()
 
 
 class TestListPayments:
@@ -271,10 +283,11 @@ class TestGatewaySelection:
         assert is_gateway_method("esewa")
         assert is_gateway_method("khalti")
         assert is_gateway_method("ESEWA")
-        # Not implemented yet — must stay on the manual/legacy path.
+        # Not implemented yet — never a gateway, never payable.
         assert not is_gateway_method("connectips")
         assert not is_gateway_method("cash")
-        assert not is_gateway_method("fonepay")
+        # Fonepay has a registry slot but refuses until onboarding.
+        assert is_gateway_method("fonepay")
 
     def test_imepay_aliases_to_khalti(self):
         from app.services.payments import is_gateway_method, normalize_method
@@ -283,11 +296,25 @@ class TestGatewaySelection:
         assert normalize_method("ImePay") == "khalti"
         assert is_gateway_method("imepay")
 
-    def test_connectips_falls_back_to_manual_gateway(self):
-        from app.services.payments import get_gateway
+    def test_methods_without_a_rail_are_refused_not_settled(self):
+        # "card" and "connectips" used to resolve to the manual gateway, whose
+        # verify says COMPLETED: bookings were confirmed with nothing charged.
+        from app.services.payments import get_gateway, is_payable_method
 
-        gw = get_gateway("connectips")
-        assert gw.name == "manual"
+        for method in ("connectips", "card", "paypal", "googlepay", "applepay", "bogus"):
+            assert get_gateway(method).name == "unsupported", method
+            assert not is_payable_method(method), method
+        assert get_gateway("cash").name == "manual"
+        assert is_payable_method("cash")
+
+    def test_unconfigured_gateways_are_not_payable(self, monkeypatch):
+        from app import settings
+        from app.services.payments import is_payable_method
+
+        monkeypatch.setattr(settings, "khalti_secret_key", "")
+        assert not is_payable_method("khalti")
+        assert not is_payable_method("fonepay")
+        assert not is_payable_method("stripe")
 
 
 class TestConfirmPayment:
@@ -424,7 +451,7 @@ class TestConfirmPromotesTheHold:
         ) as get_gw:
             gw = MagicMock()
             gw.verify = AsyncMock(
-                return_value=SimpleNamespace(status="COMPLETED", ref="TXN1", detail=None)
+                return_value=GatewayVerification("COMPLETED", ref="TXN1")
             )
             get_gw.return_value = gw
 
@@ -453,7 +480,7 @@ class TestConfirmPromotesTheHold:
         with patch("app.routers.payments.get_gateway") as get_gw:
             gw = MagicMock()
             gw.verify = AsyncMock(
-                return_value=SimpleNamespace(status="COMPLETED", ref="TXN1", detail=None)
+                return_value=GatewayVerification("COMPLETED", ref="TXN1")
             )
             get_gw.return_value = gw
 
@@ -488,7 +515,7 @@ class TestConfirmPromotesTheHold:
         with patch("app.routers.payments.get_gateway") as get_gw:
             gw = MagicMock()
             gw.verify = AsyncMock(
-                return_value=SimpleNamespace(status="FAILED", ref=None, detail="nope")
+                return_value=GatewayVerification("FAILED", detail="nope")
             )
             get_gw.return_value = gw
 

@@ -9,6 +9,7 @@ Seed admin-facing data for the dynamic admin pages:
 Idempotent: skips records that already exist.
 """
 
+from decimal import Decimal
 import asyncio
 import sys
 from pathlib import Path
@@ -312,7 +313,7 @@ async def main():
             created_at = (now - timedelta(days=30 * month_off)).replace(hour=12, minute=0, second=0, microsecond=0)
 
         duplicate = await db.payment.find_first(
-            where={"amount": amount, "createdAt": {"gte": created_at, "lt": created_at + timedelta(days=1)}}
+            where={"amount": Decimal(str(amount)), "createdAt": {"gte": created_at, "lt": created_at + timedelta(days=1)}}
         )
         if duplicate:
             skipped_p += 1
@@ -321,8 +322,9 @@ async def main():
         await db.payment.create(
             data={
                 "userId": patient.id,
-                "amount": float(amount),
+                "amount": Decimal(str(amount)),
                 "status": "COMPLETED",
+                "provider": "manual",
                 "method": method,
                 "currency": "NPR",
                 "paymentType": "SESSION",

@@ -42,7 +42,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("PORT", "BACKEND_PORT"),
     )
     uvicorn_reload: bool = True
-
+    
     redis_url: str = "redis://localhost:6379/0"
     rate_limit_enabled: bool = True
     rate_limit_default_limit: int = 100
@@ -64,8 +64,33 @@ class Settings(BaseSettings):
     otp_max_attempts: int = 5
     otp_resend_cooldown_seconds: int = 120
 
+    # OAuth client ID(s) whose ID tokens /auth/google accepts. Comma-separate
+    # several (web, Android, iOS) — each platform has its own client ID. The
+    # ID-token flow needs no client secret; it is kept only for compatibility.
     google_client_id: str = ""
     google_client_secret: str = ""
+
+    # --- Push notifications (Firebase Cloud Messaging) ---
+    # Service-account key as a JSON string, or a path to the key file. With
+    # neither set, pushes are logged at debug level and dropped.
+    firebase_credentials_json: str = ""
+    firebase_credentials_file: str = ""
+    push_enabled: bool = True
+
+    # Visit reminders (24 hours and 1 hour before a visit). The loop runs inside
+    # the API process; turn it off for dev and test environments.
+    reminders_enabled: bool = True
+
+    # A patient can rate a completed visit for this many days, and edit the
+    # review for this many hours after writing it.
+    review_rating_window_days: int = 14
+    review_edit_window_hours: int = 48
+
+    # Therapist payouts: the smallest and largest single request (rupees), and
+    # how many days after a visit its money stays on hold before it is available.
+    payout_min_npr: int = 1000
+    payout_max_npr: int = 30000
+    payout_hold_days: int = 7
 
     upload_dir: str = "./Upload"
 
@@ -86,6 +111,29 @@ class Settings(BaseSettings):
     khalti_secret_key: str = ""
     khalti_public_key: str = ""
     khalti_return_url: str = "http://localhost:3000/api/webhooks/payments/khalti"
+
+    # --- Payment Gateway: Fonepay — pending merchant onboarding ---
+    # The rail refuses every payment until the official integration ships;
+    # these are declared so a filled-in .env does not fail extra="forbid".
+    fonepay_env: str = "test"
+    fonepay_merchant_code: str = ""
+    fonepay_secret_key: str = ""
+    fonepay_return_url: str = "http://localhost:3000/api/webhooks/payments/fonepay"
+
+    # --- Payment Gateway: Stripe — pending merchant eligibility ---
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_success_url: str = "http://localhost:3000/book/confirmation"
+    stripe_cancel_url: str = "http://localhost:3000/book/confirmation?status=cancelled"
+
+    # Gateway payments still PENDING after this many minutes are re-checked
+    # with the provider by reconciliation.
+    payment_reconcile_after_minutes: int = 10
+
+    # Admins pay every refund by hand. True sends refunds to provider APIs instead.
+    refunds_auto_execute: bool = False
+    # A hand-paid refund still waiting after this many hours alerts the admins.
+    refund_overdue_after_hours: int = 48
 
     # --- Payment Gateway: ConnectIPS (NCHL) — Phase 2 ---
     connectips_env: str = "uat"
@@ -126,6 +174,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return json.loads(self.cors_origins)
+
+    @property
+    def google_client_id_list(self) -> list[str]:
+        return [cid.strip() for cid in self.google_client_id.split(",") if cid.strip()]
 
 
 settings = Settings()

@@ -1,6 +1,9 @@
 generator client {
   provider             = "prisma-client-py"
   recursive_type_depth = -1
+  // Money columns are Decimal (Payment, Refund, RefundTransaction). The Python
+  // client gates Decimal behind this flag; values come back as decimal.Decimal.
+  enable_experimental_decimal = true
 }
 
 datasource db {
@@ -97,12 +100,19 @@ model User {
   specialty     String?
   status        UserStatus @default(PENDING)
   mustChangePassword Boolean @default(false)
+  /// False while the stored password is a random secret the user never saw
+  /// (account created via Google). Such users may set a password without
+  /// supplying a current one.
+  hasPassword   Boolean   @default(true)
   tokenVersion  Int       @default(0)
   referralCode  String?
+  /// Google account subject ("sub" claim). Set on first Google sign-in and
+  /// then pinned: a different Google account with the same email is refused.
+  googleId      String?   @unique
 
   /// Raw code as typed at signup, kept even if the code is later reissued.
   referredByCode String?
-  /// Resolved referrer. Set once at signup and never changed — retro
+  /// Resolved referrer. Set once at signup and never changed - retro
   /// attribution is a farming vector.
   referredById  String?
   referredBy    User?    @relation("Referrals", fields: [referredById], references: [id], onDelete: SetNull)
@@ -118,10 +128,14 @@ model User {
   reviews     Review[] @relation("PatientReviews")
   reports     Report[]
   cartItems   CartItem[]
+  packagePurchases PackagePurchase[]
+  rewardVouchers   RewardVoucher[]
   payments    Payment[]
   refunds     Refund[]     @relation("PatientRefunds")
   activityLogs ActivityLog[]
   notifications Notification[]
+  deviceTokens  DeviceToken[]
+  notificationPreferences NotificationPreference[]
 
   @@index([role])
   @@index([status])
@@ -217,7 +231,10 @@ model Therapist {
   updatedAt  DateTime @updatedAt
 
   sessions Session[]
+  packagePurchases PackagePurchase[]
   reviewedBy Review[]
+  payoutAccounts PayoutAccount[]
+  payoutRequests PayoutRequest[]
   createdReports Report[]
   availabilitySlots AvailabilitySlot[]
   recurringPatterns RecurringPattern[]
@@ -307,7 +324,24 @@ model Session {
   landmark        String?
   fee             Float
   notes           String?
+  /// Why the patient called it off, chosen on the cancel screen.
+  cancellationReason String?
+  /// Who called it off: PATIENT, THERAPIST or ADMIN. Null on older rows and on
+  /// system cancellations, which are refunded in full.
+  cancelledBy     String?
+  cancelledAt     DateTime?
   healthCondition String?
+  /// A doctor's prescription the patient attached while booking. Private: served
+  /// only to the patient, the visit's therapist and admins.
+  prescriptionUrl      String?
+  prescriptionFileName String?
+  /// Who the visit is for, when the patient booked for someone not saved as a
+  /// family member. Null when they booked for themselves.
+  careRecipientName    String?
+  careRecipientPhone   String?
+  /// The package this visit is drawn from. Null for a one-off booking.
+  packagePurchaseId String?
+  packagePurchase   PackagePurchase? @relation(fields: [packagePurchaseId], references: [id], onDelete: SetNull)
   /// When the therapist actually began the visit (a UTC instant), written once
   /// by POST /sessions/{id}/start. Null until then, and null for every row that
   /// existed before the timer shipped.
@@ -325,6 +359,7 @@ model Session {
   updatedAt       DateTime      @updatedAt
 
   review Review?
+  reminders SessionReminder[]
 
   @@index([patientId])
   @@index([therapistId])
@@ -343,7 +378,7 @@ model Session {
   // The unconditional version that used to be here covered cancelled and
   // held sessions too, so a single cancellation made its slot unbookable
   // forever. `prisma migrate dev` will report the partial index as drift and
-  // offer to drop it — do not accept that.
+  // offer to drop it - do not accept that.
 }
 
 model Review {
@@ -356,6 +391,11 @@ model Review {
   therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
   rating      Int
   comment     String?
+  /// Fixed keys from app/services/review_rules.py, no duplicates.
+  tags        String[] @default([])
+  /// Whether the reviewer's first name is shown; off reads "Verified patient".
+  showName    Boolean  @default(false)
+  editedAt    DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -386,24 +426,158 @@ model Payment {
   id             String   @id @default(cuid())
   userId         String
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  amount         Float
+  /// Invoice amount in `currency`. Decimal, never float: this is money.
+  amount         Decimal  @db.Decimal(12, 2)
+  /// One of the statuses in app/services/payments/state.py. Changed only
+  /// through `transition_payment()`, which enforces the allowed transitions.
   status         String   @default("PENDING")
   method         String   @default("CASH")
   sessionId      String?
   currency       String   @default("NPR")
-  platformFee    Float    @default(0)
+  platformFee    Decimal  @default(0) @db.Decimal(12, 2)
   paymentType    String?
   transactionRef String?
   cardLast4      String?
   walletMobile   String?
   billingCountry String?
+  /// Gateway rail that settles this payment ("esewa", "khalti", "manual", ...).
+  provider       String?
+  /// The provider's own settled transaction id (eSewa transaction_code,
+  /// Khalti transaction_id). Unique per provider, so one real transaction can
+  /// never settle two payments.
+  providerTxnId  String?
+  /// What the provider actually charged, when it differs in currency from the
+  /// invoice (an international card). Null means "exactly `amount` in `currency`".
+  chargedAmount   Decimal? @db.Decimal(12, 2)
+  chargedCurrency String?
+  exchangeRate    Decimal? @db.Decimal(18, 8)
+  /// Sum of refunds the provider has executed. Never exceeds `amount`.
+  amountRefunded Decimal  @default(0) @db.Decimal(12, 2)
+  /// Client-supplied key that makes POST /payments/process safe to retry.
+  idempotencyKey String?
+  /// The package this pays for. Null for a session or a shop payment.
+  packagePurchaseId String?
+  packagePurchase   PackagePurchase? @relation(fields: [packagePurchaseId], references: [id], onDelete: SetNull)
+  paidAt         DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
+  attempts     PaymentAttempt[]
+  auditLog     PaymentAuditLog[]
+  refunds      Refund[]
+  refundTxns   RefundTransaction[]
+
+  @@unique([provider, providerTxnId])
+  @@unique([userId, idempotencyKey])
   @@index([userId])
   @@index([sessionId])
   @@index([status])
   @@index([userId, status])
+  @@index([provider, status])
+}
+
+/// One hand-off of a payment to a gateway. A retry is a new attempt on the
+/// same payment (and the same booking), never a new payment.
+model PaymentAttempt {
+  id            String   @id @default(cuid())
+  paymentId     String
+  payment       Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  attemptNo     Int
+  provider      String
+  /// The order reference sent to the gateway for this attempt.
+  requestRef    String   @unique
+  /// The gateway's handle for the attempt (Khalti pidx, Stripe session id).
+  providerRef   String?
+  /// INITIATED | COMPLETED | FAILED | CANCELLED | SUPERSEDED
+  status        String   @default("INITIATED")
+  failureReason String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([paymentId, attemptNo])
+  @@index([provider, providerRef])
+  @@index([status, createdAt])
+}
+
+/// Persisted inbox for every gateway callback and webhook. Written before any
+/// processing, so a crash mid-way is retried by reconciliation instead of lost.
+model PaymentEvent {
+  id               String    @id @default(cuid())
+  provider         String
+  /// Provider's event id, or a stable digest of the callback payload when the
+  /// provider has none. Unique per provider: a replayed event is a no-op.
+  eventId          String
+  eventType        String
+  paymentId        String?
+  payload          Json
+  signatureValid   Boolean?
+  /// RECEIVED | PROCESSED | IGNORED | FAILED
+  processingStatus String    @default("RECEIVED")
+  attempts         Int       @default(0)
+  lastError        String?
+  receivedAt       DateTime  @default(now())
+  processedAt      DateTime?
+
+  @@unique([provider, eventId])
+  @@index([processingStatus, receivedAt])
+  @@index([paymentId])
+}
+
+/// A provider-side refund execution against a Refund case.
+model RefundTransaction {
+  id               String   @id @default(cuid())
+  refundId         String
+  refund           Refund   @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  paymentId        String
+  payment          Payment  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  provider         String
+  providerRefundId String?
+  amount           Decimal  @db.Decimal(12, 2)
+  currency         String   @default("NPR")
+  /// PROCESSING | COMPLETED | FAILED
+  status           String   @default("PROCESSING")
+  failureReason    String?
+  actorId          String?
+  /// The admin paying this by hand. Claimed first, so two admins never both send it.
+  claimedBy        String?
+  claimedAt        DateTime?
+  /// How the money actually went: ESEWA, KHALTI, FONEPAY, CASH or BANK.
+  paidVia          String?
+  paidAt           DateTime?
+  /// A receipt from POST /uploads/complaint-evidence.
+  proofUrl         String?
+  adminNote        String?
+  /// The admin checked the receiving account is in the patient's name.
+  payeeNameConfirmed Boolean @default(false)
+  /// Where it was sent, kept even if the case's details are later corrected.
+  destinationMethod String?
+  destinationMobile String?
+  destinationName   String?
+  /// Set once admins have been told this payout is overdue.
+  overdueAlertedAt DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([paidVia, providerRefundId])
+  @@index([refundId])
+  @@index([paymentId])
+  @@index([status])
+}
+
+/// Every status change of a payment: who or what moved it, and why.
+model PaymentAuditLog {
+  id         String   @id @default(cuid())
+  paymentId  String
+  payment    Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  fromStatus String
+  toStatus   String
+  /// booking | callback | webhook | reconcile | admin | session | refund
+  source     String
+  actorId    String?
+  detail     String?
+  createdAt  DateTime @default(now())
+
+  @@index([paymentId, createdAt])
 }
 
 model CartItem {
@@ -442,7 +616,7 @@ model PointTransaction {
   refType  String?
   refId    String?
 
-  /// Guards against double-crediting when a request is retried — the most
+  /// Guards against double-crediting when a request is retried - the most
   /// common failure mode in a points system.
   idempotencyKey String? @unique
 
@@ -476,6 +650,82 @@ model Notification {
 
   @@index([userId, createdAt])
   @@index([userId, readAt])
+}
+
+model DeviceToken {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// FCM registration token. Unique: a token belongs to exactly one account,
+  /// and is re-assigned when another user signs in on the same device.
+  token      String   @unique
+  platform   String
+  locale     String   @default("en")
+  appVersion String?
+
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// One reminder claimed for one visit slot. The row is the claim: inserting it
+/// first, and treating a unique violation as "already sent", is what stops two
+/// API processes (or a restart) from reminding twice. `slotKey` is the slot's
+/// date and time, so a rescheduled visit is reminded afresh.
+model SessionReminder {
+  id        String   @id @default(cuid())
+  sessionId String
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// "H24" or "H1".
+  kind      String
+  slotKey   String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, kind, slotKey])
+  @@index([createdAt])
+}
+
+/// A category of push the user has a say in. A missing row means on; locked
+/// categories are never stored (see `notification_preferences.py`).
+model NotificationPreference {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category  String
+  push      Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, category])
+}
+
+/// Admin override of one notification's copy. Defaults live in code
+/// (`notification_templates.py`); a row here wins for its locale.
+model NotificationTemplate {
+  id          String   @id @default(cuid())
+  type        String
+  audience    String
+  locale      String
+  title       String
+  body        String
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([type, audience, locale])
+}
+
+/// Per-type push switch. When `pushEnabled` is false the in-app feed row is
+/// still written; only the push is skipped.
+model NotificationTypeSetting {
+  id          String   @id @default(cuid())
+  type        String
+  audience    String
+  pushEnabled Boolean  @default(true)
+  updatedAt   DateTime @updatedAt
+
+  @@unique([type, audience])
 }
 
 model Setting {
@@ -582,6 +832,8 @@ enum CaseSource {
   PATIENT_SUBMITTED
   THERAPIST_SUBMITTED
   ADMIN_MANUAL
+  /// Opened by the system: captured money whose booking was cancelled.
+  SYSTEM
 }
 
 model Complaint {
@@ -639,12 +891,20 @@ enum RefundReason {
   DOUBLE_CHARGE
   SERVICE_QUALITY
   CANCELLATION
+  WRONG_AMOUNT
+  OTHER
 }
 
 enum RefundStatus {
   PENDING
   APPROVED
   DENIED
+  /// Approved and sent to the provider; not yet confirmed.
+  PROCESSING
+  /// The provider confirmed the money went back.
+  COMPLETED
+  /// The provider refused or errored. Can be retried.
+  FAILED
 }
 
 model Refund {
@@ -652,7 +912,11 @@ model Refund {
   patientId   String
   patient     User         @relation("PatientRefunds", fields: [patientId], references: [id], onDelete: Cascade)
   bookingId   String
-  amount      Float
+  /// The payment being refunded. Null on cases filed before refunds were
+  /// linked to payments; those can only be resolved manually.
+  paymentId   String?
+  payment     Payment?     @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  amount      Decimal      @db.Decimal(12, 2)
   reason      RefundReason
   status      RefundStatus @default(PENDING)
   denyReason  String?
@@ -662,6 +926,20 @@ model Refund {
   complaintId String?      @unique
   complaint   Complaint?   @relation(fields: [complaintId], references: [id])
   notes       String?
+  /// What the patient wrote on their claim. `notes` is the admin's and the system's.
+  patientNote String?
+  /// A screenshot from POST /uploads/complaint-evidence.
+  evidenceUrl String?
+  /// What the patient says they should have paid (a WRONG_AMOUNT claim).
+  expectedAmount Decimal? @db.Decimal(12, 2)
+  /// Where the patient wants the money: ESEWA, KHALTI or BANK. Null on cases
+  /// opened by the system or an admin, which go back to the original payment.
+  /// When it differs from the payment's method, no provider refund is run.
+  refundMethod        String?
+  refundWalletMobile  String?
+  refundBankName      String?
+  refundAccountName   String?
+  refundAccountNumber String?
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
@@ -670,6 +948,9 @@ model Refund {
   @@index([bookingId])
   @@index([assigneeId])
   @@index([patientId, status])
+  @@index([paymentId])
+
+  transactions RefundTransaction[]
 }
 
 model TherapistServiceArea {
@@ -766,6 +1047,11 @@ model Package {
   cadence   String
   blurb     String
   points    String[]
+  /// [{weeks, sessions, sessionsPerWeek, price}]. A package with none cannot be bought.
+  durationOptions Json @default("[]")
+  /// [{title, description}], one per stage of the programme.
+  weeklyPlan      Json @default("[]")
+  purchases PackagePurchase[]
   featured  Boolean  @default(false)
   sortOrder Int      @default(0)
   isActive  Boolean  @default(true)
@@ -803,4 +1089,135 @@ model AdminNotification {
   @@index([category])
   @@index([read])
   @@index([createdAt])
+}
+
+/// Where a therapist asks to be paid: an eSewa or Khalti wallet, or a bank
+/// account. The full number is stored plain because the payout team needs it to
+/// send the money; only admins ever receive it. Removal is soft (`deletedAt`) so
+/// old requests keep their account. At most one active row per therapist, type
+/// and number: a partial unique index that Prisma cannot express lives in
+/// `migrations/20261110010000_payout_accounts_requests` as
+/// `PayoutAccount_active_number_key`, so it is absent here on purpose and
+/// `prisma migrate dev` will offer to drop it: decline.
+model PayoutAccount {
+  id          String    @id @default(cuid())
+  therapistId String
+  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Restrict)
+  /// ESEWA | KHALTI | BANK
+  type        String
+  number      String
+  bankName    String?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  requests PayoutRequest[]
+
+  @@index([therapistId])
+}
+
+/// A therapist's request to withdraw earned money. REQUESTED -> APPROVED -> PAID,
+/// or REQUESTED | APPROVED -> REJECTED. Every transition is a compare-and-set on
+/// the old status. The `account*` columns are a snapshot taken at request time,
+/// so the record stays true after the account is changed or removed.
+/// `reference` ("PO-0419") comes from the Postgres sequence
+/// `payout_reference_seq`, created in the same migration. Deleting a therapist
+/// who has any request is refused (RESTRICT): the money record is kept.
+model PayoutRequest {
+  id               String        @id @default(cuid())
+  reference        String        @unique
+  therapistId      String
+  therapist        Therapist     @relation(fields: [therapistId], references: [id], onDelete: Restrict)
+  accountId        String
+  account          PayoutAccount @relation(fields: [accountId], references: [id], onDelete: NoAction)
+  accountType      String
+  accountLabel     String
+  accountNumber    String
+  accountBankName  String?
+  amount           Decimal       @db.Decimal(12, 2)
+  /// REQUESTED | APPROVED | PAID | REJECTED
+  status           String        @default("REQUESTED")
+  /// Client-supplied key that makes a retried request return the first answer.
+  idempotencyKey   String
+  requestedAt      DateTime      @default(now())
+  approvedAt       DateTime?
+  approvedBy       String?
+  paidAt           DateTime?
+  paidBy           String?
+  /// The payout team's own transaction reference, free text.
+  paidReference    String?
+  rejectedAt       DateTime?
+  rejectedBy       String?
+  rejectReason     String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@unique([therapistId, idempotencyKey])
+  @@index([therapistId, status])
+  @@index([status, requestedAt])
+}
+
+/// One patient's copy of a package, from cart through to its last visit. Name,
+/// sessions and price are snapshots, so editing a package never rewrites what
+/// someone already bought.
+model PackagePurchase {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  packageId       String?
+  package         Package?  @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  packageName     String
+  weeks           Int
+  sessionsTotal   Int
+  sessionsPerWeek Int
+  price           Int
+  discount        Int       @default(0)
+  amount          Int
+  /// CART, PENDING_PAYMENT, ACTIVE, COMPLETED or CANCELLED.
+  status          String    @default("CART")
+  paymentId       String?
+  paymentMethod   String?
+  voucherCode     String?
+  voucherTitle    String?
+  holdExpiresAt   DateTime?
+  purchasedAt     DateTime?
+  therapistId     String?
+  therapist       Therapist? @relation(fields: [therapistId], references: [id], onDelete: SetNull)
+  startDate       DateTime?
+  endDate         DateTime?
+  weekdays        String[]
+  visitTime       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  sessions Session[]
+  payments Payment[]
+
+  @@index([userId, status])
+  @@index([status, holdExpiresAt])
+}
+
+/// A reward a patient has redeemed, or been given, and not yet spent.
+model RewardVoucher {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  code       String    @unique
+  rewardId   String
+  title      String
+  /// SESSION, PACKAGE or SHOP: what it can be spent on.
+  scope      String
+  /// AMOUNT, PERCENT or FREE_SESSION.
+  kind       String
+  value      Int
+  pointsCost Int       @default(0)
+  /// ACTIVE or USED. Expiry is read from `expiresAt`.
+  status     String    @default("ACTIVE")
+  expiresAt  DateTime
+  usedAt     DateTime?
+  refType    String?
+  refId      String?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId, status])
+  @@index([refType, refId])
 }

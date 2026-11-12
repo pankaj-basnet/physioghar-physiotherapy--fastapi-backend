@@ -3,13 +3,17 @@ import hmac
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from datetime import datetime, timezone
 from prisma import Prisma
+
+from app.services.rewards import issue_welcome_voucher
 from prisma.enums import Role
 
 from app import (
     ChangePasswordRequest,
     DeleteAccountRequest,
     ForgotPasswordRequest,
+    GoogleAccountConflictError,
     GoogleAuthRequest,
+    GoogleAuthUnavailableError,
     LoginRequest,
     ResetPasswordRequest,
     SendOtpRequest,
@@ -23,6 +27,7 @@ from app import (
     create_access_token,
     create_therapist_signup,
     create_user,
+    delete_user_devices,
     find_or_create_google_user,
     generate_referral_code,
     notify_referral_joined,
@@ -40,6 +45,7 @@ from app import (
 from app.media import first_photo_url
 from app.services.email.notifications import send_application_received_email
 from app.services.otp import create_otp, send_otp_email, verify_otp
+from app.services.payout_retention import prepare_user_deletion
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -275,18 +281,18 @@ async def signup(
             joiner_user_id=user.id,
         )
 
+    if user_data.get("referredById") and role_val == "PATIENT":
+        await issue_welcome_voucher(db, user.id)
+
     if role_val == "THERAPIST":
         await create_therapist_signup(db, user, payload)
 
     # Therapist applications require admin approval before they can log in to
-    # normal pages, but they need a token to complete onboarding.
+    # normal pages, so no access token is issued at signup.
     if role_val == "THERAPIST":
         background_tasks.add_task(send_application_received_email, user.email, user.name)
-        token = create_access_token(
-        user.id, role=user.role, token_version=user.tokenVersion or 0
-    )
         return TokenResponse(
-            access_token=token,
+            access_token=None,
             user=await _user_with_photo(db, user),
         )
 
@@ -405,8 +411,13 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
     await update_user(
         db,
         existing.id,
-        {"password": hash_password(data.new_password), "mustChangePassword": False},
+        {
+            "password": hash_password(data.new_password),
+            "mustChangePassword": False,
+            "hasPassword": True,
+        },
     )
+    await delete_user_devices(db, existing.id)
 
 
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
@@ -415,15 +426,25 @@ async def change_password(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    if not verify_password(data.current_password, current_user.password):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect",
-        )
+    # A Google-created account's stored password is a random secret the user
+    # never saw, so there is no current password to ask for: the bearer token
+    # is the proof of identity for setting the first one.
+    if getattr(current_user, "hasPassword", True):
+        if not data.current_password or not verify_password(
+            data.current_password, current_user.password
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current password is incorrect",
+            )
     await update_user(
         db,
         current_user.id,
-        {"password": hash_password(data.new_password), "mustChangePassword": False},
+        {
+            "password": hash_password(data.new_password),
+            "mustChangePassword": False,
+            "hasPassword": True,
+        },
     )
 
 
@@ -439,6 +460,7 @@ async def delete_account(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Current password is incorrect",
             )
+    await prepare_user_deletion(db, current_user.id)
     # Their photo files first: the cascade below removes the rows that say where
     # the files are.
     from app.routers.uploads import remove_user_photos
@@ -458,6 +480,7 @@ async def logout_all_devices(
     db: Prisma = Depends(get_db),
 ):
     await bump_token_version(db, current_user.id)
+    await delete_user_devices(db, current_user.id)
     return None
 
 
@@ -467,19 +490,43 @@ async def google_auth(
     background_tasks: BackgroundTasks,
     db: Prisma = Depends(get_db),
 ):
-    google_user = await verify_google_credential(data.credential)
-    if not google_user or not google_user.get("email"):
+    try:
+        google_user = await verify_google_credential(data.credential)
+    except GoogleAuthUnavailableError as e:
+        # Misconfiguration or Google outage — not the caller's fault.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e),
+        )
+    if not google_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Google credential",
         )
 
     try:
-        user, created = await find_or_create_google_user(db, google_user, data.role)
+        user, created = await find_or_create_google_user(
+            db, google_user, role=data.role, referral_code=data.referralCode
+        )
+    except GoogleAccountConflictError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        )
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
+        )
+
+    if created and getattr(user, "referredById", None):
+        await issue_welcome_voucher(db, user.id)
+        background_tasks.add_task(
+            notify_referral_joined,
+            db,
+            referrer_user_id=user.referredById,
+            joiner_name=user.name,
+            joiner_user_id=user.id,
         )
 
     if user.role == "THERAPIST" and user.status != "APPROVED":

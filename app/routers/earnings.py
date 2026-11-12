@@ -6,6 +6,7 @@ from prisma.enums import Role, SessionType
 
 from app import get_current_user, get_db, get_therapist_by_user
 from app.clock import nepal_today
+from app.services.payments.revenue import HELD_STATUSES, fully_refunded_sessions
 from app.services.photo_policy import patient_photo_links, profile_photos
 
 router = APIRouter(prefix="/therapist", tags=["Therapist Earnings"])
@@ -169,13 +170,18 @@ async def get_therapist_transactions(
     }
 
 
-@router.get("/earnings/payouts")
+@router.get("/earnings/payouts", deprecated=True)
 async def get_therapist_payouts(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
+    """Deprecated: a monthly list derived from completed sessions, not real payouts.
+
+    It stays for released apps. New clients use `GET /therapist/earnings/summary`
+    and `GET /therapist/payouts` (see `docs/earnings_payouts.md`).
+    """
     if current_user.role != Role.THERAPIST:
         return {"payouts": [], "total": 0, "page": page, "limit": limit}
 
@@ -187,6 +193,17 @@ async def get_therapist_payouts(
         where={"therapistId": therapist.id, "status": "COMPLETED"},
         order={"date": "desc"},
     )
+    # A visit whose money all went back to the patient earns the therapist nothing.
+    completed_ids = [s.id for s in completed_sessions]
+    session_payments = (
+        await db.payment.find_many(
+            where={"sessionId": {"in": completed_ids}, "status": {"in": ["REFUNDED", *HELD_STATUSES]}}
+        )
+        if completed_ids
+        else []
+    )
+    refunded = fully_refunded_sessions(session_payments or [])
+    completed_sessions = [s for s in completed_sessions if s.id not in refunded]
 
     from collections import defaultdict
     monthly = defaultdict(lambda: {"earnings": 0.0, "sessions": 0})

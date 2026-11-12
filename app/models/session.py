@@ -36,6 +36,14 @@ class SessionUpdate(BaseModel):
     time: str | None = Field(default=None, max_length=10)
     notes: str | None = Field(default=None, max_length=2000)
     healthCondition: str | None = Field(default=None, max_length=2000)
+    cancellationReason: str | None = Field(default=None, max_length=32)
+
+
+class MyReview(BaseModel):
+    id: str
+    rating: int
+    editableUntil: datetime
+    canEdit: bool
 
 
 class SessionResponse(BaseModel):
@@ -93,6 +101,12 @@ class SessionResponse(BaseModel):
     # Empty when no payment was ever recorded for the session.
     paymentMethod: str = ""
     paymentStatus: str = ""
+    # What the patient can do about rating the visit, filled in on the lists and
+    # the detail a patient reads: NONE (not completed, or not a patient's view),
+    # RATABLE, RATED or CLOSED. `rateUntil` is the last moment to rate.
+    reviewState: str = "NONE"
+    rateUntil: datetime | None = None
+    myReview: MyReview | None = None
     createdAt: datetime
     updatedAt: datetime
 

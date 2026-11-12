@@ -1,4 +1,8 @@
-from .conftest import MOCK_REPORT, MOCK_PATIENT
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from .conftest import MOCK_REPORT, MOCK_PATIENT, MOCK_THERAPIST_PROFILE
 
 REPORT_CREATE_DATA = {
     "patientId": "patient-1",
@@ -8,23 +12,44 @@ REPORT_CREATE_DATA = {
 
 
 class TestCreateReport:
+    @pytest.fixture(autouse=True)
+    def _no_files_on_disk(self):
+        with patch("app.routers.reports._save_files", new=AsyncMock(return_value=[])):
+            yield
+
     def test_create_by_therapist(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.count.return_value = 1
         mock_db.report.create.return_value = MOCK_REPORT
 
-        response = therapist_client.post("/api/v1/reports", json=REPORT_CREATE_DATA)
+        response = therapist_client.post("/api/v1/reports", data=REPORT_CREATE_DATA)
 
         assert response.status_code == 201
         assert response.json()["id"] == "report-1"
 
+    def test_a_therapist_needs_a_booking_with_the_patient(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.count.return_value = 0
+
+        response = therapist_client.post("/api/v1/reports", data=REPORT_CREATE_DATA)
+
+        assert response.status_code == 403
+
     def test_create_by_admin(self, admin_client, mock_db):
+        mock_db.therapist.find_unique.return_value = None
         mock_db.report.create.return_value = MOCK_REPORT
 
-        response = admin_client.post("/api/v1/reports", json=REPORT_CREATE_DATA)
+        response = admin_client.post("/api/v1/reports", data=REPORT_CREATE_DATA)
 
         assert response.status_code == 201
 
+    def test_a_json_body_is_refused(self, admin_client):
+        response = admin_client.post("/api/v1/reports", json=REPORT_CREATE_DATA)
+
+        assert response.status_code == 400
+
     def test_create_by_patient_forbidden(self, patient_client):
-        response = patient_client.post("/api/v1/reports", json=REPORT_CREATE_DATA)
+        response = patient_client.post("/api/v1/reports", data=REPORT_CREATE_DATA)
 
         assert response.status_code == 403
 
@@ -80,6 +105,7 @@ class TestGetReport:
 
 class TestUpdateReport:
     def test_update_by_therapist(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         mock_db.report.find_unique.return_value = MOCK_REPORT
         mock_db.report.update.return_value = MOCK_REPORT
 
@@ -118,6 +144,7 @@ class TestUpdateReport:
 
 class TestDeleteReport:
     def test_delete_by_therapist(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         mock_db.report.find_unique.return_value = MOCK_REPORT
 
         response = therapist_client.delete("/api/v1/reports/report-1")
