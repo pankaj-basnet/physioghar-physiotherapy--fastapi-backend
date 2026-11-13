@@ -27,12 +27,94 @@ async def get_clinic(db: Prisma, clinic_id: str):
     return await db.clinic.find_unique(where={"id": clinic_id})
 
 
-async def create_clinic(db: Prisma, data: dict):
-    return await db.clinic.create(data=data)
+async def create_clinic(
+    db: Prisma,
+    data: dict,
+    therapist_ids: list[str] | None = None,
+):
+    ids = list(dict.fromkeys(therapist_ids or []))
+
+    async with db.tx() as tx:
+        if ids:
+            therapists = await tx.therapist.find_many(
+                where={"id": {"in": ids}}
+            )
+            found_ids = {therapist.id for therapist in therapists}
+            missing_ids = sorted(set(ids) - found_ids)
+
+            if missing_ids:
+                raise ValueError(
+                    f"Therapist IDs not found: {', '.join(missing_ids)}"
+                )
+
+        clinic = await tx.clinic.create(data=data)
+
+        if ids:
+            await tx.therapist.update_many(
+                where={"id": {"in": ids}},
+                data={"clinicId": clinic.id},
+            )
+
+    return clinic
 
 
-async def update_clinic(db: Prisma, clinic_id: str, data: dict):
-    return await db.clinic.update(where={"id": clinic_id}, data=data)
+
+
+async def update_clinic(
+    db: Prisma,
+    clinic_id: str,
+    data: dict,
+    therapist_ids: list[str] | None = None,
+):
+    ids = list(dict.fromkeys(therapist_ids or []))
+
+    async with db.tx() as tx:
+        clinic = await tx.clinic.find_unique(where={"id": clinic_id})
+        if not clinic:
+            return None
+
+        if ids:
+            therapists = await tx.therapist.find_many(
+                where={"id": {"in": ids}}
+            )
+            found_ids = {therapist.id for therapist in therapists}
+            missing_ids = sorted(set(ids) - found_ids)
+
+            if missing_ids:
+                raise ValueError(
+                    f"Therapist IDs not found: {', '.join(missing_ids)}"
+                )
+
+        if data:
+            clinic = await tx.clinic.update(
+                where={"id": clinic_id},
+                data=data,
+            )
+
+        if therapist_ids is not None:
+            current_therapists = await tx.therapist.find_many(
+                where={"clinicId": clinic_id}
+            )
+            ids_to_unassign = [
+                therapist.id
+                for therapist in current_therapists
+                if therapist.id not in ids
+            ]
+
+            if ids_to_unassign:
+                await tx.therapist.update_many(
+                    where={"id": {"in": ids_to_unassign}},
+                    data={"clinicId": None},
+                )
+
+            if ids:
+                await tx.therapist.update_many(
+                    where={"id": {"in": ids}},
+                    data={"clinicId": clinic_id},
+                )
+
+    return clinic
+
 
 
 async def delete_clinic(db: Prisma, clinic_id: str):

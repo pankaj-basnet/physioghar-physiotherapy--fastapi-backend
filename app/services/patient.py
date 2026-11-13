@@ -1,3 +1,4 @@
+import re
 import secrets
 import string
 from datetime import datetime, timezone
@@ -98,7 +99,8 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
 
     sessions = await db.session.find_many(
         where={"patientId": user_id, "status": "SCHEDULED", "date": {"gte": today}},
-        order={"date": "asc"},
+        # Same-day visits: the earlier one is the "next" one.
+        order=[{"date": "asc"}, {"time": "asc"}],
     )
 
     next_session = None
@@ -160,6 +162,34 @@ def _photo_of(user) -> str | None:
     return photo if isinstance(photo, str) and photo else None
 
 
+# What a phone search may be made of: digits and the punctuation people type
+# or paste a number with. Anything else is a name or an id, not a number.
+_PHONE_QUERY = re.compile(r"^[\d\s\-+().]+$")
+
+
+def patient_search_clauses(search: str) -> list[dict]:
+    """The OR clauses for one "My Patients" search box.
+
+    Matches the name, the id (substring of the raw text), and -- when the text
+    looks like a phone number -- both stored forms: ``User.phone`` (national
+    10 digits) and ``User.phoneE164`` (``+977...``). Email is deliberately not
+    searched.
+    """
+    text = search.strip()
+    clauses: list[dict] = [
+        {"name": {"contains": text, "mode": "insensitive"}},
+        {"id": {"contains": text, "mode": "insensitive"}},
+    ]
+    digits = re.sub(r"\D", "", text)
+    if digits and _PHONE_QUERY.match(text):
+        national = {digits}
+        if digits.startswith("977") and len(digits) > 10:
+            national.add(digits[-10:])
+        clauses.extend({"phone": {"contains": d}} for d in sorted(national, key=len, reverse=True))
+        clauses.append({"phoneE164": {"contains": digits}})
+    return clauses
+
+
 async def get_my_patients(
     db: Prisma,
     therapist_user_id: str,
@@ -205,8 +235,8 @@ async def get_my_patients(
 
     where: dict = {"id": {"in": patient_ids}}
     filters: list[dict] = []
-    if search:
-        filters.append({"name": {"contains": search, "mode": "insensitive"}})
+    if search and search.strip():
+        filters.append({"OR": patient_search_clauses(search)})
     if condition:
         filters.append({"condition": {"equals": condition, "mode": "insensitive"}})
     if len(filters) == 1:

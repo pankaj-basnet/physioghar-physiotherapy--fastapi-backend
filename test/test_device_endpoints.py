@@ -175,7 +175,7 @@ class TestPurge:
 
         mock_db.devicetoken.delete_many.assert_not_awaited()
 
-    @patch("app.routers.auth.verify_password", return_value=True)
+    @patch("app.routers.auth.verify_password", side_effect=[True, False])
     def test_change_password_keeps_the_users_devices(
         self, _verify, patient_client, mock_db
     ):

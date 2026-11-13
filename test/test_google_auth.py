@@ -340,7 +340,7 @@ class TestSetPasswordWithoutCurrent:
         assert "incorrect" in response.text
         mock_db.user.update.assert_not_awaited()
 
-    @patch("app.routers.auth.verify_password", return_value=True)
+    @patch("app.routers.auth.verify_password", side_effect=[True, False])
     def test_password_change_keeps_has_password_true(self, mock_verify, patient_client, mock_db):
         response = patient_client.post(
             self.URL, json={"current_password": "Oldpass123!", "new_password": "Newpass456!"}

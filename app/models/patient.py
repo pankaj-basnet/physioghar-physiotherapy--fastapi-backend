@@ -1,6 +1,7 @@
 from pydantic import BaseModel, computed_field, field_validator, Field
 
 from app.media import thumb_url
+from app.models.auth import validate_person_name
 from datetime import date
 
 
@@ -44,20 +45,7 @@ class FamilyMemberCreate(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, v: str | None) -> str:
-        if v is None:
-            raise ValueError("Name is required")
-
-        v = v.strip()
-        if not v:
-            raise ValueError("Name cannot be empty")
-
-        if len(v) > 30:
-            raise ValueError("Name must be 30 characters or less")
-
-        if not all(part.isalpha() for part in v.split()):
-            raise ValueError("Name must contain letters only, without numbers or special characters")
-
-        return v
+        return validate_person_name(v)
     
 class FamilyMemberUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=30)
@@ -70,20 +58,7 @@ class FamilyMemberUpdate(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, v: str | None) -> str:
-        if v is None:
-            raise ValueError("Name is required")
-
-        v = v.strip()
-        if not v:
-            raise ValueError("Name cannot be empty")
-
-        if len(v) > 30:
-            raise ValueError("Name must be 30 characters or less")
-
-        if not all(part.isalpha() for part in v.split()):
-            raise ValueError("Name must contain letters only, without numbers or special characters")
-
-        return v
+        return validate_person_name(v)
 
 class PatientProfileResponse(BaseModel):
     id: str
@@ -144,21 +119,7 @@ class PatientProfileUpdate(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, v: str | None) -> str:
-        if v is None:
-            raise ValueError("Name is required")
-
-        v = v.strip()
-
-        if not v:
-            raise ValueError("Name cannot be empty")
-
-        if len(v) > 30:
-            raise ValueError("Name must be 30 characters or less")
-
-        if not all(part.isalpha() for part in v.split()):
-            raise ValueError("Name must contain letters only, without numbers or special characters")
-
-        return v
+        return validate_person_name(v)
     
 
     @field_validator("city")

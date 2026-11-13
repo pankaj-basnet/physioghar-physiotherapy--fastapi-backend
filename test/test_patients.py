@@ -1,5 +1,6 @@
 from app.config import settings
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from .conftest import MOCK_PATIENT, MOCK_SESSION, MOCK_THERAPIST_PROFILE
@@ -71,6 +72,20 @@ class TestPatientDashboard:
         body = response.json()
         assert body["nextSession"]["therapistName"] == "Dr. Therapist"
         assert body["nextSession"]["date"] == FUTURE_DATE.isoformat()
+
+    def test_dashboard_next_session_query_orders_by_date_then_time(
+        self, patient_client, mock_db
+    ):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.session.count.return_value = 1
+        mock_db.session.find_many.return_value = [make_session()]
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+
+        response = patient_client.get("/api/v1/patients/me/dashboard")
+
+        assert response.status_code == 200
+        order = mock_db.session.find_many.call_args.kwargs["order"]
+        assert order == [{"date": "asc"}, {"time": "asc"}]
 
     def test_dashboard_no_sessions(self, patient_client, mock_db):
         mock_db.user.find_unique.return_value = MOCK_PATIENT
@@ -173,3 +188,110 @@ class TestPatientReferral:
     def test_referral_requires_auth(self, client):
         response = client.get("/api/v1/patients/me/referral")
         assert response.status_code == 401
+
+
+class TestMyPatientsSearch:
+    """Therapist "My Patients" search: name, phone (either stored form) and id."""
+
+    def _arrange(self, mock_db, user_id="patient-1"):
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(id="therapist-1")
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(
+                patientId=user_id,
+                date=datetime(2024, 6, 15, 10, 30, 0),
+                notes="",
+                status="COMPLETED",
+            )
+        ]
+        mock_db.user.count.return_value = 1
+        mock_db.user.find_many.return_value = [
+            SimpleNamespace(
+                id=user_id,
+                name="Asha Rai",
+                phone="9812345678",
+                condition="",
+                patientProfile=None,
+            )
+        ]
+
+    def _where(self, therapist_client, mock_db, search):
+        self._arrange(mock_db)
+        response = therapist_client.get(
+            "/api/v1/patients/my-patients", params={"search": search}
+        )
+        assert response.status_code == 200
+        assert mock_db.user.count.await_args.kwargs["where"] == (
+            mock_db.user.find_many.await_args.kwargs["where"]
+        )
+        return mock_db.user.find_many.await_args.kwargs["where"], response
+
+    def test_phone_search_finds_the_patient(self, therapist_client, mock_db):
+        where, response = self._where(therapist_client, mock_db, "9812345678")
+
+        assert where["id"] == {"in": ["patient-1"]}
+        assert {"phone": {"contains": "9812345678"}} in where["OR"]
+        assert {"phoneE164": {"contains": "9812345678"}} in where["OR"]
+        assert [p["id"] for p in response.json()["patients"]] == ["patient-1"]
+
+    def test_name_clause_is_kept(self, therapist_client, mock_db):
+        where, _ = self._where(therapist_client, mock_db, "asha")
+
+        assert {"name": {"contains": "asha", "mode": "insensitive"}} in where["OR"]
+        assert {"id": {"contains": "asha", "mode": "insensitive"}} in where["OR"]
+
+    def test_text_search_adds_no_digit_clauses(self, therapist_client, mock_db):
+        where, _ = self._where(therapist_client, mock_db, "asha")
+
+        assert all(
+            "phone" not in clause and "phoneE164" not in clause
+            for clause in where["OR"]
+        )
+
+    def test_formatted_number_is_reduced_to_digits(self, therapist_client, mock_db):
+        where, _ = self._where(therapist_client, mock_db, "+977 981-234 5678")
+
+        assert {"phone": {"contains": "9779812345678"}} in where["OR"]
+        assert {"phone": {"contains": "9812345678"}} in where["OR"]
+        assert {"phoneE164": {"contains": "9779812345678"}} in where["OR"]
+
+    def test_partial_number_matches_by_substring(self, therapist_client, mock_db):
+        where, _ = self._where(therapist_client, mock_db, "98123")
+
+        assert {"phone": {"contains": "98123"}} in where["OR"]
+        assert {"phoneE164": {"contains": "98123"}} in where["OR"]
+
+    def test_search_by_id_substring(self, therapist_client, mock_db):
+        where, _ = self._where(therapist_client, mock_db, "cm1abc")
+
+        assert {"id": {"contains": "cm1abc", "mode": "insensitive"}} in where["OR"]
+
+    def test_search_does_not_look_at_email(self, therapist_client, mock_db):
+        where, _ = self._where(therapist_client, mock_db, "asha@example.com")
+
+        assert all("email" not in clause for clause in where["OR"])
+
+    def test_search_and_condition_are_both_required(self, therapist_client, mock_db):
+        self._arrange(mock_db)
+
+        therapist_client.get(
+            "/api/v1/patients/my-patients",
+            params={"search": "9812345678", "condition": "Back pain"},
+        )
+
+        where = mock_db.user.find_many.await_args.kwargs["where"]
+        assert where["id"] == {"in": ["patient-1"]}
+        assert {"OR": mock_filter_or(where)} in where["AND"]
+        assert {"condition": {"equals": "Back pain", "mode": "insensitive"}} in where["AND"]
+
+    def test_no_search_keeps_the_plain_filter(self, therapist_client, mock_db):
+        self._arrange(mock_db)
+
+        therapist_client.get("/api/v1/patients/my-patients")
+
+        assert mock_db.user.find_many.await_args.kwargs["where"] == {
+            "id": {"in": ["patient-1"]}
+        }
+
+
+def mock_filter_or(where):
+    return next(f["OR"] for f in where["AND"] if "OR" in f)

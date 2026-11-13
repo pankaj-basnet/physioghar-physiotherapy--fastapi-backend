@@ -1,4 +1,5 @@
 import re
+import unicodedata
 
 from typing import Literal
 
@@ -26,6 +27,67 @@ def validate_password_strength(value: str) -> str:
     return value
 
 
+PERSON_NAME_MIN_LENGTH = 2
+PERSON_NAME_MAX_LENGTH = 30
+# Typographic apostrophe: phone keyboards substitute it for the plain one.
+_PERSON_NAME_PUNCTUATION = frozenset("'\u2019-.")
+
+
+def validate_person_name(value: str | None) -> str:
+    """Shared rule for a person's name (signup, profiles, family members).
+
+    Whitespace is trimmed and collapsed, then the name must be 2-30 characters
+    made of letters of any script, combining marks (Devanagari vowel signs are
+    marks, not letters), spaces and ' - . only. Returns the normalised name.
+    """
+    if value is None:
+        raise ValueError("Name is required")
+    name = " ".join(value.split())
+    if not name:
+        raise ValueError("Name cannot be empty")
+    if len(name) < PERSON_NAME_MIN_LENGTH:
+        raise ValueError(f"Name must be at least {PERSON_NAME_MIN_LENGTH} characters long")
+    if len(name) > PERSON_NAME_MAX_LENGTH:
+        raise ValueError(f"Name must be {PERSON_NAME_MAX_LENGTH} characters or less")
+    allowed = all(
+        ch == " "
+        or ch in _PERSON_NAME_PUNCTUATION
+        or unicodedata.category(ch)[0] in ("L", "M")
+        for ch in name
+    )
+    if not allowed or not any(unicodedata.category(ch)[0] == "L" for ch in name):
+        raise ValueError(
+            "Name can contain only letters, spaces, apostrophes, hyphens and dots"
+        )
+    return name
+
+
+_NEPAL_MOBILE = re.compile(r"9[678]\d{8}")
+
+
+def validate_nepal_mobile(value: str | None) -> str | None:
+    """A Nepal mobile number: 10 digits starting 96, 97 or 98, optionally
+    written with spaces/dashes and a +977 / 977 prefix. Empty means "not
+    given" and passes through. The accepted string is returned unchanged
+    (only trimmed), so what is stored stays in whatever format the client sent.
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return value
+    compact = re.sub(r"[\s-]", "", text)
+    for prefix in ("+977", "977"):
+        if compact.startswith(prefix):
+            compact = compact[len(prefix):]
+            break
+    if not _NEPAL_MOBILE.fullmatch(compact):
+        raise ValueError(
+            "Phone must be a 10-digit Nepal mobile number starting with 96, 97 or 98"
+        )
+    return text
+
+
 class VerificationDoc(BaseModel):
     documentType: str = Field(..., max_length=64)
     url: str
@@ -34,7 +96,7 @@ class VerificationDoc(BaseModel):
 
 
 class SignupRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=30)
+    name: str = Field(..., min_length=1, max_length=PERSON_NAME_MAX_LENGTH)
     email: EmailStr
     password: str | None = None
     role: Literal["PATIENT", "THERAPIST"] = "PATIENT"
@@ -61,24 +123,15 @@ class SignupRequest(BaseModel):
         return validate_password_strength(value)
 
 
-    ## -------- Validator for the name field--------
     @field_validator("name")
     @classmethod
-    def validate_name(cls, v: str | None) -> str:
-        if v is None:
-            raise ValueError("Name is required")
+    def _check_signup_name(cls, v: str | None) -> str:
+        return validate_person_name(v)
 
-        if len(v.strip()) == 0:
-            raise ValueError("Name cannot be empty")
-
-        if len(v) > 30:
-            raise ValueError("Name must be 30 characters or less")
-
-        if not all(ch.isalpha() or ch.isspace() for ch in v):
-            raise ValueError("Name must contain only letters and spaces")
-
-        return v.strip()
-
+    @field_validator("phone")
+    @classmethod
+    def _check_signup_phone(cls, v: str | None) -> str | None:
+        return validate_nepal_mobile(v)
 
 
 class LoginRequest(BaseModel):
@@ -135,7 +188,8 @@ class DeleteAccountRequest(BaseModel):
 
 class SendOtpRequest(BaseModel):
     email: EmailStr
-    name: str = ""
+    # Capped like the signup name so a bad name fails at the first step.
+    name: str = Field(default="", max_length=PERSON_NAME_MAX_LENGTH)
 
 
 class VerifyOtpRequest(BaseModel):

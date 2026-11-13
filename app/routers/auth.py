@@ -354,6 +354,14 @@ async def update_my_profile(
     return await _user_with_photo(db, user)
 
 
+def _password_reuse_error() -> HTTPException:
+    # 422 (not 400): clients treat 400 on the reset form as a wrong/expired code.
+    return HTTPException(
+        status_code=422,
+        detail="You cannot reuse a previously used password. Please choose a new password.",
+    )
+
+
 @router.post("/forgot-password")
 async def forgot_password(
     data: ForgotPasswordRequest,
@@ -409,6 +417,12 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
     ):
         raise invalid
 
+    # Only after the code checked out (so an unauthenticated caller cannot probe
+    # the current password) and before it is spent (so the user can retry with
+    # another password on the same code).
+    if verify_password(data.new_password, existing.password):
+        raise _password_reuse_error()
+
     # Consume the code: one verification authorizes exactly one reset.
     await db.emailverification.delete(where={"id": record.id})
     await update_user(
@@ -440,6 +454,8 @@ async def change_password(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Current password is incorrect",
             )
+    if verify_password(data.new_password, current_user.password):
+        raise _password_reuse_error()
     await update_user(
         db,
         current_user.id,

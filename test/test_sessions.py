@@ -66,6 +66,101 @@ class TestListSessions:
         assert response.status_code == 200
         assert response.json()["total"] == 1
 
+    def test_therapist_list_without_a_range_is_unfiltered(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = [MOCK_SESSION]
+        mock_db.session.count.return_value = 1
+
+        response = therapist_client.get("/api/v1/sessions")
+
+        assert response.status_code == 200
+        kwargs = mock_db.session.find_many.call_args.kwargs
+        assert kwargs["where"] == {
+            "therapistId": MOCK_THERAPIST_PROFILE.id,
+            "status": {"not": "PENDING_HOLD"},
+        }
+        assert (kwargs["skip"], kwargs["take"]) == (0, 100)
+
+    def test_therapist_list_filters_by_start_and_end_date(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = [MOCK_SESSION]
+        mock_db.session.count.return_value = 1
+
+        response = therapist_client.get(
+            "/api/v1/sessions?startDate=2026-11-09&endDate=2026-11-15&limit=50"
+        )
+
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
+        kwargs = mock_db.session.find_many.call_args.kwargs
+        assert kwargs["where"]["date"] == {
+            "gte": datetime(2026, 11, 9),
+            "lt": datetime(2026, 11, 16),
+        }
+        assert kwargs["take"] == 50
+        # the total counts the same filtered set
+        assert mock_db.session.count.call_args.kwargs["where"] == kwargs["where"]
+
+    def test_start_date_alone_is_open_ended(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = []
+        mock_db.session.count.return_value = 0
+
+        response = therapist_client.get("/api/v1/sessions?startDate=2026-11-09")
+
+        assert response.status_code == 200
+        where = mock_db.session.find_many.call_args.kwargs["where"]
+        assert where["date"] == {"gte": datetime(2026, 11, 9)}
+
+    def test_patient_list_filters_by_date_too(self, patient_client, mock_db):
+        mock_db.session.find_many.return_value = []
+        mock_db.session.count.return_value = 0
+
+        response = patient_client.get("/api/v1/sessions?endDate=2026-11-09")
+
+        assert response.status_code == 200
+        where = mock_db.session.find_many.call_args.kwargs["where"]
+        assert where["date"] == {"lt": datetime(2026, 11, 10)}
+        assert where["patientId"] == MOCK_PATIENT.id
+
+    @pytest.mark.parametrize(
+        "query", ["startDate=tomorrow", "endDate=2026-13-01", "startDate=09/11/2026"]
+    )
+    def test_a_bad_date_is_rejected(self, therapist_client, mock_db, query):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+
+        response = therapist_client.get(f"/api/v1/sessions?{query}")
+
+        assert response.status_code == 422
+        mock_db.session.find_many.assert_not_awaited()
+
+    def test_a_reversed_range_is_rejected(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+
+        response = therapist_client.get(
+            "/api/v1/sessions?startDate=2026-11-15&endDate=2026-11-09"
+        )
+
+        assert response.status_code == 400
+        mock_db.session.find_many.assert_not_awaited()
+
+    def test_therapist_list_is_ordered_by_date_then_time(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = [MOCK_SESSION]
+        mock_db.session.count.return_value = 1
+
+        response = therapist_client.get("/api/v1/sessions")
+
+        assert response.status_code == 200
+        order = mock_db.session.find_many.call_args.kwargs["order"]
+        assert order == [{"date": "asc"}, {"time": "asc"}]
+
     def test_list_as_therapist_no_profile(self, therapist_client, mock_db):
         mock_db.therapist.find_unique.return_value = None
 
@@ -427,3 +522,102 @@ class TestASlotSurvivesItsDeadSessions:
             "the router turns CONFLICT into a 409; anything else reaches the "
             "patient as a 500"
         )
+
+
+class TestRescheduleCutoff:
+    """A patient can't move a visit that starts in under 2 hours (SCRUM-105)."""
+
+    CURRENT = datetime(2099, 7, 1)  # slot: 2099-07-01 10:00
+    NEW_SLOT = {"newDate": "2099-07-02", "newTime": "11:00"}
+
+    def _freeze(self, monkeypatch, *now):
+        monkeypatch.setattr(
+            "app.services.session.nepal_now", lambda: datetime(*now)
+        )
+
+    def _setup(self, mock_db, session=None):
+        mock_db.session.find_unique.return_value = session or _pending_session(
+            "SCHEDULED", notes=None
+        )
+        mock_db.session.find_first.return_value = None
+        mock_db.setting.find_unique.return_value = None
+        mock_db.session.update.return_value = _confirmed_session()
+
+    def _patch(self, patient_client):
+        return patient_client.patch(
+            "/api/v1/sessions/session-1/reschedule", json=self.NEW_SLOT
+        )
+
+    @pytest.mark.parametrize(
+        "now",
+        [
+            (2099, 7, 1, 8, 1),  # 1h59m before
+            (2099, 7, 1, 9, 59),
+            (2099, 7, 1, 10, 0),  # starting now
+            (2099, 7, 1, 10, 30),  # already started
+            (2099, 7, 1, 23, 0),  # long over, same day
+        ],
+    )
+    def test_inside_two_hours_is_rejected(
+        self, patient_client, mock_db, monkeypatch, now
+    ):
+        self._setup(mock_db)
+        self._freeze(monkeypatch, *now)
+
+        response = self._patch(patient_client)
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == (
+            "You cannot reschedule an appointment within 2 hours of its "
+            "scheduled time. Please contact support for assistance."
+        )
+        mock_db.session.update.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "now",
+        [
+            (2099, 7, 1, 8, 0),  # exactly 2h
+            (2099, 7, 1, 7, 59),  # 2h01m
+            (2099, 6, 30, 10, 0),  # the day before
+        ],
+    )
+    def test_two_hours_or_more_is_allowed(
+        self, patient_client, mock_db, monkeypatch, now
+    ):
+        self._setup(mock_db)
+        self._freeze(monkeypatch, *now)
+
+        response = self._patch(patient_client)
+
+        assert response.status_code == 200
+        data = mock_db.session.update.await_args.kwargs["data"]
+        assert data["time"] == "11:00"
+
+    def test_admin_approving_a_therapist_request_is_not_held_to_it(
+        self, admin_client, mock_db, monkeypatch
+    ):
+        self._setup(mock_db, _pending_session("RESCHEDULE_REQUESTED"))
+        self._freeze(monkeypatch, 2099, 7, 1, 9, 30)  # 30 min before the slot
+
+        response = admin_client.post(
+            "/api/v1/admin/sessions/session-1/resolve-request",
+            json={"action": "approve", **self.NEW_SLOT},
+        )
+
+        assert response.status_code == 200
+        assert mock_db.session.update.await_args.kwargs["data"]["time"] == "11:00"
+
+    def test_a_patient_can_still_ask_for_a_reschedule_late(
+        self, patient_client, mock_db, monkeypatch
+    ):
+        # Cutoff is on the self-service move only; the request-to-therapist
+        # status change (PUT) is untouched.
+        self._setup(mock_db)
+        mock_db.session.update.return_value = _pending_session("RESCHEDULE_REQUESTED")
+        self._freeze(monkeypatch, 2099, 7, 1, 9, 30)
+
+        response = patient_client.put(
+            "/api/v1/sessions/session-1", json={"status": "RESCHEDULE_REQUESTED"}
+        )
+
+        assert response.status_code == 200

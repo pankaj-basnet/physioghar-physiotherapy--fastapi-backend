@@ -6,6 +6,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from prisma import Prisma
 
+# Where each seeded city's therapists work from and how far they travel, so the
+# booking service-area check (SCRUM-104) measures distance for them instead of
+# only comparing city names. City centre, radius in km.
+CITY_COVERAGE = {
+    "Kathmandu": {"latitude": 27.7172, "longitude": 85.3240, "serviceRadiusKm": 15},
+    "Lalitpur": {"latitude": 27.6588, "longitude": 85.3247, "serviceRadiusKm": 15},
+    "Bhaktapur": {"latitude": 27.6710, "longitude": 85.4298, "serviceRadiusKm": 15},
+    "Pokhara": {"latitude": 28.2096, "longitude": 83.9856, "serviceRadiusKm": 20},
+    "Chitwan": {"latitude": 27.6833, "longitude": 84.4333, "serviceRadiusKm": 25},
+    "Biratnagar": {"latitude": 26.4525, "longitude": 87.2718, "serviceRadiusKm": 20},
+}
+
 THERAPISTS = [
     {
         "email": "therapist@test.com",
@@ -134,6 +146,7 @@ async def main():
             continue
 
         data = {k: v for k, v in t.items() if k != "email"}
+        data.update(CITY_COVERAGE.get(t["city"], {}))
         therapist = await db.therapist.create(data={"userId": user.id, **data})
         print(f"CREATED Therapist profile — {t['name']} (id={therapist.id})")
 
