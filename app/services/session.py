@@ -321,7 +321,8 @@ async def get_sessions_for_therapist(
         where=where,
         skip=skip,
         take=limit,
-        order={"date": "asc"},
+        # Date alone left a day's visits in arbitrary order (1 PM above 10 AM).
+        order=[{"date": "asc"}, {"time": "asc"}],
         include={
             "therapist": True,
             "patient": {"include": {"patientProfile": True}},

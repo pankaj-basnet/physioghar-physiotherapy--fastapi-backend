@@ -99,7 +99,8 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
 
     sessions = await db.session.find_many(
         where={"patientId": user_id, "status": "SCHEDULED", "date": {"gte": today}},
-        order={"date": "asc"},
+        # Same-day visits: the earlier one is the "next" one.
+        order=[{"date": "asc"}, {"time": "asc"}],
     )
 
     next_session = None
