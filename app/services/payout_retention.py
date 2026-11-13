@@ -26,6 +26,9 @@ async def prepare_therapist_deletion(db: Prisma, therapist_id: str) -> None:
         if await tx.payoutrequest.count(where={"therapistId": therapist_id}):
             raise HTTPException(status.HTTP_409_CONFLICT, REFUSAL)
         await tx.payoutaccount.delete_many(where={"therapistId": therapist_id})
+        # Bonuses never withdrawn are forfeited with the account; with no payout
+        # request, no bonus money ever left, so there is nothing to reconcile.
+        await tx.therapistbonus.delete_many(where={"therapistId": therapist_id})
 
 
 async def prepare_user_deletion(db: Prisma, user_id: str) -> None:

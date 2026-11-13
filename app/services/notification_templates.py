@@ -514,7 +514,12 @@ _DEFS: tuple[TemplateDef, ...] = (
                 (Placeholder("joiner_name", "Bishal"),),
                 "{joiner_name} joined with your code",
                 "{joiner_name} signed up using your referral code. You earn "
-                "points once they complete their first session.",
+                + (
+                    "points when they book their first session, or, for a "
+                    "physiotherapist, once they are verified."
+                    if audience == _T
+                    else "points when they book their first session."
+                ),
             ),
             TemplateDef(
                 _N.REFERRAL_REWARDED,
@@ -522,8 +527,13 @@ _DEFS: tuple[TemplateDef, ...] = (
                 "Referral points landed in the recipient's ledger.",
                 (POINTS,),
                 "You earned {points} points",
-                "Your referral completed their first session. Points become "
-                "available after a short hold.",
+                "Thanks for your referral. The points are in your rewards "
+                "balance."
+                + (
+                    " Redeem them into your earnings once you reach a level."
+                    if audience == _T
+                    else ""
+                ),
             ),
             TemplateDef(
                 _N.POINTS_MATURED,
@@ -531,8 +541,12 @@ _DEFS: tuple[TemplateDef, ...] = (
                 "Held points finished their hold and can now be spent.",
                 (POINTS,),
                 "{points} points are ready to use",
-                "Your held points have cleared. Apply them to your next booking "
-                "to lower the fee.",
+                "Your held points have cleared. "
+                + (
+                    "Redeem them into your earnings once you reach a level."
+                    if audience == _T
+                    else "Apply them to your next booking to lower the fee."
+                ),
             ),
         )
     ),

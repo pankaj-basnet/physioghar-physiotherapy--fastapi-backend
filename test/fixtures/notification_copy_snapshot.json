@@ -625,7 +625,7 @@
       "type": "REFERRAL_JOINED",
       "recipientRole": "PATIENT",
       "title": "Bishal joined with your code",
-      "body": "Bishal signed up using your referral code. You earn points once they complete their first session.",
+      "body": "Bishal signed up using your referral code. You earn points when they book their first session.",
       "refType": "REFERRAL",
       "refId": "user-9"
     }
@@ -635,7 +635,7 @@
       "type": "REFERRAL_JOINED",
       "recipientRole": "PATIENT",
       "title": "Someone joined with your code",
-      "body": "Someone signed up using your referral code. You earn points once they complete their first session.",
+      "body": "Someone signed up using your referral code. You earn points when they book their first session.",
       "refType": "REFERRAL",
       "refId": "user-9"
     }
@@ -645,7 +645,7 @@
       "type": "REFERRAL_JOINED",
       "recipientRole": "THERAPIST",
       "title": "Sita joined with your code",
-      "body": "Sita signed up using your referral code. You earn points once they complete their first session.",
+      "body": "Sita signed up using your referral code. You earn points when they book their first session, or, for a physiotherapist, once they are verified.",
       "refType": "REFERRAL",
       "refId": "user-9"
     }
@@ -655,7 +655,7 @@
       "type": "REFERRAL_REWARDED",
       "recipientRole": "PATIENT",
       "title": "You earned 250 points",
-      "body": "Your referral completed their first session. Points become available after a short hold.",
+      "body": "Thanks for your referral. The points are in your rewards balance.",
       "refType": "REFERRAL",
       "refId": "pt-1"
     }
@@ -665,7 +665,7 @@
       "type": "REFERRAL_REWARDED",
       "recipientRole": "THERAPIST",
       "title": "You earned 250 points",
-      "body": "Your referral completed their first session. Points become available after a short hold.",
+      "body": "Thanks for your referral. The points are in your rewards balance. Redeem them into your earnings once you reach a level.",
       "refType": "REFERRAL",
       "refId": "pt-1"
     }
@@ -685,7 +685,7 @@
       "type": "POINTS_MATURED",
       "recipientRole": "THERAPIST",
       "title": "500 points are ready to use",
-      "body": "Your held points have cleared. Apply them to your next booking to lower the fee.",
+      "body": "Your held points have cleared. Redeem them into your earnings once you reach a level.",
       "refType": "POINTS",
       "refId": null
     }

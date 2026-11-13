@@ -338,3 +338,54 @@ class TestPackageVisits:
         result = balance([fresh], [payment(sid=None, package="pk1")])
         assert result.total_earned == 0
         assert result.on_hold == Decimal("1500.00")
+
+
+def bonus(amount="1000", release_at=NOW - timedelta(days=1), created_at=None, status="ACTIVE"):
+    return SimpleNamespace(
+        amount=Decimal(amount),
+        releaseAt=release_at,
+        createdAt=created_at or NOW - timedelta(days=8),
+        status=status,
+    )
+
+
+class TestReferralBonuses:
+    def _with(self, bonuses, requests=()):
+        return compute_earnings([], [], list(requests), NOW, HOLD, bonuses)
+
+    def test_a_released_bonus_is_withdrawable(self):
+        result = self._with([bonus("1000")])
+        assert result.total_earned == Decimal("1000.00")
+        assert result.bonus_earned == Decimal("1000.00")
+        assert result.available == Decimal("1000.00")
+        assert result.on_hold == Decimal("0.00")
+
+    def test_a_held_bonus_is_on_hold_not_available(self):
+        result = self._with([bonus("500", release_at=NOW + timedelta(days=3))])
+        assert result.total_earned == Decimal("0.00")
+        assert result.on_hold == Decimal("500.00")
+        assert result.bonus_on_hold == Decimal("500.00")
+        assert result.available == Decimal("0.00")
+
+    def test_a_reversed_bonus_never_counts(self):
+        result = self._with([bonus("1000", status="REVERSED")])
+        assert result.total_earned == Decimal("0.00")
+        assert result.on_hold == Decimal("0.00")
+
+    def test_bonuses_add_to_session_earnings_and_payouts_draw_on_both(self):
+        result = compute_earnings(
+            [session()], [payment()], [request(2000, "PAID")], NOW, HOLD, [bonus("1000")]
+        )
+        assert result.total_earned == Decimal("2500.00")
+        assert result.available == Decimal("500.00")
+
+    def test_the_chart_puts_a_bonus_in_the_month_it_was_earned(self):
+        result = self._with([bonus("1000", created_at=NOW - timedelta(hours=1))])
+        current = result.monthly[-1]
+        assert current.amount == Decimal("1000.00")
+        assert current.bonus == Decimal("1000.00")
+
+    def test_no_bonuses_argument_keeps_the_old_behaviour(self):
+        result = compute_earnings([session()], [payment()], [], NOW, HOLD)
+        assert result.total_earned == Decimal("1500.00")
+        assert result.bonus_earned == Decimal("0.00")

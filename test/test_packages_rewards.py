@@ -150,6 +150,7 @@ class TestSettlement:
 class TestSchedulingIsAllOrNothing:
     @pytest.mark.asyncio
     async def test_a_clash_cancels_the_visits_already_made(self, monkeypatch):
+        monkeypatch.setattr(pp, "is_eligible_therapist", AsyncMock(return_value=True))
         monkeypatch.setattr(pp, "open_times", AsyncMock(return_value=["15:00"]))
         monkeypatch.setattr(
             pp,
@@ -184,6 +185,44 @@ class TestSchedulingIsAllOrNothing:
     def test_cancelled_visits_can_be_scheduled_again(self):
         purchase = _purchase(sessions=[NS(status="CANCELLED"), NS(status="SCHEDULED")])
         assert pp.remaining_to_schedule(purchase) == 7
+
+
+class TestTherapistsMatchThePackage:
+    @pytest.mark.asyncio
+    async def test_only_qualified_specialties_are_offered(self):
+        db = MagicMock()
+        db.therapist.find_many = AsyncMock(return_value=[])
+        await pp.bookable_therapists(db, ["Neurological", "Geriatric & neuro"])
+        where = db.therapist.find_many.await_args.kwargs["where"]
+        assert where["OR"] == [
+            {"specialty": {"equals": "Neurological", "mode": "insensitive"}},
+            {"specialty": {"equals": "Geriatric & neuro", "mode": "insensitive"}},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_package_without_specialties_offers_everyone(self):
+        db = MagicMock()
+        db.therapist.find_many = AsyncMock(return_value=[])
+        await pp.bookable_therapists(db, [])
+        assert "OR" not in db.therapist.find_many.await_args.kwargs["where"]
+
+    @pytest.mark.asyncio
+    async def test_a_purchase_reads_its_packages_specialties(self):
+        db = MagicMock()
+        db.package.find_unique = AsyncMock(return_value=NS(specialties=["Neurological", " "]))
+        assert await pp.package_specialties(db, NS(packageId="p1")) == ["Neurological"]
+        assert await pp.package_specialties(db, NS(packageId=None)) == []
+
+    @pytest.mark.asyncio
+    async def test_an_unqualified_therapist_cannot_be_booked(self, monkeypatch):
+        monkeypatch.setattr(pp, "is_eligible_therapist", AsyncMock(return_value=False))
+        purchase = _purchase(status=pp.ACTIVE, weeks=2, sessionsPerWeek=4)
+        with pytest.raises(ValueError, match="doesn't deliver this package"):
+            await pp.schedule_visits(
+                MagicMock(), purchase, therapist_id="t9", start=date(2099, 11, 9),
+                weekdays=["Mon", "Tue", "Thu", "Fri"], time="15:00", address="x",
+                landmark=None, health_condition=None,
+            )
 
 
 class TestManageCatalogue:

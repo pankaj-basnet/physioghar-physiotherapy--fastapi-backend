@@ -101,13 +101,9 @@ def follow_ups():
             "app.routers.sessions.after_status_change",
             new=AsyncMock(return_value=[]),
         ) as settle,
-        patch(
-            "app.routers.sessions.award_referral_for_session",
-            new=AsyncMock(return_value=[]),
-        ) as award,
         patch("app.routers.sessions.notify_payment_received", new=AsyncMock()),
     ):
-        yield SimpleNamespace(notify=notify, settle=settle, award=award)
+        yield SimpleNamespace(notify=notify, settle=settle)
 
 
 @pytest.fixture
@@ -257,8 +253,8 @@ class TestEnd:
 
         assert response.status_code == 200, response.text
         follow_ups.settle.assert_awaited_once()
+        # The referral release runs inside after_status_change (settle).
         follow_ups.notify.assert_called_once()
-        follow_ups.award.assert_awaited_once()
 
     def test_a_visit_cannot_end_before_it_starts(self, therapist_client, ready):
         _queue(ready, _session())

@@ -18,6 +18,10 @@ and to no single visit. Each completed visit of an online-paid package earns its
 own fee. Cancelling a package refunds only the visits not yet done, so that
 refund never reduces a completed visit's share.
 
+Bonuses (`TherapistBonus`, e.g. points redeemed into earnings) are added on top: an ACTIVE
+bonus is on hold until its `releaseAt`, then counts toward `total_earned`. A
+REVERSED one never counts (the loader does not even fetch it).
+
 Known gap: a refund after money was withdrawn can push `total_earned` below
 `withdrawn`. `available` clamps at zero; nothing claws the difference back.
 """
@@ -48,8 +52,9 @@ class EarnedSession:
 @dataclass(frozen=True)
 class MonthTotal:
     month: str  # "2026-06"
-    amount: Decimal
+    amount: Decimal  # sessions + bonuses
     partial: bool
+    bonus: Decimal = Decimal("0.00")  # the bonus part of `amount`
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,9 @@ class EarningsBalance:
     in_progress: Decimal
     available: Decimal
     monthly: list[MonthTotal]
+    # The bonus parts of total_earned and on_hold.
+    bonus_earned: Decimal = Decimal("0.00")
+    bonus_on_hold: Decimal = Decimal("0.00")
 
 
 def _money(value) -> Decimal:
@@ -70,7 +78,8 @@ def _quantize(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _pays_the_therapist(payment) -> bool:
+def pays_the_therapist(payment) -> bool:
+    """An online payment that earns the therapist money (not cash or manual)."""
     provider = str(payment.provider or "").strip().lower()
     return (
         payment.status in _EARNING_PAYMENT_STATUSES
@@ -84,7 +93,7 @@ def _latest_online_payments(payments, key) -> dict[str, object]:
     chosen: dict[str, object] = {}
     for payment in payments:
         owner = key(payment)
-        if not owner or not _pays_the_therapist(payment):
+        if not owner or not pays_the_therapist(payment):
             continue
         current = chosen.get(owner)
         if current is None or _paid_at_key(payment) > _paid_at_key(current):
@@ -155,18 +164,48 @@ def _chart_months(now: datetime) -> list[str]:
     return months[::-1]
 
 
-def monthly_series(earned: list[EarnedSession], now: datetime) -> list[MonthTotal]:
-    """The last six Nepal-time months, oldest first; the current one is partial."""
+def _month_key(moment: datetime) -> str:
+    return f"{moment.year:04d}-{moment.month:02d}"
+
+
+def _active_bonuses(bonuses):
+    return [b for b in bonuses or () if getattr(b, "status", "ACTIVE") == "ACTIVE"]
+
+
+def _bonus_released(bonus, now: datetime) -> bool:
+    return to_nepal(bonus.releaseAt) <= to_nepal(now)
+
+
+def monthly_series(
+    earned: list[EarnedSession], now: datetime, bonuses=()
+) -> list[MonthTotal]:
+    """The last six Nepal-time months, oldest first; the current one is partial.
+
+    A bonus falls in the month it was earned (created), like a visit falls in
+    the month it ended.
+    """
     months = _chart_months(now)
     totals = {month: _ZERO for month in months}
+    bonus_totals = {month: _ZERO for month in months}
     for item in earned:
-        key = f"{item.ended_at.year:04d}-{item.ended_at.month:02d}"
+        key = _month_key(item.ended_at)
         if key in totals:
             totals[key] += item.amount
-    return [MonthTotal(m, totals[m], partial=(m == months[-1])) for m in months]
+    for bonus in _active_bonuses(bonuses):
+        key = _month_key(to_nepal(bonus.createdAt))
+        if key in totals:
+            amount = _quantize(_money(bonus.amount))
+            totals[key] += amount
+            bonus_totals[key] += amount
+    return [
+        MonthTotal(m, totals[m], partial=(m == months[-1]), bonus=bonus_totals[m])
+        for m in months
+    ]
 
 
-def compute_earnings(sessions, payments, requests, now: datetime, hold_days: int) -> EarningsBalance:
+def compute_earnings(
+    sessions, payments, requests, now: datetime, hold_days: int, bonuses=()
+) -> EarningsBalance:
     """The whole picture: totals by state, what can be withdrawn, the chart.
 
     `totalEarned = withdrawn + inProgress + available` holds except where the
@@ -175,6 +214,15 @@ def compute_earnings(sessions, payments, requests, now: datetime, hold_days: int
     earned = earned_sessions(sessions, payments, now, hold_days)
     total_earned = sum((e.amount for e in earned if e.released), _ZERO)
     on_hold = sum((e.amount for e in earned if not e.released), _ZERO)
+    active = _active_bonuses(bonuses)
+    bonus_earned = sum(
+        (_quantize(_money(b.amount)) for b in active if _bonus_released(b, now)), _ZERO
+    )
+    bonus_on_hold = sum(
+        (_quantize(_money(b.amount)) for b in active if not _bonus_released(b, now)), _ZERO
+    )
+    total_earned += bonus_earned
+    on_hold += bonus_on_hold
     withdrawn = sum((_money(r.amount) for r in requests if r.status == "PAID"), _ZERO)
     in_progress = sum((_money(r.amount) for r in requests if r.status in _IN_PROGRESS), _ZERO)
     return EarningsBalance(
@@ -183,5 +231,7 @@ def compute_earnings(sessions, payments, requests, now: datetime, hold_days: int
         withdrawn=withdrawn,
         in_progress=in_progress,
         available=max(_ZERO, total_earned - withdrawn - in_progress),
-        monthly=monthly_series(earned, now),
+        monthly=monthly_series(earned, now, active),
+        bonus_earned=bonus_earned,
+        bonus_on_hold=bonus_on_hold,
     )

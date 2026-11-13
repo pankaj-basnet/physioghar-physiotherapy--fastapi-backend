@@ -1,8 +1,8 @@
 """A therapist's earnings picture, loaded from the database.
 
 The rules live in `earnings_balance.py`; this module only fetches the rows they
-need: the completed sessions, the payments that paid for them, and the payout
-requests. It runs on either the plain client or a transaction handle, which is
+need: the completed sessions, the payments that paid for them, the active
+bonuses, and the payout requests. It runs on either the plain client or a transaction handle, which is
 how a new request recomputes the balance under the therapist's lock.
 """
 
@@ -44,7 +44,12 @@ async def load_earnings(
         where={"therapistId": therapist_id},
         order=[{"requestedAt": "desc"}, {"id": "desc"}],
     )
-    balance = compute_earnings(sessions, payments, requests, now, settings.payout_hold_days)
+    bonuses = await db.therapistbonus.find_many(
+        where={"therapistId": therapist_id, "status": "ACTIVE"}
+    )
+    balance = compute_earnings(
+        sessions, payments, requests, now, settings.payout_hold_days, bonuses
+    )
     return balance, requests
 
 

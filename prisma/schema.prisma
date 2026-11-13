@@ -100,7 +100,8 @@ model User {
   /// supplying a current one.
   hasPassword   Boolean   @default(true)
   tokenVersion  Int       @default(0)
-  referralCode  String?
+  /// Unique: attribution looks the referrer up by this code.
+  referralCode  String?   @unique
   /// Google account subject ("sub" claim). Set on first Google sign-in and
   /// then pinned: a different Google account with the same email is refused.
   googleId      String?   @unique
@@ -135,7 +136,6 @@ model User {
   @@index([role])
   @@index([status])
   @@index([city])
-  @@index([referralCode])
   @@index([referredById])
   @@index([role, status])
 }
@@ -230,6 +230,7 @@ model Therapist {
   reviewedBy Review[]
   payoutAccounts PayoutAccount[]
   payoutRequests PayoutRequest[]
+  bonuses        TherapistBonus[]
   createdReports Report[]
   availabilitySlots AvailabilitySlot[]
   recurringPatterns RecurringPattern[]
@@ -1038,6 +1039,9 @@ model Package {
   durationOptions Json @default("[]")
   /// [{title, description}], one per stage of the programme.
   weeklyPlan      Json @default("[]")
+  /// Therapist specialties qualified to deliver this package (matched against
+  /// Therapist.specialty, case-insensitive). Empty = any bookable therapist.
+  specialties     String[] @default([])
   purchases PackagePurchase[]
   featured  Boolean  @default(false)
   sortOrder Int      @default(0)
@@ -1207,4 +1211,34 @@ model RewardVoucher {
 
   @@index([userId, status])
   @@index([refType, refId])
+}
+
+/// Cash a therapist earns on top of session fees, e.g. a referral bonus. Counts
+/// toward withdrawable earnings once `releaseAt` has passed and it is ACTIVE.
+/// Rows are never deleted: a clawback sets REVERSED, so the history stays legible.
+model TherapistBonus {
+  id             String    @id @default(cuid())
+  therapistId    String
+  therapist      Therapist @relation(fields: [therapistId], references: [id], onDelete: Restrict)
+  amount         Decimal   @db.Decimal(12, 2)
+  /// REFERRAL for now; room for other bonus kinds later.
+  type           String
+  /// ACTIVE or REVERSED. Held vs released is read from `releaseAt`.
+  status         String    @default("ACTIVE")
+  /// What triggered it (SESSION + session id for a referral).
+  refType        String?
+  refId          String?
+  /// The referred user, for a referral bonus.
+  refereeId      String?
+  reason         String?
+  /// "referral:{refereeId}:referrer" -- one bonus per referred user, ever.
+  idempotencyKey String    @unique
+  releaseAt      DateTime
+  reversedAt     DateTime?
+  reversedReason String?
+  createdAt      DateTime  @default(now())
+
+  @@index([therapistId, status])
+  @@index([refType, refId])
+  @@index([refereeId])
 }

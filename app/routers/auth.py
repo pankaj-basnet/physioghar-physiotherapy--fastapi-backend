@@ -4,6 +4,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from datetime import datetime, timezone
 from prisma import Prisma
 
+from app.services.referrals import resolve_referrer
 from app.services.rewards import issue_welcome_voucher
 from prisma.enums import Role
 
@@ -224,6 +225,8 @@ async def signup(
     if role_val == "THERAPIST":
         # Therapists require admin verification before they become active.
         user_data["status"] = "PENDING"
+        # Given now so the code and link work the moment they are approved.
+        user_data["referralCode"] = generate_referral_code()
         # Therapists apply without a password. Store a random placeholder that is
         # never emailed — the admin approval step replaces it with a real
         # temporary password that is emailed to the therapist.
@@ -233,17 +236,17 @@ async def signup(
 
     # Referral attribution: captured only here, at signup, and never changed
     # afterwards -- retro-attribution would let anyone claim a referral after
-    # the fact.
-    submitted_code = (payload.get("referralCode") or "").strip()
-    if submitted_code:
-        referrer = await db.user.find_first(
-            where={"referralCode": submitted_code}
-        )
-        # A referrer must exist, must be a different account, and must share
-        # the role: the currencies and milestones differ per side.
-        if referrer and referrer.email != data.email and referrer.role == user_data["role"]:
-            user_data["referredByCode"] = submitted_code
-            user_data["referredById"] = referrer.id
+    # the fact. Which role may refer which lives in app.services.referrals.
+    referrer = await resolve_referrer(
+        db,
+        payload.get("referralCode"),
+        referee_role=user_data["role"],
+        referee_email=data.email,
+        referee_phone=payload.get("phone"),
+    )
+    if referrer:
+        user_data["referredByCode"] = payload["referralCode"].strip().upper()
+        user_data["referredById"] = referrer.id
 
     user = await create_user(db, user_data)
 

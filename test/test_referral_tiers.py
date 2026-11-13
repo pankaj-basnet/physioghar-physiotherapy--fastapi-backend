@@ -31,9 +31,3 @@ class TestTiers:
     def test_tiers_follow_config_rather_than_being_hardcoded(self):
         config = {**DEFAULT_CONFIG, "referralAwardTherapistRefersTherapist": 2500}
         assert _referral_amount(config, user("THERAPIST"), user("THERAPIST")) == 2500
-
-
-class TestOneSided:
-    def test_the_referee_is_not_paid_for_being_invited(self):
-        # The design shows a single figure, the referrer's.
-        assert DEFAULT_CONFIG["referralAwardsBothSides"] is False

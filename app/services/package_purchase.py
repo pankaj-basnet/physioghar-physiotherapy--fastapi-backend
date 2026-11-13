@@ -353,12 +353,31 @@ async def cancel_package(db: Prisma, purchase, *, actor_id: str | None = None) -
 # -- Scheduling ---------------------------------------------------------------
 
 
-async def bookable_therapists(db: Prisma) -> list:
+async def package_specialties(db: Prisma, purchase) -> list[str]:
+    """Specialties qualified for this purchase's package; empty means any therapist."""
+    if not purchase.packageId:
+        return []
+    package = await db.package.find_unique(where={"id": purchase.packageId})
+    return [s for s in (getattr(package, "specialties", None) or []) if s.strip()]
+
+
+async def bookable_therapists(db: Prisma, specialties: list[str] | None = None) -> list:
+    where: dict = {"listingType": "BOOKABLE", "user": {"is": {"status": "APPROVED"}}}
+    if specialties:
+        # Specialty is free text, so match each qualified one case-insensitively.
+        where["OR"] = [
+            {"specialty": {"equals": s.strip(), "mode": "insensitive"}} for s in specialties
+        ]
     return await db.therapist.find_many(
-        where={"listingType": "BOOKABLE", "user": {"is": {"status": "APPROVED"}}},
+        where=where,
         order={"rating": "desc"},
         take=MAX_CANDIDATE_THERAPISTS,
     )
+
+
+async def is_eligible_therapist(db: Prisma, purchase, therapist_id: str) -> bool:
+    eligible = await bookable_therapists(db, await package_specialties(db, purchase))
+    return any(t.id == therapist_id for t in eligible)
 
 
 async def open_times(db: Prisma, therapist_id: str, dates: list[date]) -> list[str]:
@@ -399,10 +418,12 @@ async def schedule_options(
     count = remaining_to_schedule(purchase)
     dates = visit_dates(start, purchase.weeks, weekdays, count)
     if therapist_id:
+        if not await is_eligible_therapist(db, purchase, therapist_id):
+            raise ValueError("That physiotherapist doesn't deliver this package.")
         times = await open_times(db, therapist_id, dates)
     else:
         found: set[str] = set()
-        for therapist in await bookable_therapists(db):
+        for therapist in await bookable_therapists(db, await package_specialties(db, purchase)):
             found.update(await open_times(db, therapist.id, dates))
         times = sorted(found)
     return {
@@ -437,10 +458,13 @@ async def schedule_visits(
         raise ValueError("Those days do not fit every session in this package.")
 
     if therapist_id:
+        # Server-side check: the picker only lists qualified therapists, but the API must too.
+        if not await is_eligible_therapist(db, purchase, therapist_id):
+            raise ValueError("That physiotherapist doesn't deliver this package.")
         if time not in await open_times(db, therapist_id, dates):
             raise SlotUnavailable()
     else:
-        for therapist in await bookable_therapists(db):
+        for therapist in await bookable_therapists(db, await package_specialties(db, purchase)):
             if time in await open_times(db, therapist.id, dates):
                 therapist_id = therapist.id
                 break

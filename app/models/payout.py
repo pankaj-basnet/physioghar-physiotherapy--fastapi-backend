@@ -118,6 +118,8 @@ class MonthlyEarnings(BaseModel):
     month: str
     amount: float
     partial: bool
+    #: The referral-bonus part of `amount`.
+    bonus: float = 0.0
 
 
 class EarningsSummary(BaseModel):
@@ -126,6 +128,9 @@ class EarningsSummary(BaseModel):
     withdrawn: float
     inProgress: float
     onHold: float
+    #: The referral-bonus parts of `totalEarned` and `onHold`.
+    bonusEarned: float = 0.0
+    bonusOnHold: float = 0.0
     holdDays: int
     limits: PayoutLimits
     monthly: list[MonthlyEarnings]

@@ -1,9 +1,22 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from prisma import Prisma
 
-from app.config import settings
-from app.models.points import RewardCatalogPayload
+from app.models.points import (
+    RedeemEarningsRequest,
+    RedeemEarningsResponse,
+    RedemptionLevel,
+    RedemptionOptionsResponse,
+    RewardCatalogPayload,
+)
 from app.services import rewards
+from app.services.points import award_verified_referrals_for, referee_from_key
+from app.services.points_cashout import redeem_for_earnings, redemption_levels
+from app.services.referrals import (
+    ensure_referral_code,
+    referral_link,
+    role_name,
+    share_message,
+)
 
 from app import (
     ApplyPointsRequest,
@@ -41,6 +54,8 @@ async def my_points(
 ):
     # Held awards mature on read: a balance is only observed when someone
     # looks, so there is nothing for a scheduler to do.
+    if role_name(current_user.role) == "THERAPIST":
+        await award_verified_referrals_for(db, current_user.id)
     await mature_pending(db, current_user.id)
     totals = await get_balance(db, current_user.id)
     config = await get_config(db)
@@ -67,64 +82,146 @@ async def my_referrals(
 ):
     """Code, link and the history list, for both roles.
 
-    Replaces the split between GET /patients/me/referral and the therapist
-    dashboard's referral fields, which also disagreed on link format.
+    Every referral pays points. A therapist earns them when a referred
+    physiotherapist is verified or a referred patient books; a patient when a
+    referred patient books. Booking points stay pending until a visit is done.
     """
     config = await get_config(db)
-    code = current_user.referralCode or ""
+    code = await ensure_referral_code(db, current_user)
+    is_therapist = role_name(current_user.role) == "THERAPIST"
+    if is_therapist:
+        await award_verified_referrals_for(db, current_user.id)
 
     referred = await db.user.find_many(
         where={"referredById": current_user.id}, order={"createdAt": "desc"}
     )
+    rows = await db.pointtransaction.find_many(
+        where={
+            "userId": current_user.id,
+            "type": "REFERRAL_EARN",
+            "idempotencyKey": {"startswith": "referral:"},
+        },
+        order={"createdAt": "asc"},
+    ) if referred else []
 
-    entries = []
-    for user in referred:
-        rows = await db.pointtransaction.find_many(
-            where={
-                "userId": current_user.id,
-                "type": "REFERRAL_EARN",
-                "idempotencyKey": "referral:{}:referrer".format(user.id),
-            }
-        )
-        row = rows[0] if rows else None
-        if row is None:
-            state, points = "JOINED", None
-        elif row.status == "PENDING":
-            state, points = "PENDING", row.delta
-        elif row.status == "REVERSED":
-            state, points = "REVERSED", None
-        else:
-            state, points = "REWARDED", row.delta
+    # The live award per referee wins over an older reversed one.
+    by_referee: dict = {}
+    for row in rows or []:
+        referee_id = referee_from_key(row.idempotencyKey)
+        if referee_id is None:
+            continue
+        current = by_referee.get(referee_id)
+        if current is None or current.status == "REVERSED" or row.status != "REVERSED":
+            by_referee[referee_id] = row
 
-        entries.append(
-            ReferralEntry(
-                id=user.id,
-                name=user.name,
-                state=state,
-                points=points,
-                joinedAt=user.createdAt,
-            )
-        )
-
-    # A therapist's headline is the therapist-to-therapist tier, which is the
-    # figure their screen advertises; a patient sees the friend rate.
-    if current_user.role == "THERAPIST":
-        headline = int(config["referralAwardTherapistRefersTherapist"])
-    else:
-        headline = int(config["referralAwardPatientReferrer"])
-
-    earned_rows = await db.pointtransaction.find_many(
-        where={"userId": current_user.id, "type": "REFERRAL_EARN"}
+    entries = [_entry(user, by_referee.get(user.id)) for user in referred]
+    total_earned = sum(
+        r.delta for r in rows or [] if r.status in ("PENDING", "AVAILABLE") and r.delta > 0
     )
-    total_earned = sum(r.delta for r in earned_rows if r.delta > 0)
+    if is_therapist:
+        awards = {
+            "THERAPIST": int(config["referralAwardTherapistRefersTherapist"]),
+            "PATIENT": int(config["referralAwardTherapistRefersPatient"]),
+        }
+        # The figure their screen advertises is the therapist-to-therapist tier.
+        headline = awards["THERAPIST"]
+    else:
+        awards = {"PATIENT": int(config["referralAwardPatientReferrer"])}
+        headline = awards["PATIENT"]
 
+    link = referral_link(code)
     return ReferralSummaryResponse(
         code=code,
-        link="{}/r/{}".format(settings.app_public_url.rstrip("/"), code),
+        link=link,
         awardPoints=headline,
+        rewardType="POINTS",
+        awards=awards,
+        refereeDiscount=int(config.get("refereeDiscountNpr") or 0),
         totalEarned=total_earned,
+        shareMessage=share_message(config, current_user.role, code=code, link=link),
+        redemptionLevels=redemption_levels(config) if is_therapist else [],
         referrals=entries,
     )
+
+
+def _no_reward_state(user) -> str:
+    """Where a referral stands before any reward row exists."""
+    status = role_name(getattr(user, "status", None) or "APPROVED")
+    if status == "PENDING":
+        return "APPLIED"  # a referred therapist awaiting verification
+    if status == "REJECTED":
+        return "INACTIVE"
+    return "JOINED"
+
+
+def _entry(user, row) -> ReferralEntry:
+    if row is None:
+        state, points = _no_reward_state(user), None
+    elif row.status == "PENDING":
+        state, points = "PENDING", row.delta
+    elif row.status == "REVERSED":
+        # Taken back (booking cancelled, account suspended). They can still
+        # qualify again, so show where they stand now.
+        state, points = _no_reward_state(user), None
+        if state == "JOINED":
+            state = "REVERSED"
+    else:
+        state, points = "REWARDED", row.delta
+    return ReferralEntry(
+        id=user.id,
+        name=user.name,
+        state=state,
+        points=points,
+        role=role_name(user.role),
+        joinedAt=user.createdAt,
+    )
+
+
+# -- Therapists: points into earnings ---------------------------------------
+
+
+@router.get("/me/redemption", response_model=RedemptionOptionsResponse)
+async def my_redemption_options(
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """The levels a therapist can redeem, and which they can afford now."""
+    if role_name(current_user.role) != "THERAPIST":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    await award_verified_referrals_for(db, current_user.id)
+    await mature_pending(db, current_user.id)
+    balance = (await get_balance(db, current_user.id))["balance"]
+    config = await get_config(db)
+    return RedemptionOptionsResponse(
+        balance=balance,
+        levels=[
+            RedemptionLevel(**level, affordable=balance >= level["points"])
+            for level in redemption_levels(config)
+        ],
+    )
+
+
+@router.post(
+    "/me/redeem-earnings",
+    response_model=RedeemEarningsResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def redeem_into_earnings(
+    data: RedeemEarningsRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=100),
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Redeem one level: the points leave, the rupees join earnings at once
+    and are withdrawn with a normal payout request."""
+    if role_name(current_user.role) != "THERAPIST":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    result, error = await redeem_for_earnings(
+        db, current_user, data.points, idempotency_key=idempotency_key
+    )
+    if error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
+    return RedeemEarningsResponse(**result)
 
 
 @router.post("/sessions/{session_id}/apply", response_model=ApplyPointsResponse)

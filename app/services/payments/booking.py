@@ -76,6 +76,13 @@ async def promote_hold_after_payment(db: Prisma, payment, notify: Notify | None 
         )
         return "CONFLICT"
     await update_session(db, held["id"], {"status": "SCHEDULED"})
+    from types import SimpleNamespace
+
+    from app.services.points import award_referral_for_booking
+
+    await award_referral_for_booking(
+        db, SimpleNamespace(id=held["id"], patientId=held.get("patientId"))
+    )
     if notify is not None:
         result = notify(held["id"])
         if hasattr(result, "__await__"):

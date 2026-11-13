@@ -9,7 +9,7 @@ from app.services.payout_retention import prepare_therapist_deletion
 from app.services.photo_policy import patient_photo_links, profile_photos
 from app.services.review import get_review_page, review_item
 from app.services.review_rules import display_name
-from app.services.patient import generate_referral_code
+from app.services.referrals import ensure_referral_code, referral_link
 
 
 async def get_therapists(
@@ -310,11 +310,8 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
             }
         )
 
-    code = user.referralCode
-    if not code:
-        code = generate_referral_code()
-        await db.user.update(where={"id": user_id}, data={"referralCode": code})
-    link = f"https://sahayatri.np/join/{code}"
+    code = await ensure_referral_code(db, user)
+    link = referral_link(code)
 
     return {
         "name": user.name or "Therapist",

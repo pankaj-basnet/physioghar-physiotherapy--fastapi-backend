@@ -199,6 +199,15 @@ async def update_user_status(
         where={"id": user_id},
         data={"status": getattr(UserStatus, new_status.upper(), UserStatus.APPROVED)},
     )
+    from app.services.points import (
+        award_referral_for_verified_therapist,
+        reverse_referral_for_referee,
+    )
+
+    if str(getattr(updated.status, "value", updated.status)) == "APPROVED":
+        await award_referral_for_verified_therapist(db, user_id)
+    else:
+        await reverse_referral_for_referee(db, user_id, "Referred account suspended")
     await log_admin_activity(
         db, _.id, "TOGGLE_USER_STATUS", "User", user_id,
         {"name": updated.name, "status": updated.status},

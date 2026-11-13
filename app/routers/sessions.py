@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from prisma import Prisma
 from prisma.enums import Role
@@ -7,13 +5,11 @@ from prisma.enums import Role
 from app import (
     reverse_for_session,
     notify_payment_received,
-    notify_referral_rewarded,
     notify_session_booked,
     notify_session_cancelled,
     notify_session_rescheduled,
     notify_session_started,
     notify_session_status_change,
-    award_referral_for_session,
     PaginationParams,
     RescheduleRequest,
     SessionCreate,
@@ -136,26 +132,9 @@ async def _run_status_follow_ups(
         for payment_id in await after_status_change(db, session_id, new_status):
             background_tasks.add_task(notify_payment_received, db, payment_id)
 
-    # Referral points pay out on a *completed* session, not a booked one --
-    # book-then-cancel would otherwise be free money. Only on the transition,
-    # so re-saving a completed session cannot pay twice (the ledger's
-    # idempotency key is the backstop).
-    if new_status == "COMPLETED" and previous != "COMPLETED":
-        patient_id = _field(updated, "patientId")
-        if patient_id:
-            awarded = await award_referral_for_session(
-                db,
-                SimpleNamespace(id=session_id, patientId=patient_id),
-            )
-            for user_id, row in awarded:
-                background_tasks.add_task(
-                    notify_referral_rewarded,
-                    db,
-                    user_id,
-                    row.delta,
-                    transaction_id=getattr(row, "id", None),
-                )
-    elif new_status == "CANCELLED" and previous == "COMPLETED":
+    # Referral points held on the booking are released by after_status_change
+    # above when the visit completes.
+    if new_status == "CANCELLED" and previous == "COMPLETED":
         # A completed session that is later cancelled or refunded takes its
         # award with it.
         await reverse_for_session(db, session_id, "Session cancelled after completion")

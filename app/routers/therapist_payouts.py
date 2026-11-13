@@ -46,10 +46,14 @@ async def get_earnings_summary(
         withdrawn=money(balance.withdrawn),
         inProgress=money(balance.in_progress),
         onHold=money(balance.on_hold),
+        bonusEarned=money(balance.bonus_earned),
+        bonusOnHold=money(balance.bonus_on_hold),
         holdDays=settings.payout_hold_days,
         limits=PayoutLimits(min=settings.payout_min_npr, max=settings.payout_max_npr),
         monthly=[
-            MonthlyEarnings(month=m.month, amount=money(m.amount), partial=m.partial)
+            MonthlyEarnings(
+                month=m.month, amount=money(m.amount), partial=m.partial, bonus=money(m.bonus)
+            )
             for m in balance.monthly
         ],
         recentPayouts=[payout_out(r) for r in requests[:RECENT_PAYOUTS]],
