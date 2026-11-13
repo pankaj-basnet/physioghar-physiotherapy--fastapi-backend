@@ -12,6 +12,7 @@ def _db(sessions):
         session=SimpleNamespace(find_many=AsyncMock(return_value=sessions)),
         payment=SimpleNamespace(find_many=AsyncMock(return_value=[])),
         payoutrequest=SimpleNamespace(find_many=AsyncMock(return_value=[])),
+        therapistbonus=SimpleNamespace(find_many=AsyncMock(return_value=[])),
     )
 
 

@@ -31,6 +31,8 @@ from app.routers import (
     patients_router,
     payments_router,
     payout_accounts_router,
+    points_router,
+    referrals_router,
     therapist_payouts_router,
     products_router,
     reports_router,
@@ -64,6 +66,8 @@ _test_app.include_router(cart_router, prefix="/api/v1")
 _test_app.include_router(payments_router, prefix="/api/v1")
 _test_app.include_router(payout_accounts_router, prefix="/api/v1")
 _test_app.include_router(therapist_payouts_router, prefix="/api/v1")
+_test_app.include_router(points_router, prefix="/api/v1")
+_test_app.include_router(referrals_router, prefix="/api/v1")
 _test_app.include_router(admin_router, prefix="/api/v1")
 _test_app.include_router(reports_router, prefix="/api/v1")
 _test_app.include_router(reviews_router, prefix="/api/v1")
@@ -261,7 +265,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus"]
 METHODS = [
     "find_unique",
     "find_many",

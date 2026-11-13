@@ -6,17 +6,25 @@ way to answer "why is my balance this", and would race on concurrent redemption.
 
 Money-adjacent rules that live here rather than in the router:
 
-* Points are awarded on a *completed* session, not a booked one -- book-then-
-  cancel is otherwise free money.
-* Awards land PENDING and mature after a hold, so a refund can void them before
-  they were ever spendable.
+* Referral points land PENDING. A referred patient's booking holds them until
+  one of the patient's visits is completed (cancelling takes them back), so
+  book-then-cancel is not free points. A referred therapist's verification
+  holds them for `holdDays`.
+* Therapists redeem points into earnings at admin-set levels
+  (app.services.points_cashout); patients spend them on bookings.
 * Every award carries an idempotency key, so a retried request cannot credit
   twice.
 """
 import json
+import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from prisma import Prisma
+
+from app.services.referrals import role_name
+
+logger = logging.getLogger(__name__)
 
 CONFIG_KEY = "points_config"
 
@@ -24,22 +32,22 @@ DEFAULT_CONFIG = {
     # Rs per point. Stored rather than hardcoded so it can change without a
     # deploy; never re-rate points already earned.
     "pointToNpr": 1.0,
-    # Tiered by who refers whom, per the prototype's Refer & earn screens: a
-    # patient earns Rs 500 a friend, while a therapist earns Rs 1,000 for
-    # bringing another therapist and Rs 500 for bringing a patient. Kept as
-    # separate keys rather than one number so the therapist tier can move
-    # without touching the patient one.
+    # Points per referral, by who refers whom. All points: a therapist
+    # turns them into earnings at `therapistRedemptionLevels`.
     "referralAwardPatientReferrer": 250,
-    # Rupees off the referred friend's first visit, given as a voucher at signup.
-    "refereeDiscountNpr": 200,
     "referralAwardTherapistRefersTherapist": 1000,
     "referralAwardTherapistRefersPatient": 500,
-    # The prototype shows one figure, the referrer's -- the referee is not
-    # paid for being invited.
-    "referralAwardsBothSides": False,
-    # Retained so an existing stored config still resolves, and as the value
-    # used when a role pairing is not one of the three above.
+    # Rupees off the referred friend's first visit, given as a voucher at signup.
+    "refereeDiscountNpr": 200,
+    # Used only for a role pairing none of the above covers.
     "referralAwardPoints": 500,
+    # What a therapist's points are worth: redeem exactly `points` for `rupees`
+    # into earnings. Levels, not a rate, so a bigger one can pay better.
+    "therapistRedemptionLevels": [
+        {"points": 100, "rupees": 10},
+        {"points": 500, "rupees": 50},
+        {"points": 1000, "rupees": 100},
+    ],
     # Days an award stays PENDING before it can be spent.
     "holdDays": 7,
     # None disables expiry. Off at launch: easy to switch on for newly earned
@@ -50,6 +58,16 @@ DEFAULT_CONFIG = {
     # A discount may never zero a session, which would create refund and payout
     # edges.
     "maxRedemptionFractionOfFee": 0.5,
+    # Invite text returned by GET /points/me/referrals. Placeholders: {code},
+    # {link}, {refereeDiscount}.
+    "referralShareMessagePatient": (
+        "Get Rs {refereeDiscount} off your first physiotherapy home visit with "
+        "Sahayatri Physio. Sign up with my code {code}: {link}"
+    ),
+    "referralShareMessageTherapist": (
+        "Join me on Sahayatri Physio, for physiotherapy at home or to work as a "
+        "physiotherapist. Sign up with my code {code}: {link}"
+    ),
 }
 
 
@@ -60,9 +78,20 @@ async def get_config(db: Prisma) -> dict:
     return {**DEFAULT_CONFIG, **json.loads(row.jsonValue)}
 
 
+#: Keys where null is a real value ("off"), not "leave unchanged".
+_NULLABLE_CONFIG_KEYS = frozenset({"expiryDays"})
+
+
 async def save_config(db: Prisma, data: dict) -> dict:
     current = await get_config(db)
-    merged = {**current, **{k: v for k, v in data.items() if v is not None}}
+    merged = {
+        **current,
+        **{
+            k: v
+            for k, v in data.items()
+            if v is not None or k in _NULLABLE_CONFIG_KEYS
+        },
+    }
     await db.setting.upsert(
         where={"key": CONFIG_KEY},
         data={
@@ -189,15 +218,42 @@ async def _within_caps(db: Prisma, referrer_id: str, config: dict) -> bool:
 
 
 
+#: Ledger type of every referral award.
+REFERRAL_EARN = "REFERRAL_EARN"
+
+#: `refType` of an award made when a referred patient books. It stays PENDING
+#: until one of their visits is completed -- not for `holdDays` -- so
+#: `mature_pending` leaves it alone.
+REF_BOOKING = "BOOKING"
+
+#: `refType` of an award made when a referred therapist is verified. An
+#: ordinary held award: PENDING for `holdDays`, then AVAILABLE.
+REF_VERIFIED = "VERIFICATION"
+
+#: A referee's session that still holds a slot (so a held award can move to it).
+_ACTIVE_SESSION_STATUSES = ["SCHEDULED", "IN_PROGRESS", "RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"]
+
+
+def referral_key(referee_id: str) -> str:
+    """The live award for one referred user. Reversing an award re-keys it, so
+    a later qualifying event can pay again."""
+    return "referral:{}:referrer".format(referee_id)
+
+
+def referee_from_key(key: str | None) -> str | None:
+    parts = (key or "").split(":")
+    return parts[1] if len(parts) >= 3 and parts[0] == "referral" else None
+
+
 def _referral_amount(config: dict, referrer, referee) -> int:
-    """What the referrer earns, by the roles of both parties.
+    """Points the referrer earns, by the roles of both parties.
 
     A missing referrer or an unrecognised pairing falls back to the flat
     `referralAwardPoints` rather than paying nothing, so a role added later
     still rewards the person who brought someone in.
     """
-    referrer_role = getattr(referrer, "role", None)
-    referee_role = getattr(referee, "role", None)
+    referrer_role = role_name(getattr(referrer, "role", None))
+    referee_role = role_name(getattr(referee, "role", None))
 
     if referrer_role == "THERAPIST":
         if referee_role == "THERAPIST":
@@ -207,74 +263,259 @@ def _referral_amount(config: dict, referrer, referee) -> int:
         return int(config["referralAwardPatientReferrer"])
     return int(config["referralAwardPoints"])
 
-async def award_referral_for_session(db: Prisma, session) -> list:
-    """Award both sides when a referred patient completes their first session.
 
-    Returns the rows created so the caller can raise notifications for them.
-    Safe to call repeatedly: the idempotency key is the referred user's id, so
-    only the first completed session ever pays out.
-    """
-    config = await get_config(db)
+@dataclass(frozen=True)
+class ReferralAward:
+    """Points a referrer was just given, for the caller to announce."""
 
-    patient = await db.user.find_unique(where={"id": session.patientId})
-    if not patient or not patient.referredById:
-        return []
+    user_id: str
+    kind: str  # always "POINTS"; kept so callers need not change
+    amount: int
+    ref_id: str | None
 
-    referrer = await db.user.find_unique(where={"id": patient.referredById})
-    amount = _referral_amount(config, referrer, patient)
+
+async def _award(
+    db: Prisma,
+    config: dict,
+    *,
+    referrer,
+    referee,
+    status: str,
+    ref_type: str,
+    ref_id: str,
+    reason: str,
+):
+    """Write one referral award, once per referee. Returns the row or None."""
+    if await _exists(db, referral_key(referee.id)):
+        return None
+    amount = _referral_amount(config, referrer, referee)
     if amount <= 0:
-        return []
-
-    # One payout per referred user, ever -- not per completed session.
-    key_referrer = "referral:{}:referrer".format(patient.id)
-    key_referee = "referral:{}:referee".format(patient.id)
-    if await _exists(db, key_referrer):
-        return []
-
-    if not await _within_caps(db, patient.referredById, config):
-        return []
-
-    hold_days = int(config["holdDays"])
+        return None
+    if not await _within_caps(db, referrer.id, config):
+        return None
     expiry_days = config.get("expiryDays")
-    now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(days=int(expiry_days)) if expiry_days else None
-    # PENDING when a hold is configured, so a refund can void the award before
-    # it was ever spendable.
-    landing_status = "PENDING" if hold_days > 0 else "AVAILABLE"
-
-    created = []
-    row = await grant(
-        db,
-        patient.referredById,
-        delta=amount,
-        type="REFERRAL_EARN",
-        status=landing_status,
-        reason="Referral: {} completed their first session".format(patient.name),
-        ref_type="SESSION",
-        ref_id=session.id,
-        idempotency_key=key_referrer,
-        expires_at=expires_at,
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(days=int(expiry_days)) if expiry_days else None
     )
-    if row:
-        created.append((patient.referredById, row))
-
-    if config.get("referralAwardsBothSides"):
-        row = await grant(
+    try:
+        return await grant(
             db,
-            patient.id,
+            referrer.id,
             delta=amount,
-            type="REFERRAL_EARN",
-            status=landing_status,
-            reason="Welcome bonus: your first completed session",
-            ref_type="SESSION",
-            ref_id=session.id,
-            idempotency_key=key_referee,
+            type=REFERRAL_EARN,
+            status=status,
+            reason=reason,
+            ref_type=ref_type,
+            ref_id=ref_id,
+            idempotency_key=referral_key(referee.id),
             expires_at=expires_at,
         )
-        if row:
-            created.append((patient.id, row))
+    except Exception as exc:  # two requests raced on the key: one already paid
+        if type(exc).__name__ == "UniqueViolationError":
+            return None
+        raise
 
-    return created
+
+async def _referred_patient_and_referrer(db: Prisma, patient_id: str | None):
+    if not patient_id:
+        return None, None
+    patient = await db.user.find_unique(where={"id": patient_id})
+    if patient is None or not patient.referredById or role_name(patient.role) != "PATIENT":
+        return None, None
+    referrer = await db.user.find_unique(where={"id": patient.referredById})
+    return patient, referrer
+
+
+async def award_referral_for_booking(db: Prisma, session) -> list[ReferralAward]:
+    """A referred patient's booking is confirmed: the referrer's points land
+    PENDING, tied to that booking, until one of the patient's visits is
+    completed. Cancelling the booking takes them back (`reverse_booking_award`).
+
+    Any referrer -- patient or therapist. Never raises: the booking has already
+    happened and must not fail over a reward.
+    """
+    try:
+        patient, referrer = await _referred_patient_and_referrer(db, getattr(session, "patientId", None))
+        if referrer is None:
+            return []
+        config = await get_config(db)
+        await _award(
+            db,
+            config,
+            referrer=referrer,
+            referee=patient,
+            status="PENDING",
+            ref_type=REF_BOOKING,
+            ref_id=session.id,
+            reason="Referral: {} booked a session".format(patient.name),
+        )
+    except Exception:
+        logger.exception("Referral award on booking failed for session %s", getattr(session, "id", None))
+    # Announced when the visit is done and the points become usable.
+    return []
+
+
+async def award_referral_for_session(db: Prisma, session) -> list[ReferralAward]:
+    """A session was completed: release the referrer's points held on the
+    patient's booking, now usable.
+
+    Released on whichever of the patient's visits completes first -- they did
+    have a visit. A booking made before this rule existed has no held award;
+    the completed visit then pays it directly. Safe to call repeatedly.
+    """
+    patient_id = getattr(session, "patientId", None)
+    if patient_id is None:
+        full = await db.session.find_unique(where={"id": session.id})
+        patient_id = getattr(full, "patientId", None)
+    patient, referrer = await _referred_patient_and_referrer(db, patient_id)
+    if referrer is None:
+        return []
+
+    row = await db.pointtransaction.find_unique(where={"idempotencyKey": referral_key(patient.id)})
+    if row is not None:
+        if row.status != "PENDING" or row.refType != REF_BOOKING:
+            return []
+        moved = await db.pointtransaction.update_many(
+            where={"id": row.id, "status": "PENDING"},
+            # Re-pointed at the visit that happened, so refunding *it* is what
+            # can take the points back.
+            data={"status": "AVAILABLE", "refId": session.id},
+        )
+        if not moved:
+            return []
+        return [ReferralAward(row.userId, "POINTS", row.delta, row.id)]
+
+    config = await get_config(db)
+    created = await _award(
+        db,
+        config,
+        referrer=referrer,
+        referee=patient,
+        status="AVAILABLE",
+        ref_type=REF_BOOKING,
+        ref_id=session.id,
+        reason="Referral: {} completed a session".format(patient.name),
+    )
+    return [ReferralAward(created.userId, "POINTS", created.delta, created.id)] if created else []
+
+
+async def award_referral_for_verified_therapist(db: Prisma, user_id: str) -> list[ReferralAward]:
+    """A referred therapist was verified: their referring therapist earns
+    points, held for `holdDays` (reversed if the account is suspended in that
+    time). Never raises.
+    """
+    try:
+        user = await db.user.find_unique(where={"id": user_id})
+        if (
+            user is None
+            or not user.referredById
+            or role_name(user.role) != "THERAPIST"
+            or role_name(getattr(user, "status", None)) != "APPROVED"
+        ):
+            return []
+        referrer = await db.user.find_unique(where={"id": user.referredById})
+        if referrer is None or role_name(referrer.role) != "THERAPIST":
+            return []
+        config = await get_config(db)
+        row = await _award(
+            db,
+            config,
+            referrer=referrer,
+            referee=user,
+            status="PENDING" if int(config["holdDays"]) > 0 else "AVAILABLE",
+            ref_type=REF_VERIFIED,
+            ref_id=user.id,
+            reason="Referral: {} was verified as a physiotherapist".format(user.name),
+        )
+        return [ReferralAward(row.userId, "POINTS", row.delta, row.id)] if row else []
+    except Exception:
+        logger.exception("Referral award on verification failed for %s", user_id)
+        return []
+
+
+async def award_verified_referrals_for(db: Prisma, referrer_id: str) -> None:
+    """Catch up any referred therapist who is verified but unrewarded.
+
+    Therapists are approved from several admin screens; this runs when the
+    referrer looks at their points, so a path that forgot to call
+    `award_referral_for_verified_therapist` still pays. Never raises.
+    """
+    try:
+        referred = await db.user.find_many(
+            where={"referredById": referrer_id, "role": "THERAPIST", "status": "APPROVED"}
+        )
+        for user in referred or []:
+            if not await _exists(db, referral_key(user.id)):
+                await award_referral_for_verified_therapist(db, user.id)
+    except Exception:
+        logger.exception("Could not catch up verified referrals for %s", referrer_id)
+
+
+async def announce_awards(db: Prisma, awards: list[ReferralAward]) -> None:
+    """Tell each recipient what they earned. Notification helpers never raise."""
+    from app.services.notification_events import notify_referral_rewarded
+
+    for award in awards:
+        await notify_referral_rewarded(db, award.user_id, award.amount, transaction_id=award.ref_id)
+
+
+async def _void(db: Prisma, row) -> None:
+    """Reverse one award: REVERSED drops it from the balance (only AVAILABLE
+    rows count), and the new key frees the referee to qualify again."""
+    await db.pointtransaction.update(
+        where={"id": row.id},
+        data={
+            "status": "REVERSED",
+            "idempotencyKey": "{}:reversed:{}".format(
+                getattr(row, "idempotencyKey", None) or "award", row.id
+            ),
+        },
+    )
+
+
+async def reverse_booking_award(db: Prisma, session_id: str) -> None:
+    """A booking was cancelled before its visit: take back the points held on
+    it, then hold them on the patient's next booking, if there is one. Never
+    raises."""
+    try:
+        rows = await db.pointtransaction.find_many(
+            where={
+                "type": REFERRAL_EARN,
+                "refType": REF_BOOKING,
+                "refId": session_id,
+                "status": "PENDING",
+            }
+        )
+        for row in rows or []:
+            await _void(db, row)
+            referee_id = referee_from_key(getattr(row, "idempotencyKey", None))
+            if not referee_id:
+                continue
+            following = await db.session.find_first(
+                where={
+                    "patientId": referee_id,
+                    "id": {"not": session_id},
+                    "status": {"in": _ACTIVE_SESSION_STATUSES},
+                },
+                order={"createdAt": "asc"},
+            )
+            if following is not None:
+                await award_referral_for_booking(db, following)
+    except Exception:
+        logger.exception("Could not reverse the booking award for session %s", session_id)
+
+
+async def reverse_referral_for_referee(db: Prisma, referee_id: str, reason: str) -> None:
+    """The referred account was suspended, rejected or removed: take back the
+    referrer's award while it is still held. Once usable it stays. Never
+    raises."""
+    try:
+        row = await db.pointtransaction.find_unique(where={"idempotencyKey": referral_key(referee_id)})
+        if row is not None and row.status == "PENDING":
+            await _void(db, row)
+            logger.info("Reversed referral award %s: %s", row.id, reason)
+    except Exception:
+        logger.exception("Could not reverse the referral award for %s", referee_id)
 
 
 async def mature_pending(db: Prisma, user_id: str) -> int:
@@ -292,7 +533,13 @@ async def mature_pending(db: Prisma, user_id: str) -> int:
     config = await get_config(db)
     hold_days = int(config["holdDays"])
     cutoff = datetime.now(timezone.utc) - timedelta(days=hold_days)
-    where = {"userId": user_id, "status": "PENDING", "createdAt": {"lte": cutoff}}
+    where = {
+        "userId": user_id,
+        "status": "PENDING",
+        "createdAt": {"lte": cutoff},
+        # Held on a booking: released by the visit, not the clock.
+        "OR": [{"refType": None}, {"refType": {"not": REF_BOOKING}}],
+    }
 
     maturing = await db.pointtransaction.find_many(where=where)
     moved = await db.pointtransaction.update_many(where=where, data={"status": "AVAILABLE"})
@@ -308,34 +555,24 @@ async def mature_pending(db: Prisma, user_id: str) -> int:
 
 
 async def reverse_for_session(db: Prisma, session_id: str, reason: str) -> int:
-    """Void awards tied to a session that was cancelled or refunded.
+    """Void referral awards tied to a session that was cancelled after
+    completion, refunded, or reset by an admin.
 
-    A negative adjustment rather than a delete, so the original stays legible
-    in the ledger.
+    The row is marked REVERSED, which drops it from the balance (only
+    AVAILABLE rows count) and stays legible in the ledger. It used to also add
+    a negative adjustment, which took the points off twice.
     """
     rows = await db.pointtransaction.find_many(
         where={
-            "refType": "SESSION",
+            "refType": {"in": ["SESSION", REF_BOOKING]},
             "refId": session_id,
-            "type": "REFERRAL_EARN",
+            "type": REFERRAL_EARN,
             "status": {"in": ["PENDING", "AVAILABLE"]},
         }
     )
     for row in rows:
-        await db.pointtransaction.update(
-            where={"id": row.id}, data={"status": "REVERSED"}
-        )
-        await grant(
-            db,
-            row.userId,
-            delta=-row.delta,
-            type="ADJUSTMENT",
-            status="AVAILABLE",
-            reason=reason,
-            ref_type="SESSION",
-            ref_id=session_id,
-            idempotency_key="reverse:{}".format(row.id),
-        )
+        await _void(db, row)
+        logger.info("Reversed referral award %s: %s", row.id, reason)
     return len(rows)
 
 

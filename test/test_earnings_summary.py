@@ -115,7 +115,7 @@ class TestSummary:
         monthly = therapist_client.get(PATH).json()["monthly"]
 
         this_month = to_nepal(now).strftime("%Y-%m")
-        assert monthly[-1] == {"month": this_month, "amount": 1000, "partial": True}
+        assert monthly[-1] == {"month": this_month, "amount": 1000, "partial": True, "bonus": 0}
 
     def test_amounts_are_json_numbers_with_two_decimals_at_most(self, therapist_client, mock_db):
         setup(

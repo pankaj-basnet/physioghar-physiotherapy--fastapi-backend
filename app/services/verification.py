@@ -104,6 +104,15 @@ async def update_verification(db: Prisma, verification_id: str, data: dict):
                 where={"id": user.id},
                 data={"status": "APPROVED" if new_status == "Verified" else "REJECTED"},
             )
+            from app.services.points import (
+                award_referral_for_verified_therapist,
+                reverse_referral_for_referee,
+            )
+
+            if new_status == "Rejected":
+                await reverse_referral_for_referee(db, user.id, "Referred therapist rejected")
+            else:
+                await award_referral_for_verified_therapist(db, user.id)
         if updated.therapist:
             await db.therapist.update(
                 where={"id": updated.therapistId},

@@ -38,6 +38,7 @@ from app.routers import (
     packages_router,
     notifications_router,
     points_router,
+    referrals_router,
     coverage_router,
     patients_router,
     payments_router,
@@ -170,6 +171,7 @@ app.include_router(packages_router, prefix="/api/v1")
 app.include_router(rate_change_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(points_router, prefix="/api/v1")
+app.include_router(referrals_router, prefix="/api/v1")
 app.include_router(coverage_router, prefix="/api/v1")
 
 

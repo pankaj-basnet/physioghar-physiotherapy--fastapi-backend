@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 from prisma import Prisma
 from prisma.enums import Role
@@ -48,7 +50,7 @@ from app.services.rewards import (
     voucher_discount,
 )
 from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
-from app.services.points import get_config as get_points_config, redeem
+from app.services.points import award_referral_for_booking, get_config as get_points_config, redeem
 from app.services.session_lifecycle import after_status_change
 from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
@@ -300,6 +302,9 @@ async def process_booking_payment(
         is_gateway = False
         await update_session(db, session["id"], {"status": "SCHEDULED"})
         session = await get_session(db, session["id"]) or session
+        await award_referral_for_booking(
+            db, SimpleNamespace(id=session["id"], patientId=current_user.id)
+        )
     elif is_gateway and amount < gateway.min_amount:
         await _cancel_booking(db, session["id"])
         raise HTTPException(

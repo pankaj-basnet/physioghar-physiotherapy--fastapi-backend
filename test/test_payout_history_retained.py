@@ -56,6 +56,10 @@ class TestDeletion:
         mock_db.payoutaccount.delete_many.assert_awaited_once_with(
             where={"therapistId": "therapist-1"}
         )
+        # Unwithdrawn bonuses too (their key is RESTRICT as well).
+        mock_db.therapistbonus.delete_many.assert_awaited_once_with(
+            where={"therapistId": "therapist-1"}
+        )
 
 
 def test_a_patient_account_is_not_asked_about_payouts(patient_client, mock_db):

@@ -72,6 +72,12 @@ async def after_status_change(db: Prisma, session_id: str, new_status) -> list[s
         db, session_id, status, payer_id=patient_id
     )
     if status == "COMPLETED" and session is not None:
+        try:
+            from app.services.points import announce_awards, award_referral_for_session
+
+            await announce_awards(db, await award_referral_for_session(db, session))
+        except Exception:
+            logger.exception("Referral release failed for session %s", session_id)
         from app.services.rewards import award_milestone
 
         await award_milestone(db, session.patientId)
@@ -80,6 +86,11 @@ async def after_status_change(db: Prisma, session_id: str, new_status) -> list[s
 
             settled = [*settled, *await on_visit_completed(db, session)]
     if status == "CANCELLED":
+        from app.services.points import reverse_booking_award
+
+        # A booking that never happened takes back the referral points held
+        # on it (moved to the patient's next booking, if any).
+        await reverse_booking_award(db, session_id)
         try:
             await refund_redeemed_points(db, session_id)
         except Exception:

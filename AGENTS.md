@@ -75,6 +75,8 @@ Three-layer: **routers → services → Prisma**
 | `reviews_router` | Reviews | `/api/v1/reviews` | Patient reviews and ratings |
 | `settings_router` | Settings | `/api/v1/settings` | Design tokens, currencies, payment methods |
 | `availability_router` | Availability | `/api/v1/availability` | Therapist availability (24+ endpoints) |
+| `points_router` | Points | `/api/v1/points` | Points balance/ledger, `/me/referrals` (both roles), rewards catalog + vouchers, admin config |
+| `referrals_router` | Referrals | `/api/v1/referrals` | Public `GET /validate/{code}?role=` signup code check (rate limited) |
 
 ## Key conventions
 
@@ -107,6 +109,12 @@ Three-layer: **routers → services → Prisma**
 - **Refunds** (`payments/refunds.py`): approving a linked refund starts execution (PROCESSING → COMPLETED/FAILED). Khalti via API; eSewa/cash are executed by hand then `mark-completed`. Capped at captured − refunded.
 - **Reconciliation**: `scripts/reconcile-payments.py` (cron) / `POST /payments/reconcile` (admin).
 - **Tests**: `test/test_payment_gateways.py` uses the stateful `test/payment_fakes.FakeDB`; conftest's mock tables default `update_many` to 1 (rows changed).
+
+### Referrals & rewards — see `docs/referrals.md`
+
+- Attribution rules (`app/services/referrals.py`): patient→patient, therapist→therapist, therapist→patient; never patient→therapist; same email/phone = self-referral. Codes unique, link `{APP_PUBLIC_URL}/r/{code}`.
+- Patient referrers earn **points** (`PointTransaction`); therapist referrers earn **cash** (`TherapistBonus`, counted in `compute_earnings()`), only on the referee's first **online-paid** completed session, held `PAYOUT_HOLD_DAYS`, reversed only while held.
+- `award_referral_for_session()` returns `ReferralAward`s; announce with `announce_awards()`.
 
 ### Session statuses
 

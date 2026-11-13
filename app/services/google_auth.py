@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from app.config import settings
 from app.services.auth import generate_temp_password, hash_password
 from app.services.patient import generate_referral_code
+from app.services.referrals import resolve_referrer
 
 logger = logging.getLogger(__name__)
 
@@ -135,13 +136,13 @@ async def find_or_create_google_user(
         "referralCode": generate_referral_code(),
     }
 
-    # Same attribution rules as /auth/signup: an existing, different patient.
-    submitted_code = (referral_code or "").strip()
-    if submitted_code:
-        referrer = await db.user.find_first(where={"referralCode": submitted_code})
-        if referrer and referrer.email != email and referrer.role == "PATIENT":
-            user_data["referredByCode"] = submitted_code
-            user_data["referredById"] = referrer.id
+    # Same attribution rules as /auth/signup (see app.services.referrals).
+    referrer = await resolve_referrer(
+        db, referral_code, referee_role=Role.PATIENT, referee_email=email
+    )
+    if referrer:
+        user_data["referredByCode"] = referral_code.strip().upper()
+        user_data["referredById"] = referrer.id
 
     try:
         user = await db.user.create(data=user_data)

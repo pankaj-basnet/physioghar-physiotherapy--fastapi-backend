@@ -27,6 +27,7 @@ class PackageCreate(BaseModel):
     points: list[str]
     durationOptions: list[PackageDuration] = []
     weeklyPlan: list[PackagePlanStage] = []
+    specialties: list[str] = Field(default=[], max_length=20)
     featured: bool = False
     sortOrder: int = 0
     isActive: bool = True
@@ -42,6 +43,7 @@ class PackageUpdate(BaseModel):
     points: list[str] | None = None
     durationOptions: list[PackageDuration] | None = None
     weeklyPlan: list[PackagePlanStage] | None = None
+    specialties: list[str] | None = Field(default=None, max_length=20)
     featured: bool | None = None
     sortOrder: int | None = None
     isActive: bool | None = None
@@ -58,6 +60,7 @@ class PackageResponse(BaseModel):
     points: list[str]
     durationOptions: list[PackageDuration] = []
     weeklyPlan: list[PackagePlanStage] = []
+    specialties: list[str] = []
     featured: bool
     sortOrder: int
     isActive: bool
@@ -153,6 +156,7 @@ class TherapistChoice(BaseModel):
     rating: float
     reviews: int
     experience: int
+    photo: str | None = None
     days: list[str] = []
     firstTime: str | None = None
     lastTime: str | None = None

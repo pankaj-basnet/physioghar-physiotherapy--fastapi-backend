@@ -26,4 +26,5 @@ from app.routers.packages import router as packages_router
 from app.routers.rate_change import router as rate_change_router
 from app.routers.notifications import router as notifications_router
 from app.routers.points import router as points_router
+from app.routers.referrals import router as referrals_router
 from app.routers.coverage import router as coverage_router

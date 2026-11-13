@@ -139,8 +139,8 @@ them in the template editor. Every other type pushes by default.
 
 | `type` | Category | Recipient | Raised when | `refType` / `refId` |
 |---|---|---|---|---|
-| `REFERRAL_JOINED` | `REWARDS` | **Referrer** | `POST /auth/signup` with a valid referral code attributes a new user to them. | `REFERRAL` / the **new user's** id |
-| `REFERRAL_REWARDED` | `REWARDS` | **Referrer** (and referee, if `referralAwardsBothSides` is on) | A referred patient's first session is completed and the ledger pays out. | `REFERRAL` / the **PointTransaction** id |
+| `REFERRAL_JOINED` | `REWARDS` | **Referrer** | `POST /auth/signup` or `POST /auth/google` with a valid referral code attributes a new user to them. Both say what earns points (a first booking; for a therapist also a referred physiotherapist's verification). | `REFERRAL` / the **new user's** id |
+| `REFERRAL_REWARDED` | `REWARDS` | **Referrer** (patient or therapist) | Referral points were credited: a referred patient's held booking points became usable when a visit completed, or a referred physiotherapist was verified (points held for `holdDays`). | `REFERRAL` / the **PointTransaction** id |
 | `POINTS_MATURED` | `REWARDS` | **Owner of the points** | Held points clear their hold and become spendable. Maturation happens lazily on a balance read. | `POINTS` / *none* |
 
 ### Reminders

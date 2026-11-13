@@ -36,6 +36,12 @@ Computed on the fly from sessions, payments and payout requests; nothing is cach
   month of `endedAt`, released and on-hold money together. The last one is the
   current month and has `partial: true`.
 
+- **Bonuses:** `TherapistBonus` rows (points a therapist redeemed into earnings, type `REDEMPTION`; see `docs/referrals.md`)
+  add to the same totals. An `ACTIVE` bonus is `onHold` until its `releaseAt`
+  (a redemption is released at once), then counts in `totalEarned`; a `REVERSED` one
+  never counts. In the chart a bonus falls in the Nepal month it was created.
+  `bonusEarned` / `bonusOnHold` (and `monthly[].bonus`) show the bonus part.
+
 **Known gap:** a refund that lands after the money was withdrawn can push
 `totalEarned - withdrawn` below zero. `available` clamps at 0 and nothing claws the
 difference back; the payout team has to settle it by hand.
@@ -52,7 +58,7 @@ at most 2 decimals.
 
 | Method + path | Notes |
 |---|---|
-| `GET /therapist/earnings/summary` | `{available, totalEarned, withdrawn, inProgress, onHold, holdDays, limits:{min,max}, monthly:[{month:"2026-06", amount, partial}], recentPayouts:[PayoutOut x3]}` |
+| `GET /therapist/earnings/summary` | `{available, totalEarned, withdrawn, inProgress, onHold, bonusEarned, bonusOnHold, holdDays, limits:{min,max}, monthly:[{month:"2026-06", amount, partial, bonus}], recentPayouts:[PayoutOut x3]}` |
 | `GET /therapist/payout-accounts` | Active accounts, numbers masked. |
 | `POST /therapist/payout-accounts` | `{type: ESEWA\|KHALTI\|BANK, number, bankName?}` -> 201. 422 invalid; 409 duplicate or already five. |
 | `DELETE /therapist/payout-accounts/{id}` | 204 (soft delete); 404; 409 while a REQUESTED or APPROVED payout uses it. |

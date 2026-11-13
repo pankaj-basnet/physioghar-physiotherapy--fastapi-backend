@@ -8,6 +8,7 @@ from prisma import Json, Prisma
 
 KNEE = {
     "name": "Knee Replacement Therapy",
+    "specialties": ["Post-operative", "Sports & post-surgery", "Musculoskeletal"],
     "tag": "Post-surgery · Home visits",
     "icon": "Activity",
     "price": 6000,
@@ -60,6 +61,7 @@ def plan_for(item: dict) -> list[dict]:
 SEED_DATA = [
     {
         "name": "Stroke & Neuro Recovery",
+        "specialties": ["Neurological", "Geriatric & neuro"],
         "tag": "Most requested from abroad",
         "icon": "Brain",
         "price": 24000,
@@ -75,6 +77,7 @@ SEED_DATA = [
     },
     {
         "name": "Sports Injury Comeback",
+        "specialties": ["Sports & post-surgery", "Musculoskeletal"],
         "tag": "Return to play",
         "icon": "Activity",
         "price": 16000,
@@ -90,6 +93,7 @@ SEED_DATA = [
     },
     {
         "name": "Elderly Mobility & Fall Prevention",
+        "specialties": ["Geriatric & neuro", "General"],
         "tag": "For parents at home",
         "icon": "HeartHandshake",
         "price": 19000,
@@ -116,6 +120,12 @@ async def main():
         existing = await db.package.find_first(where={"name": item["name"]})
         if existing:
             # Older rows predate durations; without them they cannot be bought.
+            # Older rows predate specialties; without them every therapist is offered.
+            if not getattr(existing, "specialties", None):
+                await db.package.update(
+                    where={"id": existing.id}, data={"specialties": item["specialties"]}
+                )
+                print(f"UPDATED {item['name']} -- added specialties")
             if not existing.durationOptions:
                 await db.package.update(
                     where={"id": existing.id},

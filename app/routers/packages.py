@@ -20,6 +20,7 @@ from app import (
     update_package,
 )
 from app.deps import get_current_user
+from app.media import first_photo_url, thumb_url
 from app.models.package import (
     PackageCancelResponse,
     PackageCartRequest,
@@ -283,15 +284,18 @@ async def cancel_payment(purchase_id: str, user=Depends(_patient), db: Prisma = 
 async def therapist_choices(
     purchase_id: str, user=Depends(_patient), db: Prisma = Depends(get_db)
 ):
-    await _owned(db, user, purchase_id)
+    purchase = await _owned(db, user, purchase_id)
+    specialties = await purchases.package_specialties(db, purchase)
     choices = []
-    for t in await purchases.bookable_therapists(db):
+    for t in await purchases.bookable_therapists(db, specialties):
         summary = await purchases.availability_summary(db, t.id)
         if summary["days"]:
             choices.append(
                 TherapistChoice(
                     id=t.id, name=t.name, specialty=t.specialty, city=t.city,
-                    rating=t.rating, reviews=t.reviews, experience=t.experience, **summary,
+                    rating=t.rating, reviews=t.reviews, experience=t.experience,
+                    photo=thumb_url(first_photo_url(t.mediaUrls)),
+                    **summary,
                 )
             )
     return TherapistChoiceList(therapists=choices)
@@ -324,7 +328,12 @@ async def schedule_options(
     purchase = await _owned(db, user, purchase_id)
     days = weekdays.split(",")
     _check_weekdays(days)
-    return await purchases.schedule_options(db, purchase, therapistId, _parse_start(startDate), days)
+    try:
+        return await purchases.schedule_options(
+            db, purchase, therapistId, _parse_start(startDate), days
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
 @router.post("/me/purchases/{purchase_id}/schedule", response_model=PackagePurchaseResponse)
