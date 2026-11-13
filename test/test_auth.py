@@ -2,7 +2,10 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from prisma.enums import Role
+
+from app.models.auth import validate_nepal_mobile, validate_person_name
 
 from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
 
@@ -164,6 +167,113 @@ class TestSignup:
 
         assert response.status_code == 409
         assert "already registered" in response.json()["detail"]
+
+
+def _verified_otp(email="new@test.com"):
+    return SimpleNamespace(
+        id="otp-1", email=email, code="123456", purpose="signup",
+        used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+    )
+
+
+class TestSignupNamePhoneValidation:
+    URL = "/api/v1/auth/signup"
+
+    def _post(self, client, mock_db, **overrides):
+        mock_db.user.find_unique.return_value = None
+        mock_db.user.create.return_value = MOCK_PATIENT
+        mock_db.emailverification.find_first.return_value = _verified_otp()
+        return client.post(self.URL, json={**SIGNUP_DATA, **overrides})
+
+    @patch("app.routers.auth.create_access_token", return_value="mock-token")
+    @pytest.mark.parametrize("name", ["सुप्रिम श्रेष्ठ", "O'Neil", "Mary-Ann", "J. Smith"])
+    def test_names_in_any_script_are_accepted(self, _token, name, client, mock_db):
+        response = self._post(client, mock_db, name=name)
+
+        assert response.status_code == 201
+        assert mock_db.user.create.call_args.kwargs["data"]["name"] == name
+
+    def test_name_is_stored_trimmed_and_collapsed(self, client, mock_db):
+        with patch("app.routers.auth.create_access_token", return_value="mock-token"):
+            self._post(client, mock_db, name="  Asha   Rai ")
+
+        assert mock_db.user.create.call_args.kwargs["data"]["name"] == "Asha Rai"
+
+    def test_31_character_name_is_rejected(self, client, mock_db):
+        response = self._post(client, mock_db, name="a" * 31)
+
+        assert response.status_code == 422
+        mock_db.user.create.assert_not_awaited()
+
+    @pytest.mark.parametrize("name", ["Asha123", "Asha@Rai", "1234", "A", "...", "<b>x</b>"])
+    def test_invalid_names_are_rejected(self, name, client, mock_db):
+        response = self._post(client, mock_db, name=name)
+
+        assert response.status_code == 422
+        mock_db.user.create.assert_not_awaited()
+
+    @patch("app.routers.auth.create_access_token", return_value="mock-token")
+    @pytest.mark.parametrize(
+        "phone", ["9841234567", "9761234567", "9712345678", "+977 9841234567", "977-984-1234567"]
+    )
+    def test_valid_nepal_phone_is_accepted_and_stored_as_sent(
+        self, _token, phone, client, mock_db
+    ):
+        response = self._post(client, mock_db, phone=phone)
+
+        assert response.status_code == 201
+        assert mock_db.user.create.call_args.kwargs["data"]["phone"] == phone
+
+    @pytest.mark.parametrize(
+        "phone",
+        ["12345", "984123456", "98412345678", "9541234567", "98412345ab", "+9779541234567", "abcdefghij"],
+    )
+    def test_invalid_phone_is_rejected(self, phone, client, mock_db):
+        response = self._post(client, mock_db, phone=phone)
+
+        assert response.status_code == 422
+        mock_db.user.create.assert_not_awaited()
+
+    @patch("app.routers.auth.create_access_token", return_value="mock-token")
+    def test_phone_is_still_optional(self, _token, client, mock_db):
+        response = self._post(client, mock_db)
+
+        assert response.status_code == 201
+
+    def test_send_otp_rejects_an_overlong_name(self, client, mock_db):
+        response = client.post(
+            "/api/v1/auth/send-otp", json={"email": "new@test.com", "name": "a" * 31}
+        )
+
+        assert response.status_code == 422
+
+
+class TestPersonNameValidator:
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [("  Asha  Rai ", "Asha Rai"), ("सुप्रिम", "सुप्रिम"), ("Ab", "Ab"), ("a" * 30, "a" * 30)],
+    )
+    def test_accepts(self, raw, expected):
+        assert validate_person_name(raw) == expected
+
+    @pytest.mark.parametrize("raw", [None, "", "   ", "A", "a" * 31, "Asha1", "A_B", "--", "Asha\tRai\x00"])
+    def test_rejects(self, raw):
+        with pytest.raises(ValueError):
+            validate_person_name(raw)
+
+
+class TestNepalMobileValidator:
+    def test_none_and_empty_pass_through(self):
+        assert validate_nepal_mobile(None) is None
+        assert validate_nepal_mobile("") == ""
+
+    def test_value_is_not_reformatted(self):
+        assert validate_nepal_mobile(" +977 98-41234567 ") == "+977 98-41234567"
+
+    @pytest.mark.parametrize("raw", ["0984123456", "984123456x", "9841234567890", "+97798412345"])
+    def test_rejects(self, raw):
+        with pytest.raises(ValueError):
+            validate_nepal_mobile(raw)
 
 
 class TestTherapistSignupApproval:
