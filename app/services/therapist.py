@@ -20,6 +20,7 @@ async def get_therapists(
     city: str | None = None,
     specialty: str | None = None,
     gender: str | None = None,
+    clinic_id: str | None = None,
     include_unapproved: bool = False,
 ):
     where = {}
@@ -27,6 +28,11 @@ async def get_therapists(
         # Public listings only surface verified therapists — exclude
         # under-review (PENDING) and suspended/rejected accounts.
         where["user"] = {"status": "APPROVED"}
+
+    if clinic_id:
+        where["clinicId"] = clinic_id
+
+
     if search:
         where["OR"] = [
             {"name": {"contains": search, "mode": "insensitive"}},
