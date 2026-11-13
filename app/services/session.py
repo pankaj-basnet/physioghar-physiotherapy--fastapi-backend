@@ -4,7 +4,7 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
 from app.media import first_photo_url, thumb_url
-from app.clock import slot_is_past
+from app.clock import nepal_now, slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
 from app.services.service_area_check import ensure_in_service_area
 
@@ -812,6 +812,32 @@ async def _validate_slot_change(db: Prisma, session, new_date: str, new_time: st
     return None
 
 
+#: A patient can't move a visit that starts in less than this many hours: the
+#: therapist may already be on the way. Only the patient's own reschedule is
+#: held to it; admin approving a therapist's request (``_validate_slot_change``)
+#: is not.
+RESCHEDULE_CUTOFF_HOURS = 2
+RESCHEDULE_TOO_LATE = "RESCHEDULE_TOO_LATE"
+RESCHEDULE_TOO_LATE_MESSAGE = (
+    f"You cannot reschedule an appointment within {RESCHEDULE_CUTOFF_HOURS} hours "
+    "of its scheduled time. Please contact support for assistance."
+)
+
+
+def _inside_reschedule_cutoff(session) -> bool:
+    """Whether the session's *current* slot starts in under the cutoff, or has
+    started. Slots are Nepal wall-clock, so compare with Nepal's now."""
+    from datetime import datetime as dt, timedelta
+
+    try:
+        hours, minutes = (int(part) for part in str(session.time).split(":")[:2])
+        d = session.date
+        start = dt(d.year, d.month, d.day, hours, minutes)
+    except (ValueError, AttributeError, TypeError):
+        return False  # an unreadable slot is not a reason to block the patient
+    return start - nepal_now() < timedelta(hours=RESCHEDULE_CUTOFF_HOURS)
+
+
 async def reschedule_session(
     db: Prisma, session_id: str, patient_id: str, new_date: str, new_time: str
 ):
@@ -824,6 +850,8 @@ async def reschedule_session(
         return None, "Not authorized"
     if session.status != "SCHEDULED":
         return None, "Only scheduled sessions can be rescheduled"
+    if _inside_reschedule_cutoff(session):
+        return None, RESCHEDULE_TOO_LATE
 
     error = await _validate_slot_change(db, session, new_date, new_time)
     if error:
