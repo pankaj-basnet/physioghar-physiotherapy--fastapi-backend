@@ -1,4 +1,12 @@
-from prisma import Prisma
+from prisma import Json, Prisma
+
+
+def _with_json(data: dict) -> dict:
+    out = dict(data)
+    for key in ("durationOptions", "weeklyPlan"):
+        if key in out:
+            out[key] = Json(out[key])
+    return out
 
 
 async def get_packages(
@@ -23,11 +31,11 @@ async def get_package(db: Prisma, package_id: str):
 
 
 async def create_package(db: Prisma, data: dict):
-    return await db.package.create(data=data)
+    return await db.package.create(data=_with_json(data))
 
 
 async def update_package(db: Prisma, package_id: str, data: dict):
-    return await db.package.update(where={"id": package_id}, data=data)
+    return await db.package.update(where={"id": package_id}, data=_with_json(data))
 
 
 async def delete_package(db: Prisma, package_id: str):

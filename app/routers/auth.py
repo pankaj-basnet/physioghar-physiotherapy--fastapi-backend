@@ -1,6 +1,9 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from datetime import datetime
 from prisma import Prisma
+
+from app.services.referrals import resolve_referrer
+from app.services.rewards import issue_welcome_voucher
 from prisma.enums import Role
 
 from app import (
@@ -49,6 +52,7 @@ from app.services.otp import (
     verify_otp,
 )
 from app.services.phone import phone_columns, set_user_phone
+from app.services.payout_retention import prepare_user_deletion
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -230,6 +234,8 @@ async def signup(
     if role_val == "THERAPIST":
         # Therapists require admin verification before they become active.
         user_data["status"] = "PENDING"
+        # Given now so the code and link work the moment they are approved.
+        user_data["referralCode"] = generate_referral_code()
         # Therapists apply without a password. Store a random placeholder that is
         # never emailed — the admin approval step replaces it with a real
         # temporary password that is emailed to the therapist.
@@ -239,17 +245,17 @@ async def signup(
 
     # Referral attribution: captured only here, at signup, and never changed
     # afterwards -- retro-attribution would let anyone claim a referral after
-    # the fact.
-    submitted_code = (payload.get("referralCode") or "").strip()
-    if submitted_code:
-        referrer = await db.user.find_first(
-            where={"referralCode": submitted_code}
-        )
-        # A referrer must exist, must be a different account, and must share
-        # the role: the currencies and milestones differ per side.
-        if referrer and referrer.email != data.email and referrer.role == user_data["role"]:
-            user_data["referredByCode"] = submitted_code
-            user_data["referredById"] = referrer.id
+    # the fact. Which role may refer which lives in app.services.referrals.
+    referrer = await resolve_referrer(
+        db,
+        payload.get("referralCode"),
+        referee_role=user_data["role"],
+        referee_email=data.email,
+        referee_phone=payload.get("phone"),
+    )
+    if referrer:
+        user_data["referredByCode"] = payload["referralCode"].strip().upper()
+        user_data["referredById"] = referrer.id
 
     if not await consume_verified_otp(db, verified_otp):
         raise not_verified
@@ -289,6 +295,9 @@ async def signup(
             joiner_name=user.name,
             joiner_user_id=user.id,
         )
+
+    if user_data.get("referredById") and role_val == "PATIENT":
+        await issue_welcome_voucher(db, user.id)
 
     if role_val == "THERAPIST":
         await create_therapist_signup(db, user, payload)
@@ -453,6 +462,7 @@ async def delete_account(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Current password is incorrect",
             )
+    await prepare_user_deletion(db, current_user.id)
     # Their photo files first: the cascade below removes the rows that say where
     # the files are.
     from app.routers.uploads import remove_user_photos
@@ -512,6 +522,7 @@ async def google_auth(
         )
 
     if created and getattr(user, "referredById", None):
+        await issue_welcome_voucher(db, user.id)
         background_tasks.add_task(
             notify_referral_joined,
             db,

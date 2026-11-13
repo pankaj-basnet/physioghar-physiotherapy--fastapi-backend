@@ -71,11 +71,36 @@ async def after_status_change(db: Prisma, session_id: str, new_status) -> list[s
     settled = await settle_on_session_status(
         db, session_id, status, payer_id=patient_id
     )
+    if status == "COMPLETED" and session is not None:
+        try:
+            from app.services.points import announce_awards, award_referral_for_session
+
+            await announce_awards(db, await award_referral_for_session(db, session))
+        except Exception:
+            logger.exception("Referral release failed for session %s", session_id)
+        from app.services.rewards import award_milestone
+
+        await award_milestone(db, session.patientId)
+        if getattr(session, "packagePurchaseId", None):
+            from app.services.package_purchase import on_visit_completed
+
+            settled = [*settled, *await on_visit_completed(db, session)]
     if status == "CANCELLED":
+        from app.services.points import reverse_booking_award
+
+        # A booking that never happened takes back the referral points held
+        # on it (moved to the patient's next booking, if any).
+        await reverse_booking_award(db, session_id)
         try:
             await refund_redeemed_points(db, session_id)
         except Exception:
             logger.exception("Could not refund points for session %s", session_id)
+        try:
+            from app.services.rewards import release_vouchers
+
+            await release_vouchers(db, "SESSION", session_id)
+        except Exception:
+            logger.exception("Could not release the voucher for session %s", session_id)
         await open_refund_cases_for_paid_session(db, session_id, patient_id)
     return settled
 
@@ -85,13 +110,22 @@ async def open_refund_cases_for_paid_session(
 ) -> None:
     """A booking that was already paid for is cancelled (or deleted): the
     money is captured and nothing would ever return it. Open a refund case
-    per captured payment for an admin to decide on. Cash is excluded -- a
-    cancelled cash booking never collected anything. Never raises.
+    per captured payment for an admin to decide on. Uncollected cash is still
+    PENDING and is simply cancelled; cash marked COMPLETED was really received,
+    so it is owed back like any other payment. A patient cancelling inside the
+    late cutoff is owed only the set share of the session fee. Never raises.
     """
-    from app.services.cash_payments import is_cash
     from app.services.payments.booking import open_refund_case
+    from app.services.refund_policy import (
+        get_refund_policy,
+        is_late_patient_cancellation,
+        late_cancellation_amount,
+    )
 
-    where: dict = {"sessionId": session_id, "status": "COMPLETED"}
+    where: dict = {
+        "sessionId": session_id,
+        "status": {"in": ["COMPLETED", "PARTIALLY_REFUNDED"]},
+    }
     if patient_id:
         where["userId"] = patient_id
     try:
@@ -99,7 +133,43 @@ async def open_refund_cases_for_paid_session(
     except Exception:
         logger.exception("Paid payment lookup failed for session %s", session_id)
         return
-    for payment in paid or []:
-        if is_cash(payment.method):
-            continue
-        await open_refund_case(db, payment, note="Paid booking was cancelled")
+    if not paid:
+        return
+
+    policy = await get_refund_policy(db)
+    try:
+        session = await db.session.find_unique(where={"id": session_id})
+        late = session is not None and is_late_patient_cancellation(session, policy)
+    except Exception:
+        # Not knowing it was late must never cost the patient their money.
+        logger.exception("Could not tell whether session %s was cancelled late", session_id)
+        late = False
+
+    for payment in paid:
+        if late:
+            await open_refund_case(
+                db,
+                payment,
+                note=f"Late cancellation: {policy['lateCancelRefundPercent']}% of the session fee",
+                amount=late_cancellation_amount(payment, policy),
+            )
+        else:
+            await open_refund_case(db, payment, note="Paid booking was cancelled")
+
+
+async def record_who_cancelled(db: Prisma, session_id: str, role) -> None:
+    """Who called a visit off, which decides how much of it is refunded. Must
+    run before the follow-ups read it. Never raises: not knowing means a full
+    refund, which is the safe side to be wrong on."""
+    from datetime import datetime, timezone
+
+    try:
+        await db.session.update(
+            where={"id": session_id},
+            data={
+                "cancelledBy": str(getattr(role, "value", role)),
+                "cancelledAt": datetime.now(timezone.utc),
+            },
+        )
+    except Exception:
+        logger.exception("Could not record who cancelled session %s", session_id)

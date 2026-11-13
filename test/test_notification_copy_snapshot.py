@@ -11,6 +11,7 @@ change.
 """
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -123,6 +124,24 @@ async def _refund_decided(db, decision, deny_reason=None):
     )
 
 
+async def _refund_details_needed(db):
+    await events.notify_refund_details_needed(
+        db, "refund-1", patient_user_id=PATIENT_USER_ID, amount=1500
+    )
+
+
+async def _refund_completed(db, **kwargs):
+    await events.notify_refund_completed(
+        db, "refund-1", patient_user_id=PATIENT_USER_ID, amount=1500, **kwargs
+    )
+
+
+async def _refund_delayed(db):
+    await events.notify_refund_delayed(
+        db, "refund-1", patient_user_id=PATIENT_USER_ID, amount=1500
+    )
+
+
 async def _application(db, **kwargs):
     await events.notify_application_decided(
         db, user_id=THERAPIST_USER_ID, therapist_id="therapist-1", **kwargs
@@ -161,6 +180,23 @@ async def _points_matured(db, user_id):
     await events.notify_points_matured(db, user_id, 500)
 
 
+async def _payout_decided(db, decision, **overrides):
+    request = SimpleNamespace(
+        **{
+            "id": "po-1",
+            "reference": "PO-0419",
+            "amount": 10000,
+            "accountType": "ESEWA",
+            "accountLabel": "eSewa",
+            "accountNumber": "9841234210",
+            "rejectReason": None,
+            "therapist": SimpleNamespace(id="therapist-1", userId=THERAPIST_USER_ID),
+            **overrides,
+        }
+    )
+    await events.notify_payout_decided(db, request, decision)
+
+
 # name -> (arrangement kwargs, producer call)
 SCENARIOS = {
     "booked_home_visit": ({}, lambda db: _booked(db)),
@@ -195,11 +231,11 @@ SCENARIOS = {
     "cancelled_no_actor": ({}, lambda db: _cancelled(db, None)),
     "started": ({}, lambda db: events.notify_session_started(db, "session-1")),
     "completed_rate_request": (
-        {},
+        {"session": _session(endedAt=datetime.now(UTC))},
         lambda db: events.notify_session_completed(db, "session-1"),
     ),
     "completed_already_reviewed": (
-        {"reviewed": True},
+        {"session": _session(endedAt=datetime.now(UTC)), "reviewed": True},
         lambda db: events.notify_session_completed(db, "session-1"),
     ),
     "payment_for_home_visit": ({"payment": _payment()}, _payment_received),
@@ -222,6 +258,13 @@ SCENARIOS = {
     "refund_opened_with_booking": ({}, lambda db: _refund_opened(db, booking_id="session-1")),
     "refund_opened_without_booking": ({}, lambda db: _refund_opened(db)),
     "refund_approved": ({}, lambda db: _refund_decided(db, "APPROVED")),
+    "refund_details_needed": ({}, _refund_details_needed),
+    "refund_completed_with_reference": (
+        {},
+        lambda db: _refund_completed(db, paid_via="KHALTI", reference="0AB12CD"),
+    ),
+    "refund_completed_in_cash": ({}, lambda db: _refund_completed(db, paid_via="CASH")),
+    "refund_delayed": ({}, _refund_delayed),
     "refund_denied_with_reason": (
         {},
         lambda db: _refund_decided(db, "DENIED", "The session was attended"),
@@ -309,6 +352,14 @@ SCENARIOS = {
     ),
     "points_matured_patient": ({}, lambda db: _points_matured(db, PATIENT_USER_ID)),
     "points_matured_therapist": ({}, lambda db: _points_matured(db, THERAPIST_USER_ID)),
+    "payout_approved": ({}, lambda db: _payout_decided(db, "APPROVED")),
+    "payout_paid": ({}, lambda db: _payout_decided(db, "PAID")),
+    "payout_rejected": (
+        {},
+        lambda db: _payout_decided(
+            db, "REJECTED", rejectReason="The eSewa name did not match your profile name."
+        ),
+    ),
 }
 
 

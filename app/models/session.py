@@ -22,6 +22,14 @@ class SessionUpdate(BaseModel):
     time: str | None = Field(default=None, max_length=10)
     notes: str | None = Field(default=None, max_length=2000)
     healthCondition: str | None = Field(default=None, max_length=2000)
+    cancellationReason: str | None = Field(default=None, max_length=32)
+
+
+class MyReview(BaseModel):
+    id: str
+    rating: int
+    editableUntil: datetime
+    canEdit: bool
 
 
 class SessionResponse(BaseModel):
@@ -57,6 +65,12 @@ class SessionResponse(BaseModel):
     fee: float
     notes: str | None = None
     healthCondition: str | None = None
+    # Links to the file through the prescription route, which does its own
+    # access check; the link alone grants nothing.
+    prescriptionUrl: str | None = None
+    prescriptionFileName: str | None = None
+    careRecipientName: str | None = None
+    careRecipientPhone: str | None = None
     # The visit's timer. `startedAt`/`endedAt` are UTC instants (render them in
     # Nepal time); `durationMinutes` is the actual length once it has ended.
     # `plannedMinutes` is the booked slot length snapshotted at start, shown as
@@ -70,6 +84,12 @@ class SessionResponse(BaseModel):
     # Empty when no payment was ever recorded for the session.
     paymentMethod: str = ""
     paymentStatus: str = ""
+    # What the patient can do about rating the visit, filled in on the lists and
+    # the detail a patient reads: NONE (not completed, or not a patient's view),
+    # RATABLE, RATED or CLOSED. `rateUntil` is the last moment to rate.
+    reviewState: str = "NONE"
+    rateUntil: datetime | None = None
+    myReview: MyReview | None = None
     createdAt: datetime
     updatedAt: datetime
 

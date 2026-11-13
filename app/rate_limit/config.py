@@ -82,6 +82,9 @@ DEFAULT_ENDPOINT_RULES: dict[str, RateLimitRule] = {
     "/api/v1/payments/callback/*": RateLimitRule(limit=30, window=60),
     "/api/v1/payments/process": RateLimitRule(limit=20, window=60),
     "/api/v1/cart": RateLimitRule(limit=60, window=60),
+    # Public referral-code check: unauthenticated, so capped like the auth
+    # flows to keep codes from being enumerated.
+    "/api/v1/referrals/*": RateLimitRule(limit=20, window=60),
 }
 
 DEFAULT_ROLE_RULES: dict[str, RateLimitRule] = {

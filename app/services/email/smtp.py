@@ -1,11 +1,24 @@
+import html as html_lib
 import logging
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr, formatdate, make_msgid
+import re
 import smtplib
 
 from app.services.email.base import EmailProvider
 
 logger = logging.getLogger(__name__)
+
+
+def html_to_text(html: str) -> str:
+    """A plain-text version of an email. Mail with only an HTML body scores
+    worse with spam filters, and some clients can't show HTML at all."""
+    text = re.sub(r"(?is)<(style|script|head)\b.*?</\1>", "", html)
+    text = re.sub(r"(?i)<br\s*/?>|</(p|div|tr|h[1-6]|li|table)>", "\n", text)
+    text = html_lib.unescape(re.sub(r"<[^>]+>", "", text))
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 class SMTPEmailProvider(EmailProvider):
@@ -30,9 +43,13 @@ class SMTPEmailProvider(EmailProvider):
     async def send(self, to: str, subject: str, html: str) -> bool:
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
-        msg["From"] = f"{self.from_name} <{self.from_email}>"
+        msg["From"] = formataddr((self.from_name, self.from_email))
         msg["To"] = to
-        msg.attach(MIMEText(html, "html"))
+        msg["Date"] = formatdate(localtime=False)
+        msg["Message-ID"] = make_msgid(domain=self.from_email.rpartition("@")[2])
+        # Plain first: clients show the last part they can render.
+        msg.attach(MIMEText(html_to_text(html), "plain", "utf-8"))
+        msg.attach(MIMEText(html, "html", "utf-8"))
 
         try:
             with smtplib.SMTP(self.host, self.port, timeout=15) as server:

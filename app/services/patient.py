@@ -4,9 +4,12 @@ from datetime import datetime, timezone
 
 from prisma import Prisma
 
+from app.config import settings
+
 from app.clock import nepal_now
 from app.media import first_photo_url, thumb_url
 from app.services.photo_policy import is_real_booking, patient_photo_links
+from app.services.referrals import ensure_referral_code, referral_link
 
 #: A booking that is still on: confirmed, under way, or with a change pending.
 ACTIVE_STATUSES = ["SCHEDULED", "IN_PROGRESS", "RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"]
@@ -131,14 +134,8 @@ async def get_patient_dashboard(db: Prisma, user_id: str):
         }
         break
 
-    code = user.referralCode
-    if not code:
-        code = generate_referral_code()
-        await db.user.update(
-            where={"id": user_id}, data={"referralCode": code}
-        )
-
-    link = f"https://sahayatri.np/r/{code}"
+    code = await ensure_referral_code(db, user)
+    link = referral_link(code)
 
     return {
         "name": user.name,
@@ -156,15 +153,8 @@ async def get_patient_referral(db: Prisma, user_id: str):
     if not user:
         return None
 
-    code = user.referralCode
-    if not code:
-        code = generate_referral_code()
-        await db.user.update(
-            where={"id": user_id}, data={"referralCode": code}
-        )
-
-    link = f"https://sahayatri.np/r/{code}"
-    return {"code": code, "link": link}
+    code = await ensure_referral_code(db, user)
+    return {"code": code, "link": referral_link(code)}
 
 
 def _photo_of(user) -> str | None:

@@ -5,10 +5,12 @@ from prisma import Prisma
 from app.clock import nepal_now
 
 from app.media import first_photo_url, thumb_url
-from app.services.names import short_name
+from app.services.payout_retention import prepare_therapist_deletion
 from app.services.photo_policy import patient_photo_links, profile_photos
-from app.services.patient import generate_referral_code
 from app.services.phone import set_user_phone
+from app.services.review import get_review_page, review_item
+from app.services.review_rules import display_name
+from app.services.referrals import ensure_referral_code, referral_link
 
 
 async def get_therapists(
@@ -167,6 +169,7 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
 
 
 async def delete_therapist(db: Prisma, therapist_id: str):
+    await prepare_therapist_deletion(db, therapist_id)
     await db.therapist.delete(where={"id": therapist_id})
 
 
@@ -311,11 +314,8 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
             }
         )
 
-    code = user.referralCode
-    if not code:
-        code = generate_referral_code()
-        await db.user.update(where={"id": user_id}, data={"referralCode": code})
-    link = f"https://sahayatri.np/join/{code}"
+    code = await ensure_referral_code(db, user)
+    link = referral_link(code)
 
     return {
         "name": user.name or "Therapist",
@@ -338,39 +338,50 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
     }
 
 
-async def get_therapist_reviews(db: Prisma, user_id: str, skip: int = 0, limit: int = 20):
-    """The reviews left for this therapist, newest first.
+async def get_therapist_reviews(
+    db: Prisma,
+    user_id: str,
+    *,
+    sort: str = "newest",
+    limit: int = 20,
+    cursor: str | None = None,
+    skip: int = 0,
+):
+    """The reviews left for this therapist: the ratings page and the legacy list.
 
-    ``None`` when the user has no therapist profile.
+    ``None`` when the user has no therapist profile. `reviews`, `total` and
+    `averageRating` keep the shape released apps read; they come from the same
+    page as `items`, so there is one query for both. `ValueError` for a bad
+    cursor.
     """
     therapist = await db.therapist.find_unique(where={"userId": user_id})
     if not therapist:
         return None
 
-    where = {"therapistId": therapist.id}
-    rows = await db.review.find_many(
-        where=where,
-        include={"patient": True, "session": True},
-        order={"createdAt": "desc"},
+    summary, rows, next_cursor = await get_review_page(
+        db,
+        therapist.id,
+        sort=sort,
+        limit=limit,
+        cursor=cursor,
         skip=skip,
-        take=limit,
+        include={"patient": True, "session": True},
     )
-    total = await db.review.count(where=where)
-    photos = await profile_photos(db, [rv.patientId for rv in rows])
+    photos = await profile_photos(db, [rv.patientId for rv in rows if rv.showName])
 
-    items = []
+    legacy = []
     for rv in rows:
-        # A review sits on a booking with this therapist, so its author is
-        # someone they know -- but the same rule as everywhere else decides
-        # whether the photo goes with it.
+        # A reviewer who chose to stay anonymous is anonymous to the therapist
+        # too; for the rest the same rule as everywhere else decides whether
+        # the photo goes with the name.
         photo, photo_thumb = patient_photo_links(
-            photos.get(rv.patientId),
+            photos.get(rv.patientId) if rv.showName else None,
             getattr(getattr(rv, "session", None), "status", None),
         )
-        items.append(
+        legacy.append(
             {
                 "id": rv.id,
-                "name": short_name(rv.patient.name if rv.patient else None),
+                "name": display_name(rv.patient.name if rv.patient else None, rv.showName),
                 "stars": rv.rating,
                 "text": rv.comment or "",
                 "createdAt": rv.createdAt,
@@ -379,8 +390,11 @@ async def get_therapist_reviews(db: Prisma, user_id: str, skip: int = 0, limit: 
             }
         )
     return {
-        "reviews": items,
-        "total": total,
+        "summary": summary,
+        "items": [review_item(rv) for rv in rows],
+        "nextCursor": next_cursor,
+        "reviews": legacy,
+        "total": summary["count"],
         "averageRating": therapist.rating or 0.0,
     }
 

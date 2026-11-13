@@ -33,7 +33,7 @@ Backend API for the Sahayatri Physiotherapy platform. Built with **Python 3.13**
 | ORM | Prisma (Python client) |
 | Database | PostgreSQL 16 |
 | Cache/Rate Limiting | Redis 7 |
-| Auth | JWT (python-jose) + bcrypt |
+| Auth | JWT (PyJWT) + bcrypt |
 | Package mgr | uv (Astral) |
 | Validation | Pydantic v2 |
 | Testing | pytest + pytest-asyncio (fully mocked, no DB needed) |

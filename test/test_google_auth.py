@@ -167,12 +167,23 @@ class TestFindOrCreateGoogleUser:
         assert data["referredByCode"] == "SAHA-TEST1234"
         assert data["referredById"] == MOCK_PATIENT.id
 
-    async def test_referral_from_other_role_is_ignored(self, mock_db):
+    async def test_a_therapist_can_refer_a_patient(self, mock_db):
         mock_db.user.find_unique.return_value = None
         mock_db.user.find_first.return_value = MOCK_THERAPIST_USER
         mock_db.user.create.side_effect = lambda data: _created_user(data)
 
-        await find_or_create_google_user(mock_db, GOOGLE_USER, referral_code="THER-CODE")
+        await find_or_create_google_user(mock_db, GOOGLE_USER, referral_code="ther-code")
+
+        data = mock_db.user.create.await_args.kwargs["data"]
+        assert data["referredById"] == MOCK_THERAPIST_USER.id
+        assert data["referredByCode"] == "THER-CODE"
+
+    async def test_own_email_code_is_ignored(self, mock_db):
+        mock_db.user.find_unique.return_value = None
+        mock_db.user.find_first.return_value = _user(id="other", email=GOOGLE_USER["email"])
+        mock_db.user.create.side_effect = lambda data: _created_user(data)
+
+        await find_or_create_google_user(mock_db, GOOGLE_USER, referral_code="SAHA-X")
 
         assert "referredById" not in mock_db.user.create.await_args.kwargs["data"]
 

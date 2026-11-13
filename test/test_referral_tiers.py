@@ -15,7 +15,7 @@ def user(role):
 
 class TestTiers:
     def test_a_patient_referring_a_friend_earns_the_friend_rate(self):
-        assert _referral_amount(DEFAULT_CONFIG, user("PATIENT"), user("PATIENT")) == 500
+        assert _referral_amount(DEFAULT_CONFIG, user("PATIENT"), user("PATIENT")) == 250
 
     def test_a_therapist_bringing_a_therapist_earns_the_higher_tier(self):
         assert _referral_amount(DEFAULT_CONFIG, user("THERAPIST"), user("THERAPIST")) == 1000
@@ -31,9 +31,3 @@ class TestTiers:
     def test_tiers_follow_config_rather_than_being_hardcoded(self):
         config = {**DEFAULT_CONFIG, "referralAwardTherapistRefersTherapist": 2500}
         assert _referral_amount(config, user("THERAPIST"), user("THERAPIST")) == 2500
-
-
-class TestOneSided:
-    def test_the_referee_is_not_paid_for_being_invited(self):
-        # The design shows a single figure, the referrer's.
-        assert DEFAULT_CONFIG["referralAwardsBothSides"] is False

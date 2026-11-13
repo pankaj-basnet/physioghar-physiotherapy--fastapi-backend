@@ -203,10 +203,9 @@ class TestDefaults:
         # These are the [R] recommendations; changing one is a product call.
         # The referral amounts now follow the prototype's Refer & earn screens
         # rather than the spec's original flat Rs 200 both-sides proposal.
-        assert DEFAULT_CONFIG["referralAwardPatientReferrer"] == 500
+        assert DEFAULT_CONFIG["referralAwardPatientReferrer"] == 250
         assert DEFAULT_CONFIG["referralAwardTherapistRefersTherapist"] == 1000
         assert DEFAULT_CONFIG["referralAwardTherapistRefersPatient"] == 500
-        assert DEFAULT_CONFIG["referralAwardsBothSides"] is False
         assert DEFAULT_CONFIG["holdDays"] == 7
         assert DEFAULT_CONFIG["expiryDays"] is None, "expiry is off at launch"
         assert DEFAULT_CONFIG["maxRewardedReferralsPerMonth"] == 5

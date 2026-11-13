@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 from prisma import Prisma
 from prisma.enums import Role
@@ -37,9 +39,18 @@ from app import (
     transition_payment,
     update_session,
 )
+from app.models.refund import PatientRefundClaim, PayoutDetails
 from app.services.payment_methods import is_method_enabled
+from app.services.prescriptions import is_own_prescription_url
+from app.services.rewards import (
+    FREE_SESSION,
+    SCOPE_SESSION,
+    claim_voucher,
+    find_usable_voucher,
+    voucher_discount,
+)
 from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
-from app.services.points import get_config as get_points_config, redeem
+from app.services.points import award_referral_for_booking, get_config as get_points_config, redeem
 from app.services.session_lifecycle import after_status_change
 from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
@@ -56,6 +67,13 @@ from app.services.payments.service import (
     verify_with_provider,
 )
 from app.services.payments.state import ALL_STATUSES, CAPTURED_STATUSES, status_of
+from app.services.payments.refunds import RefundError, execute_refund
+from app.services.refund import (
+    claim_windows,
+    file_patient_claim,
+    patient_case_view,
+    set_payout_details,
+)
 from app.services.session import get_session
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
@@ -178,6 +196,13 @@ async def process_booking_payment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"{data.paymentMethod} is not available. Please choose another payment method.",
         )
+    if data.prescriptionUrl and not is_own_prescription_url(
+        data.prescriptionUrl, current_user.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That prescription could not be attached. Please upload it again.",
+        )
     is_gateway = is_gateway_method(method)
     gateway = get_gateway(method)
 
@@ -187,6 +212,20 @@ async def process_booking_payment(
         )
         if previous:
             return await _replay_idempotent_booking(db, previous, current_user)
+
+    voucher = None
+    if data.voucherCode:
+        if data.pointsToUse > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Use either points or a voucher on a booking, not both.",
+            )
+        voucher = await find_usable_voucher(db, current_user.id, data.voucherCode, SCOPE_SESSION)
+        if voucher is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="That voucher cannot be used on this booking.",
+            )
 
     # Opportunistic sweep of abandoned gateway holds.
     await expire_stale_pending_holds(db)
@@ -212,6 +251,10 @@ async def process_booking_payment(
         "familyMemberId": data.familyMemberId,
         "notes": data.notes,
         "healthCondition": data.healthCondition,
+        "prescriptionUrl": data.prescriptionUrl,
+        "prescriptionFileName": data.prescriptionFileName,
+        "careRecipientName": data.careRecipientName,
+        "careRecipientPhone": data.careRecipientPhone,
     }
     # Gateway bookings start as a PENDING_HOLD — the slot is NOT considered
     # booked until the payment is actually confirmed (see confirm_payment).
@@ -240,6 +283,16 @@ async def process_booking_payment(
         config = await get_points_config(db)
         discount = min(data.pointsToUse * to_decimal(config["pointToNpr"]), fee)
 
+    if voucher:
+        if not await claim_voucher(db, voucher.id, "SESSION", session["id"]):
+            await _cancel_booking(db, session["id"])
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="That voucher has already been used."
+            )
+        discount = to_decimal(voucher_discount(voucher, session_fee))
+        if voucher.kind == FREE_SESSION:
+            platform_fee = to_decimal(0)
+
     # Whole rupees, rounded half-up once, here: what is stored is exactly what
     # the gateway is asked to charge and later verified against.
     amount = gateway_total(max(fee - discount, to_decimal(0)) + platform_fee)
@@ -249,6 +302,9 @@ async def process_booking_payment(
         is_gateway = False
         await update_session(db, session["id"], {"status": "SCHEDULED"})
         session = await get_session(db, session["id"]) or session
+        await award_referral_for_booking(
+            db, SimpleNamespace(id=session["id"], patientId=current_user.id)
+        )
     elif is_gateway and amount < gateway.min_amount:
         await _cancel_booking(db, session["id"])
         raise HTTPException(
@@ -360,6 +416,11 @@ async def retry_payment(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This booking has expired — please book again.",
+        )
+    if not await is_method_enabled(db, payment.method):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This payment method is no longer available — please book again.",
         )
     gateway = get_gateway(payment.method)
     try:
@@ -606,6 +667,19 @@ async def make_payment(
 # ── Listing / read ───────────────────────────────────────────────────────────
 
 
+async def _with_therapy_details(db: Prisma, payments: list) -> list[PaymentResponse]:
+    from app.services.payment import therapy_details
+
+    details = await therapy_details(db, payments)
+    windows = await claim_windows(db, payments)
+    return [
+        PaymentResponse.model_validate(p).model_copy(
+            update={**details.get(p.id, {}), **windows.get(p.id, {})}
+        )
+        for p in payments
+    ]
+
+
 @router.get("", response_model=PaymentListResponse)
 async def list_payments(
     pagination: PaginationParams = Depends(pagination_params),
@@ -619,7 +693,7 @@ async def list_payments(
             db, current_user.id, **pagination
         )
     return PaymentListResponse(
-        payments=[PaymentResponse.model_validate(p) for p in payments],
+        payments=await _with_therapy_details(db, payments),
         total=total,
     )
 
@@ -631,31 +705,63 @@ async def list_my_refunds(
 ):
     """The caller's refund cases and where each one is (Pending, Processing,
     Completed, ...), so a patient can follow their money back."""
-    from app.services.refund import STATUS_REVERSE, REASON_REVERSE
-
     rows = await db.refund.find_many(
-        where={"patientId": current_user.id}, order={"createdAt": "desc"}, take=100
+        where={"patientId": current_user.id},
+        order={"createdAt": "desc"},
+        take=100,
+        include={"transactions": True},
     )
-    return {
-        "items": [
-            {
-                "id": r.id,
-                "bookingId": r.bookingId,
-                "paymentId": getattr(r, "paymentId", None),
-                "amount": float(r.amount or 0),
-                "reason": REASON_REVERSE.get(status_of_value(r.reason), status_of_value(r.reason)),
-                "status": STATUS_REVERSE.get(status_of(r), status_of(r)),
-                "denyReason": r.denyReason,
-                "filed": r.createdAt,
-                "resolvedAt": r.resolvedAt,
-            }
-            for r in rows or []
-        ]
-    }
+    return {"items": [patient_case_view(r) for r in rows or []]}
 
 
-def status_of_value(value) -> str:
-    return str(getattr(value, "value", value) or "")
+@router.put("/refunds/{refund_id}/payout-details")
+async def submit_refund_payout_details(
+    refund_id: str,
+    data: PayoutDetails,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """A patient says which of their wallets to send an approved refund to.
+    The payout then joins the admins' queue."""
+    await set_payout_details(db, refund_id, data.model_dump(), patient_id=current_user.id)
+    try:
+        await execute_refund(db, refund_id, actor_id=current_user.id)
+    except RefundError as exc:
+        raise HTTPException(status_code=exc.code, detail=str(exc))
+    refund = await db.refund.find_unique(
+        where={"id": refund_id}, include={"transactions": True}
+    )
+    return patient_case_view(refund)
+
+
+@router.post("/refunds", status_code=status.HTTP_201_CREATED)
+async def claim_refund(
+    data: PatientRefundClaim,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """A patient claims a refund on one of their own payments. The server
+    works out the amount; an admin decides, as for any other case."""
+    if current_user.role != Role.PATIENT:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    refund = await file_patient_claim(db, current_user.id, data.model_dump())
+
+    from app.services.notification import log_admin_notification
+    from app.services.notification_events import notify_refund_opened
+
+    background_tasks.add_task(
+        notify_refund_opened, db, refund.id,
+        patient_user_id=current_user.id, amount=refund.amount,
+    )
+    background_tasks.add_task(
+        log_admin_notification, db,
+        category="refund",
+        message=f"Refund claimed on payment {data.paymentId}",
+        action_type="refund",
+        action_id=refund.id,
+    )
+    return patient_case_view(refund)
 
 
 @router.get("/{payment_id}", response_model=PaymentResponse)
@@ -667,7 +773,7 @@ async def get_payment_by_id(
     payment = await get_or_404(db, "payment", payment_id)
     if current_user.role != Role.ADMIN and payment.userId != current_user.id:
         raise HTTPException(status_code=404, detail="Payment not found")
-    return PaymentResponse.model_validate(payment)
+    return (await _with_therapy_details(db, [payment]))[0]
 
 
 # ── Admin ────────────────────────────────────────────────────────────────────

@@ -147,7 +147,7 @@ class TestThroughTheSessionEndpoint:
             new=AsyncMock(return_value=MOCK_THERAPIST_PROFILE),
         ), patch(
             # Referral payout runs on the same transition; not what is under test.
-            "app.routers.sessions.award_referral_for_session",
+            "app.services.points.award_referral_for_session",
             new=AsyncMock(return_value=[]),
         ):
             response = therapist_client.post("/api/v1/sessions/session-1/end")

@@ -5,6 +5,13 @@ from prisma import Prisma
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.media import first_photo_url, thumb_url
 from app.services.phone import phone_columns, set_user_phone
+from app.services.payout_retention import prepare_therapist_deletion
+from app.services.payments.revenue import HELD_STATUSES, net_amount
+from app.services.patient import generate_referral_code
+from app.services.points import (
+    award_referral_for_verified_therapist,
+    reverse_referral_for_referee,
+)
 
 
 STATUS_MAP = {
@@ -243,6 +250,10 @@ async def update_admin_therapist(db: Prisma, key: str, data: dict):
         await db.therapist.update(where={"id": t.id}, data=therapist_fields)
     if user_fields:
         await db.user.update(where={"id": u.id}, data=user_fields)
+        if user_fields.get("status") == "REJECTED":
+            await reverse_referral_for_referee(db, u.id, "Referred therapist suspended")
+        elif user_fields.get("status") == "APPROVED":
+            await award_referral_for_verified_therapist(db, u.id)
         if t and "status" in user_fields:
             app_status = "APPROVED" if user_fields["status"] == "APPROVED" else "REJECTED"
             await db.therapist.update(where={"id": t.id}, data={"applicationStatus": app_status})
@@ -269,6 +280,7 @@ async def approve_admin_therapist(db: Prisma, key: str) -> dict | None:
             where={"id": t.id},
             data={"applicationStatus": "APPROVED"},
         )
+    await award_referral_for_verified_therapist(db, u.id)
     return await get_admin_therapist(db, u.id)
 
 
@@ -281,6 +293,7 @@ async def reject_admin_therapist(db: Prisma, key: str, note: str = "") -> dict |
     if not u:
         return None
     await db.user.update(where={"id": u.id}, data={"status": "REJECTED"})
+    await reverse_referral_for_referee(db, u.id, "Referred therapist rejected")
     if t:
         update_data: dict = {"status": "Rejected"}
         if note:
@@ -301,6 +314,7 @@ async def delete_admin_therapist(db: Prisma, key: str):
     if not u:
         return False
     if t:
+        await prepare_therapist_deletion(db, t.id)
         await db.therapist.delete(where={"id": t.id})
     await db.user.delete(where={"id": u.id})
     return True
@@ -489,6 +503,8 @@ async def update_admin_patient(db: Prisma, patient_id: str, data: dict):
 
     if user_fields:
         u = await db.user.update(where={"id": patient_id}, data=user_fields)
+        if user_fields.get("status") == "REJECTED":
+            await reverse_referral_for_referee(db, patient_id, "Referred patient suspended")
     if "phone" in data:
         u = await set_user_phone(db, patient_id, data["phone"], allow_clear=True)
 
@@ -558,7 +574,7 @@ async def get_admin_earnings(db: Prisma) -> dict:
 
     payments = await db.payment.find_many(
         where={
-            "status": "COMPLETED",
+            "status": {"in": HELD_STATUSES},
             "createdAt": {"gte": month_start.replace(tzinfo=None)},
         }
     )
@@ -579,7 +595,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
 
     now = nepal_now()
     payments = await db.payment.find_many(
-        where={"status": "COMPLETED"},
+        where={"status": {"in": HELD_STATUSES}},
         order={"createdAt": "asc"},
     )
 
@@ -589,7 +605,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     daily = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            daily[to_nepal(p.createdAt).date().isoformat()] += float(p.amount or 0)
+            daily[to_nepal(p.createdAt).date().isoformat()] += net_amount(p)
     daily_points = []
     for i in range(13, -1, -1):
         day = (now - timedelta(days=i)).date()
@@ -606,7 +622,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
         start = monday - timedelta(weeks=i)
         end = start + timedelta(days=7)
         total = sum(
-            float(p.amount or 0)
+            net_amount(p)
             for p in payments
             if p.createdAt and start <= to_nepal(p.createdAt).date() < end
         )
@@ -616,7 +632,7 @@ async def get_admin_earnings_trend(db: Prisma) -> dict:
     monthly = defaultdict(float)
     for p in payments:
         if p.createdAt:
-            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += float(p.amount or 0)
+            monthly[to_nepal(p.createdAt).strftime("%Y-%m")] += net_amount(p)
     monthly_points = []
     for i in range(5, -1, -1):
         d = now.replace(day=1) - timedelta(days=i * 31)
@@ -768,10 +784,10 @@ async def get_admin_bookings(
             "id": s.id,
             "patient": patient.name if patient else "",
             "patientId": s.patientId,
-            "patientPhone": patient.phone if patient else "",
+            "patientPhone": (patient.phone or "") if patient else "",
             "therapist": therapy_user.name if therapy_user else "",
             "therapistId": s.therapistId,
-            "therapistPhone": therapy_user.phone if therapy_user else "",
+            "therapistPhone": (therapy_user.phone or "") if therapy_user else "",
             "date": s.date.strftime("%Y-%m-%d") if s.date else "",
             "originalTime": s.time or "",
             "sessionType": SESSION_TYPE_MAP.get(s.type, s.type),
@@ -1059,6 +1075,8 @@ async def update_admin_performance(db: Prisma, therapist_id: str, data: dict):
         await db.therapist.update(where={"id": therapist_id}, data=therapist_fields)
     if user_fields:
         await db.user.update(where={"id": t.userId}, data=user_fields)
+        if user_fields.get("status") == "REJECTED":
+            await reverse_referral_for_referee(db, t.userId, "Referred therapist suspended")
 
     return await get_admin_performance_detail(db, therapist_id)
 
@@ -1076,6 +1094,7 @@ async def resolve_therapist(db: Prisma, therapist_id: str):
         where={"id": therapist_id},
         data={"statusOverride": None, "applicationStatus": "APPROVED"},
     )
+    await award_referral_for_verified_therapist(db, t.userId)
 
     return await get_admin_performance_detail(db, therapist_id)
 
@@ -1104,6 +1123,7 @@ async def remove_from_team(db: Prisma, therapist_id: str, reason: str = ""):
         where={"id": t.userId},
         data={"status": "REJECTED"},
     )
+    await reverse_referral_for_referee(db, t.userId, "Referred therapist removed")
     await db.therapist.update(
         where={"id": therapist_id},
         data={"statusOverride": "Removed", "applicationStatus": "REJECTED"},
@@ -1121,6 +1141,7 @@ async def delete_admin_performance(db: Prisma, therapist_id: str):
     if not t:
         return False
 
+    await prepare_therapist_deletion(db, therapist_id)
     await db.therapist.delete(where={"id": therapist_id})
     await db.user.delete(where={"id": t.userId})
     return True
@@ -1141,6 +1162,7 @@ async def create_therapist_by_admin(db: Prisma, data: dict):
             **phone_columns(data.get("phone"), allow_clear=True),
             "specialty": data["specialty"],
             "status": "APPROVED",
+            "referralCode": generate_referral_code(),
         }
     )
 

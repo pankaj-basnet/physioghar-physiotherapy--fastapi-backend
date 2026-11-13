@@ -11,13 +11,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from jose import jwt
 
 from app import get_current_user, get_db
 from app.config import settings
 from app.exceptions import register_exception_handlers
 from app.routers import auth_router
 from app.routers.phone_auth import router as phone_auth_router
+from app.tokens import decode_access_token
 from app.services import phone_otp
 from app.services.auth import create_access_token, hash_password, verify_password
 from app.services.sms import send
@@ -517,10 +517,7 @@ class TestSignInByPhone:
         body = response.json()
         assert response.status_code == 200
         assert body["token_type"] == "bearer"
-        claims = jwt.decode(
-            body["access_token"], settings.secret_key, algorithms=[settings.algorithm],
-            issuer=settings.jwt_issuer, audience=settings.jwt_audience,
-        )
+        claims = decode_access_token(body["access_token"])
         assert claims["sub"] == user.id and claims["role"] == "patient" and claims["ver"] == 0
         assert body["user"]["id"] == user.id and body["user"]["phoneVerified"] is True
 

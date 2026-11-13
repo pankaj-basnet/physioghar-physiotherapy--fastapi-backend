@@ -98,6 +98,17 @@ class Settings(BaseSettings):
     sms_daily_cap_count: int = Field(500, ge=0)
     sms_low_credit_threshold: float = Field(50, ge=0, allow_inf_nan=False)
 
+    # A patient can rate a completed visit for this many days, and edit the
+    # review for this many hours after writing it.
+    review_rating_window_days: int = 14
+    review_edit_window_hours: int = 48
+
+    # Therapist payouts: the smallest and largest single request (rupees), and
+    # how many days after a visit its money stays on hold before it is available.
+    payout_min_npr: int = 1000
+    payout_max_npr: int = 30000
+    payout_hold_days: int = 7
+
     upload_dir: str = "./Upload"
 
     # Public base URL of the Next.js frontend — used to build payment gateway
@@ -135,6 +146,11 @@ class Settings(BaseSettings):
     # Gateway payments still PENDING after this many minutes are re-checked
     # with the provider by reconciliation.
     payment_reconcile_after_minutes: int = 10
+
+    # Admins pay every refund by hand. True sends refunds to provider APIs instead.
+    refunds_auto_execute: bool = False
+    # A hand-paid refund still waiting after this many hours alerts the admins.
+    refund_overdue_after_hours: int = 48
 
     # --- Payment Gateway: ConnectIPS (NCHL) — Phase 2 ---
     connectips_env: str = "uat"

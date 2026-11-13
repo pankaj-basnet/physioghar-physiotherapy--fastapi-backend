@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field, computed_field, field_validator
 
 from app.media import first_photo_url, thumb_url
 from app.services.phone import validate_phone_input
+from app.models.review import ReviewPage
 
 
 class TherapistCreate(BaseModel):
@@ -237,7 +238,9 @@ class TherapistReviewItem(BaseModel):
     photoThumb: str | None = None
 
 
-class TherapistReviewsResponse(BaseModel):
+class TherapistReviewsResponse(ReviewPage):
+    # The ratings page above is what current clients read; these three are the
+    # shape released apps still read.
     reviews: list[TherapistReviewItem]
     total: int
     averageRating: float = 0.0

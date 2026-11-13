@@ -58,6 +58,7 @@ rows with `readAt == null` for that user.
 | `LEAVE` | `ScheduleBlockRequest.id` | The therapist's availability/leave screen. |
 | `REFERRAL` | See per-type notes | Refer & earn screen. |
 | `POINTS` | *(none — `refId` is null)* | Rewards/points screen. |
+| `PAYOUT` | `PayoutRequest.id` | The therapist's payout detail (`GET /therapist/payouts/{id}`). |
 
 ## The registry
 
@@ -81,8 +82,8 @@ is the unit a user will later switch push on or off. It lives in
 | `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
 | `SESSION_CANCELLED` | `BOOKINGS` | **Both** (separate rows, different copy) | A session's status moves to `CANCELLED`; the copy says who cancelled. | `SESSION` / session id |
 | `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
-| `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | `PUT /sessions/{id}` sets status `COMPLETED`. | `SESSION` / session id |
-| `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when no review of that therapist exists yet. | `SESSION` / session id |
+| `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | A session's status moves to `COMPLETED` (`POST /sessions/{id}/end`, or an admin through `PUT /sessions/{id}`). | `SESSION` / session id |
+| `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when that session can be rated: it has no review and its rating window (14 days from the visit's end) is open. Tapping it opens the rating screen for the session. | `SESSION` / session id |
 
 Notes:
 
@@ -99,8 +100,18 @@ Notes:
 |---|---|---|---|---|
 | `PAYMENT_RECEIVED` | `PAYMENTS` | **Payer** | A payment reaches status `COMPLETED`: `POST /payments/process` (which always settles), or an admin settling one with `PUT /payments/{id}/status`. `POST /payments` is also wired but records payments as `PENDING` today, so it does not fire. | `PAYMENT` / payment id |
 | `REFUND_REQUESTED` | `PAYMENTS` | **Patient** | `POST /admin/refunds` opens a case on their booking. | `REFUND` / refund id |
-| `REFUND_APPROVED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Approved`. | `REFUND` / refund id |
+| `REFUND_APPROVED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Approved` on a case that has payout details. | `REFUND` / refund id |
+| `REFUND_DETAILS_NEEDED` | `PAYMENTS` | **Patient** | A refund is approved with no wallet on file, or an admin found the wallet details wrong. | `REFUND` / refund id |
+| `REFUND_COMPLETED` | `PAYMENTS` | **Patient** | `POST /admin/refunds/{id}/mark-completed`. Carries the payment reference. | `REFUND` / refund id |
+| `REFUND_DELAYED` | `PAYMENTS` | **Patient** | `POST /admin/refunds/{id}/mark-failed` for any reason other than wrong details. | `REFUND` / refund id |
 | `REFUND_DENIED` | `PAYMENTS` | **Patient** | `PUT /admin/refunds/{id}` sets status `Denied`. Carries the admin's reason when one was recorded. | `REFUND` / refund id |
+| `PAYOUT_APPROVED` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/approve`. Names the reference, the amount and the account (label and masked number). | `PAYOUT` / payout request id |
+| `PAYOUT_PAID` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/mark-paid`. | `PAYOUT` / payout request id |
+| `PAYOUT_REJECTED` | `PAYMENTS` | **Therapist** | `POST /admin/payout-requests/{id}/reject`. Carries the payout team's reason; the money is back in the balance. | `PAYOUT` / payout request id |
+
+The three payout notices are **feed-only by default**: their template has
+`push_default=False`, so no push is sent until an admin switches push on for
+them in the template editor. Every other type pushes by default.
 
 ### Therapist lifecycle
 
@@ -128,8 +139,8 @@ Notes:
 
 | `type` | Category | Recipient | Raised when | `refType` / `refId` |
 |---|---|---|---|---|
-| `REFERRAL_JOINED` | `REWARDS` | **Referrer** | `POST /auth/signup` with a valid referral code attributes a new user to them. | `REFERRAL` / the **new user's** id |
-| `REFERRAL_REWARDED` | `REWARDS` | **Referrer** (and referee, if `referralAwardsBothSides` is on) | A referred patient's first session is completed and the ledger pays out. | `REFERRAL` / the **PointTransaction** id |
+| `REFERRAL_JOINED` | `REWARDS` | **Referrer** | `POST /auth/signup` or `POST /auth/google` with a valid referral code attributes a new user to them. Both say what earns points (a first booking; for a therapist also a referred physiotherapist's verification). | `REFERRAL` / the **new user's** id |
+| `REFERRAL_REWARDED` | `REWARDS` | **Referrer** (patient or therapist) | Referral points were credited: a referred patient's held booking points became usable when a visit completed, or a referred physiotherapist was verified (points held for `holdDays`). | `REFERRAL` / the **PointTransaction** id |
 | `POINTS_MATURED` | `REWARDS` | **Owner of the points** | Held points clear their hold and become spendable. Maturation happens lazily on a balance read. | `POINTS` / *none* |
 
 ### Reminders

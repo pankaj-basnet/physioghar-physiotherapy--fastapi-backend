@@ -7,12 +7,14 @@ from app import get_admin_user, get_current_user, get_db
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.services.activity_log import log_admin_activity
 from app.services.admin import summarise_visit_lengths
+from app.services.payments.revenue import HELD_STATUSES, fully_refunded_sessions, net_amount
 from app.services.notification import (
     list_admin_notifications,
     mark_notification_read,
     mark_all_notifications_read,
 )
 from app.services.phone import phone_columns
+from app.services.review_rules import average_rating
 
 router = APIRouter(prefix="/admin", tags=["Admin Extras"])
 
@@ -95,21 +97,16 @@ async def list_admin_payments(
         skip=skip,
         take=limit,
     )
-    # The therapist each payment was for, in one query, so the admin page's
-    # Therapist column is not blank.
-    session_ids = [p.sessionId for p in payments if p.sessionId]
-    therapist_of: dict = {}
-    if session_ids:
-        sessions = await db.session.find_many(
-            where={"id": {"in": session_ids}}, include={"therapist": True}
-        )
-        for s in sessions or []:
-            t = getattr(s, "therapist", None)
-            therapist_of[s.id] = (s.therapistId, getattr(t, "name", "") if t else "")
+    # What each payment was for, in one query, so the admin page's Therapist
+    # column is not blank.
+    from app.services.payment import therapy_details
+
+    details = await therapy_details(db, payments)
     items = []
     for p in payments:
         user = p.user if hasattr(p, "user") and p.user else None
-        therapist_id, therapist_name = therapist_of.get(p.sessionId, (None, ""))
+        therapy = details.get(p.id, {})
+        session_date = therapy.get("sessionDate")
         items.append({
             "id": p.id,
             "userId": p.userId,
@@ -123,8 +120,15 @@ async def list_admin_payments(
             "platformFee": float(p.platformFee or 0),
             "paymentType": p.paymentType or "",
             "createdAt": p.createdAt.isoformat() if p.createdAt else "",
-            "therapistId": therapist_id,
-            "therapistName": therapist_name,
+            "therapistId": therapy.get("therapistId"),
+            "therapistName": therapy.get("therapistName") or "",
+            "therapistSpecialty": therapy.get("therapistSpecialty"),
+            "sessionDate": session_date.isoformat() if session_date else None,
+            "sessionTime": therapy.get("sessionTime"),
+            "sessionType": therapy.get("sessionType"),
+            "packagePurchaseId": getattr(p, "packagePurchaseId", None),
+            "packageName": therapy.get("packageName"),
+            "packageStatus": therapy.get("packageStatus"),
         })
     return {"items": items, "total": total}
 
@@ -137,19 +141,19 @@ async def admin_payment_stats(
     month_start = nepal_midnight_utc(nepal_today().replace(day=1))
 
     total_payments = await db.payment.count()
-    all_completed = await db.payment.find_many(where={"status": "COMPLETED"})
-    total_amount = sum(float(p.amount or 0) for p in all_completed)
+    all_held = await db.payment.find_many(where={"status": {"in": HELD_STATUSES}})
+    total_amount = sum(net_amount(p) for p in all_held)
 
     month_count = await db.payment.count(
         where={"createdAt": {"gte": month_start.replace(tzinfo=None)}}
     )
-    month_completed = await db.payment.find_many(
+    month_held = await db.payment.find_many(
         where={
-            "status": "COMPLETED",
+            "status": {"in": HELD_STATUSES},
             "createdAt": {"gte": month_start.replace(tzinfo=None)},
         }
     )
-    month_amount = sum(float(p.amount or 0) for p in month_completed)
+    month_amount = sum(net_amount(p) for p in month_held)
 
     return {
         "totalPayments": total_payments,
@@ -221,6 +225,45 @@ async def update_admin_payment(
     return {"id": updated.id, "status": updated.status, "amount": float(updated.amount or 0)}
 
 
+@router.post("/payments/{payment_id}/refund")
+async def open_payment_refund(
+    payment_id: str,
+    admin=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Open a refund case for what is still held on a payment. Moves no money:
+    the case is approved and executed on the refunds page like any other."""
+    from app.services.payments.booking import open_refund_case
+    from app.services.payments.refunds import REFUNDABLE_PAYMENT_STATUSES, refundable_amount
+    from app.services.payments.state import status_of
+
+    payment = await db.payment.find_unique(where={"id": payment_id})
+    if not payment:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+    if status_of(payment) not in REFUNDABLE_PAYMENT_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a paid payment can be refunded.",
+        )
+    if await refundable_amount(db, payment) <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Nothing is left to refund on this payment.",
+        )
+    refund = await open_refund_case(
+        db, payment, note="Opened from the payments page", reason="OTHER", source="ADMIN_MANUAL"
+    )
+    if refund is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The refund case could not be opened. Please try again.",
+        )
+    await log_admin_activity(
+        db, admin.id, "OPEN_PAYMENT_REFUND", "Payment", payment_id, {"refundId": refund.id},
+    )
+    return {"refundId": refund.id, "amount": float(refund.amount)}
+
+
 @router.delete("/payments/{payment_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_admin_payment(
     payment_id: str,
@@ -285,8 +328,8 @@ async def list_admin_payouts(
         else []
     )
     payment_method = {p.sessionId: (p.method or "") for p in payments}
-    # A visit whose money went back to the patient earns the therapist nothing.
-    refunded = {p.sessionId for p in payments if str(p.status) == "REFUNDED"}
+    # A visit whose money all went back to the patient earns the therapist nothing.
+    refunded = fully_refunded_sessions(payments)
 
     monthly: dict = defaultdict(
         lambda: {"earnings": 0.0, "sessions": 0, "methods": set(), "therapist": ""}
@@ -875,14 +918,14 @@ async def admin_analytics_stats(
     # Revenue from completed payments (selected range vs the range before it)
     revenue_mtd = 0.0
     revenue_last = 0.0
-    for p in await db.payment.find_many(where={"status": "COMPLETED"}):
+    for p in await db.payment.find_many(where={"status": {"in": HELD_STATUSES}}):
         if not p.createdAt:
             continue
         created = p.createdAt.replace(tzinfo=timezone.utc)
         if created >= period_start:
-            revenue_mtd += float(p.amount or 0)
+            revenue_mtd += net_amount(p)
         elif prev_start <= created < period_start:
-            revenue_last += float(p.amount or 0)
+            revenue_last += net_amount(p)
 
     def _fmt_revenue(amount: float) -> str:
         if amount >= 100000:
@@ -915,7 +958,7 @@ async def admin_analytics_stats(
 
     # Avg session rating from reviews
     reviews = await db.review.find_many()
-    avg_rating = round(sum(r.rating for r in reviews) / len(reviews), 1) if reviews else 4.5
+    avg_rating = average_rating([r.rating for r in reviews]) if reviews else 4.5
 
     # Actual vs planned visit length. Only rows that went through the timer have
     # both numbers; pre-timer completed visits are skipped, not counted as zero.
@@ -1021,14 +1064,14 @@ async def revenue_trend(
 
     now = nepal_now()
     payments = await db.payment.find_many(
-        where={"status": "COMPLETED"},
+        where={"status": {"in": HELD_STATUSES}},
         order={"createdAt": "asc"},
     )
 
     monthly = defaultdict(float)
     for p in payments:
         key = to_nepal(p.createdAt).strftime("%Y-%m") if p.createdAt else "unknown"
-        monthly[key] += float(p.amount or 0)
+        monthly[key] += net_amount(p)
 
     month_labels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -1060,7 +1103,8 @@ async def admin_nav_badges(
     db: Prisma = Depends(get_db),
 ):
     pending_leaves = await db.scheduleblockrequest.count(where={"status": "PENDING"})
-    pending_refunds = await db.refund.count(where={"status": "PENDING"})
+    # Both need an admin: one to decide, the other to send the money.
+    pending_refunds = await db.refund.count(where={"status": {"in": ["PENDING", "PROCESSING"]}})
     pending_verifications = await db.user.count(
         where={"role": "THERAPIST", "status": "PENDING"}
     )

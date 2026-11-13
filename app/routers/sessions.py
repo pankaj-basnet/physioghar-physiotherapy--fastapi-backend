@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from prisma import Prisma
 from prisma.enums import Role
@@ -7,19 +5,18 @@ from prisma.enums import Role
 from app import (
     reverse_for_session,
     notify_payment_received,
-    notify_referral_rewarded,
     notify_session_booked,
     notify_session_cancelled,
     notify_session_rescheduled,
     notify_session_started,
     notify_session_status_change,
-    award_referral_for_session,
     PaginationParams,
     RescheduleRequest,
     SessionCreate,
     SessionListResponse,
     SessionResponse,
     SessionUpdate,
+    attach_review_state,
     create_session,
     delete_session,
     end_session,
@@ -39,7 +36,7 @@ from app import (
 )
 
 from app.clock import nepal_now
-from app.services.session_lifecycle import after_status_change
+from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 #: What a patient may set on their own session: call it off, or ask the
 #: therapist to move or cancel it. Marking it under way or complete is the
@@ -75,6 +72,7 @@ async def _run_status_follow_ups(
     new_status: str | None,
     previous_status: str,
     actor_user_id: str | None,
+    actor_role=None,
     background_tasks: BackgroundTasks,
 ) -> None:
     """Everything that must follow a status write, wherever it came from.
@@ -129,29 +127,14 @@ async def _run_status_follow_ups(
     # Cash collected at the visit, or an unpaid booking that will never be
     # paid: the session's pending payments follow its status.
     if new_status in ("COMPLETED", "CANCELLED") and previous != new_status:
+        if new_status == "CANCELLED" and actor_role is not None:
+            await record_who_cancelled(db, session_id, actor_role)
         for payment_id in await after_status_change(db, session_id, new_status):
             background_tasks.add_task(notify_payment_received, db, payment_id)
 
-    # Referral points pay out on a *completed* session, not a booked one --
-    # book-then-cancel would otherwise be free money. Only on the transition,
-    # so re-saving a completed session cannot pay twice (the ledger's
-    # idempotency key is the backstop).
-    if new_status == "COMPLETED" and previous != "COMPLETED":
-        patient_id = _field(updated, "patientId")
-        if patient_id:
-            awarded = await award_referral_for_session(
-                db,
-                SimpleNamespace(id=session_id, patientId=patient_id),
-            )
-            for user_id, row in awarded:
-                background_tasks.add_task(
-                    notify_referral_rewarded,
-                    db,
-                    user_id,
-                    row.delta,
-                    transaction_id=getattr(row, "id", None),
-                )
-    elif new_status == "CANCELLED" and previous == "COMPLETED":
+    # Referral points held on the booking are released by after_status_change
+    # above when the visit completes.
+    if new_status == "CANCELLED" and previous == "COMPLETED":
         # A completed session that is later cancelled or refunded takes its
         # award with it.
         await reverse_for_session(db, session_id, "Session cancelled after completion")
@@ -221,6 +204,17 @@ def _check_status_change(role, session, new_status) -> None:
                 )
 
 router = APIRouter(prefix="/sessions", tags=["Sessions"])
+
+
+async def _response(db: Prisma, user, session: dict) -> SessionResponse:
+    """One session as its caller sees it: a patient's carries its review state.
+
+    Every route that answers with a single session goes through here, so the
+    state a client caches from a write is the same as the one it reads back.
+    """
+    if user.role == Role.PATIENT:
+        await attach_review_state(db, [session])
+    return SessionResponse.model_validate(session)
 
 
 # ─── Visit timer ──────────────────────────────────────────────────────────────
@@ -358,7 +352,7 @@ async def book_session(
     # Off the response path: the patient gets their booking back even if the
     # feed write fails.
     background_tasks.add_task(notify_session_booked, db, session["id"])
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.patch("/{session_id}/reschedule", response_model=SessionResponse)
@@ -385,7 +379,7 @@ async def reschedule_session_by_id(
             status_code=status.HTTP_400_BAD_REQUEST, detail=error
         )
     background_tasks.add_task(notify_session_rescheduled, db, session_id)
-    return SessionResponse.model_validate(updated)
+    return await _response(db, current_user, updated)
 
 
 @router.get("", response_model=SessionListResponse)
@@ -398,6 +392,7 @@ async def list_sessions(
         sessions, total = await get_sessions_for_patient(
             db, current_user.id, **pagination
         )
+        await attach_review_state(db, sessions)
     elif current_user.role == Role.THERAPIST:
         therapist = await get_therapist_by_user(db, current_user.id)
         if not therapist:
@@ -453,7 +448,7 @@ async def get_session_by_id(
         therapist = await get_therapist_by_user(db, current_user.id)
         if not therapist or session.get("therapistId") != therapist.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.put("/{session_id}", response_model=SessionResponse)
@@ -494,10 +489,11 @@ async def update_session_by_id(
         new_status=payload.get("status"),
         previous_status=previous_status,
         actor_user_id=current_user.id,
+        actor_role=current_user.role,
         background_tasks=background_tasks,
     )
 
-    return SessionResponse.model_validate(updated)
+    return await _response(db, current_user, updated)
 
 
 @router.post("/{session_id}/start", response_model=SessionResponse)
@@ -518,7 +514,7 @@ async def start_session_by_id(
     # Off the response path: the therapist's clock must not wait on a feed
     # write, and a failed notification never un-starts the visit.
     background_tasks.add_task(notify_session_started, db, session_id)
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.post("/{session_id}/end", response_model=SessionResponse)
@@ -550,7 +546,7 @@ async def end_session_by_id(
         actor_user_id=current_user.id,
         background_tasks=background_tasks,
     )
-    return SessionResponse.model_validate(session)
+    return await _response(db, current_user, session)
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -579,6 +575,8 @@ async def cancel_session(
     await notify_session_cancelled(db, session_id, actor_user_id=current_user.id)
     # The payment and any points spent go with it -- the row is about to be
     # removed, and nothing would ever settle them afterwards.
+    if _status_text(session.status) != "CANCELLED":
+        await record_who_cancelled(db, session_id, current_user.role)
     await after_status_change(db, session_id, "CANCELLED")
     had_review = await db.review.find_unique(where={"sessionId": session_id})
     await delete_session(db, session_id)

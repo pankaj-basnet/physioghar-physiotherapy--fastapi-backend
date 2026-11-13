@@ -38,6 +38,7 @@ from types import SimpleNamespace
 
 from prisma import Prisma
 
+from app.services.review_rules import review_state, utc_now
 from app.services.user_notification import create_notification
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,12 @@ class NotificationType(StrEnum):
     REFUND_REQUESTED = "REFUND_REQUESTED"
     REFUND_APPROVED = "REFUND_APPROVED"
     REFUND_DENIED = "REFUND_DENIED"
+    PAYOUT_APPROVED = "PAYOUT_APPROVED"
+    PAYOUT_PAID = "PAYOUT_PAID"
+    PAYOUT_REJECTED = "PAYOUT_REJECTED"
+    REFUND_DETAILS_NEEDED = "REFUND_DETAILS_NEEDED"
+    REFUND_COMPLETED = "REFUND_COMPLETED"
+    REFUND_DELAYED = "REFUND_DELAYED"
 
     # -- Therapist lifecycle --
     APPLICATION_APPROVED = "APPLICATION_APPROVED"
@@ -100,6 +107,7 @@ class RefType(StrEnum):
     LEAVE = "LEAVE"
     REFERRAL = "REFERRAL"
     POINTS = "POINTS"
+    PAYOUT = "PAYOUT"
 
 
 class NotificationCategory(StrEnum):
@@ -141,6 +149,12 @@ _PAYMENTS = (
     NotificationType.REFUND_REQUESTED,
     NotificationType.REFUND_APPROVED,
     NotificationType.REFUND_DENIED,
+    NotificationType.PAYOUT_APPROVED,
+    NotificationType.PAYOUT_PAID,
+    NotificationType.PAYOUT_REJECTED,
+    NotificationType.REFUND_DETAILS_NEEDED,
+    NotificationType.REFUND_COMPLETED,
+    NotificationType.REFUND_DELAYED,
 )
 _ACCOUNT = (
     NotificationType.APPLICATION_APPROVED,
@@ -406,8 +420,9 @@ async def _session_context(db: Prisma, session_id: str):
     verb = _visit_verb(getattr(session, "type", None))
     return SimpleNamespace(
         patient_user_id=getattr(session, "patientId", None),
-        therapist_id=getattr(session, "therapistId", None),
         therapist_user_id=getattr(therapist, "userId", None),
+        ended_at=getattr(session, "endedAt", None),
+        date=getattr(session, "date", None),
         patient_name=patient_name,
         therapist_name=therapist_name,
         when=when,
@@ -677,22 +692,22 @@ async def notify_session_cancelled(
     )
 
 
-async def _can_still_review(db: Prisma, patient_user_id, therapist_id) -> bool:
+async def _session_is_ratable(db: Prisma, ctx, session_id: str) -> bool:
     """A rating prompt is only honest while the rating screen would accept it.
 
-    `POST /reviews` rejects a second review of the same therapist, so asking
-    again would send the patient to a dead end.
+    That is the per-session rule of `review_rules`: this session has no review
+    yet and its rating window is open. Called as the visit completes, so the
+    session is taken as completed whatever the row it was read from says.
     """
-    if not patient_user_id or not therapist_id:
+    if not ctx.patient_user_id:
         return False
     try:
-        existing = await db.review.find_first(
-            where={"patientId": patient_user_id, "therapistId": therapist_id}
-        )
+        review = await db.review.find_first(where={"sessionId": session_id})
     except Exception:
         logger.exception("Review lookup for notification failed")
         return False
-    return existing is None
+    visit = SimpleNamespace(status="COMPLETED", endedAt=ctx.ended_at, date=ctx.date)
+    return review_state(visit, review, utc_now()) == "RATABLE"
 
 
 async def notify_session_started(db: Prisma, session_id: str) -> None:
@@ -722,8 +737,9 @@ async def notify_session_completed(db: Prisma, session_id: str) -> None:
     """A visit is done.
 
     The therapist gets a completion record. The patient gets the rating prompt
-    the design asks for -- but only while a review is still possible; once they
-    have already rated this therapist they get the plain completion instead.
+    the design asks for -- but only while this session can still be rated; once
+    it has been rated, or its window has closed, they get the plain completion
+    instead.
     """
     ctx = await _session_context(db, session_id)
     if not ctx:
@@ -739,7 +755,7 @@ async def notify_session_completed(db: Prisma, session_id: str) -> None:
         ref_id=session_id,
     )
 
-    if await _can_still_review(db, ctx.patient_user_id, ctx.therapist_id):
+    if await _session_is_ratable(db, ctx, session_id):
         await _announce(
             db,
             ctx.patient_user_id,
@@ -916,6 +932,111 @@ async def notify_refund_decided(
         values={"amount": _npr(amount), "reason_note": _reason_note(deny_reason)},
         ref_type=RefType.REFUND,
         ref_id=refund_id,
+    )
+
+
+# ── Payouts ────────────────────────────────────────────────────────────────
+
+_PAYOUT_TYPES = {
+    "APPROVED": NotificationType.PAYOUT_APPROVED,
+    "PAID": NotificationType.PAYOUT_PAID,
+    "REJECTED": NotificationType.PAYOUT_REJECTED,
+}
+
+
+async def notify_payout_decided(db: Prisma, request, decision: str) -> None:
+    """The payout team approved, paid or rejected a request: tell the therapist.
+
+    `request` is the payout row with its `therapist` loaded. The account is named
+    by its label and masked number, never the full number. These are feed
+    entries; push is off by default (see `TemplateDef.push_default`).
+    """
+    from app.services.payout_accounts import mask_number
+    from app.services.payouts import rupees
+
+    await _announce(
+        db,
+        getattr(request.therapist, "userId", None),
+        type=_PAYOUT_TYPES[decision],
+        audience=Audience.THERAPIST,
+        values={
+            "reference": request.reference,
+            "amount": rupees(request.amount),
+            "account": (
+                f"{request.accountLabel} "
+                f"({mask_number(request.accountType, request.accountNumber)})"
+            ),
+            "reason": (request.rejectReason or "").strip().rstrip("."),
+        },
+        ref_type=RefType.PAYOUT,
+        ref_id=request.id,
+    )
+
+
+async def notify_refund_details_needed(
+    db: Prisma, refund_id: str, *, patient_user_id: str, amount
+) -> None:
+    """We need the patient's wallet. Sent again each time it is needed: the
+    first details may have turned out to be wrong."""
+    await _announce(
+        db,
+        patient_user_id,
+        type=NotificationType.REFUND_DETAILS_NEEDED,
+        audience=Audience.PATIENT,
+        values={"amount": _npr(amount)},
+        ref_type=RefType.REFUND,
+        ref_id=refund_id,
+        once=False,
+    )
+
+
+_PAYOUT_LABELS = {
+    "ESEWA": "eSewa",
+    "KHALTI": "Khalti",
+    "FONEPAY": "Fonepay",
+    "CASH": "cash",
+    "BANK": "bank transfer",
+}
+
+
+async def notify_refund_completed(
+    db: Prisma,
+    refund_id: str,
+    *,
+    patient_user_id: str,
+    amount,
+    paid_via: str | None = None,
+    reference: str | None = None,
+) -> None:
+    """The money has been sent, with the reference to trace it by."""
+    await _announce(
+        db,
+        patient_user_id,
+        type=NotificationType.REFUND_COMPLETED,
+        audience=Audience.PATIENT,
+        values={
+            "amount": _npr(amount),
+            "method": _PAYOUT_LABELS.get(paid_via or "", paid_via or "your wallet"),
+            "reference_note": f"Reference: {reference}." if reference else "",
+        },
+        ref_type=RefType.REFUND,
+        ref_id=refund_id,
+    )
+
+
+async def notify_refund_delayed(
+    db: Prisma, refund_id: str, *, patient_user_id: str, amount
+) -> None:
+    """A payout could not be sent. Can happen more than once on a case."""
+    await _announce(
+        db,
+        patient_user_id,
+        type=NotificationType.REFUND_DELAYED,
+        audience=Audience.PATIENT,
+        values={"amount": _npr(amount)},
+        ref_type=RefType.REFUND,
+        ref_id=refund_id,
+        once=False,
     )
 
 

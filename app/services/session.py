@@ -44,7 +44,11 @@ def _enrich_session(s, payment=None):
             d["longitude"] = None
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
-        d["familyMemberName"] = member.name if member and member.name else None
+        # Someone booked for without being saved as a family member reads the
+        # same way everywhere a session says who it is for.
+        d["familyMemberName"] = (
+            member.name if member and member.name else getattr(s, "careRecipientName", None)
+        )
         return d
     except Exception:
         return {"id": getattr(s, "id", ""), "therapistName": "", "patientName": "", "patientPhone": ""}
@@ -226,6 +230,15 @@ async def create_session(db: Prisma, data: dict):
             create_data["longitude"] = data["longitude"]
         if data.get("landmark"):
             create_data["landmark"] = data["landmark"]
+    for field in (
+        "prescriptionUrl",
+        "prescriptionFileName",
+        "careRecipientName",
+        "careRecipientPhone",
+        "packagePurchaseId",
+    ):
+        if data.get(field):
+            create_data[field] = data[field]
     if data.get("status"):
         create_data["status"] = data["status"]
     if family_member:
@@ -248,6 +261,12 @@ async def create_session(db: Prisma, data: dict):
         # comes back — a `db push` against an older schema, a reverted
         # migration — this at least reports it as a conflict instead.
         raise ValueError("CONFLICT")
+    if create_data.get("status", "SCHEDULED") == "SCHEDULED":
+        # A confirmed booking; an online one waiting for payment (PENDING_HOLD)
+        # counts when the payment promotes it.
+        from app.services.points import award_referral_for_booking
+
+        await award_referral_for_booking(db, session)
     return _enrich_session(session)
 
 
@@ -702,6 +721,8 @@ async def expire_stale_running_sessions(db: Prisma, max_minutes: int = MAX_VISIT
         from app.services.session_lifecycle import after_status_change
 
         for row in stale:
+            # A visit closed by the sweep is still a completed visit: it
+            # releases referral points exactly as one ended by the therapist.
             await after_status_change(db, row.id, "COMPLETED")
         logger.warning(
             "Closed %s session(s) left running for more than %s minutes",
@@ -880,4 +901,10 @@ async def resolve_session_request(
         data=data,
         include={"therapist": True, "patient": True, "familyMember": True},
     )
+    if data["status"] == "CANCELLED":
+        # An approved decline ends the visit like any other cancellation: the
+        # payment, points and any refund owed have to follow it.
+        from app.services.session_lifecycle import after_status_change
+
+        await after_status_change(db, session_id, "CANCELLED")
     return _enrich_session(updated), None

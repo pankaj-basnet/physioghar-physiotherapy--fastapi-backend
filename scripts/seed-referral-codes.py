@@ -1,21 +1,19 @@
 """
-Add referral codes to existing patient users that don't have one yet.
+Give a referral code to every patient and therapist that doesn't have one yet.
+
+Safe to re-run. Therapists used to get a code only when they first opened the
+dashboard, so this also backfills them.
 """
 import asyncio
-import secrets
-import string
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from prisma import Prisma
+from prisma.errors import UniqueViolationError
 
-
-def generate_code() -> str:
-    chars = string.ascii_uppercase + string.digits
-    suffix = "".join(secrets.choice(chars) for _ in range(8))
-    return f"SAHA-{suffix}"
+from app.services.patient import generate_referral_code
 
 
 async def main():
@@ -23,23 +21,30 @@ async def main():
     await db.connect()
 
     users = await db.user.find_many(
-        where={"role": "PATIENT", "referralCode": None}
+        where={"role": {"in": ["PATIENT", "THERAPIST"]}, "referralCode": None}
     )
 
     if not users:
-        print("All patients already have referral codes.")
+        print("All patients and therapists already have referral codes.")
         await db.disconnect()
         return
 
+    added = 0
     for u in users:
-        code = generate_code()
-        await db.user.update(
-            where={"id": u.id}, data={"referralCode": code}
-        )
-        print(f"ADDED referral code {code} → {u.email}")
+        for _ in range(5):
+            code = generate_referral_code()
+            try:
+                await db.user.update(where={"id": u.id}, data={"referralCode": code})
+            except UniqueViolationError:
+                continue
+            added += 1
+            print(f"ADDED referral code {code} → {u.email} ({u.role})")
+            break
+        else:
+            print(f"FAILED to allocate a code for {u.email}")
 
     await db.disconnect()
-    print(f"\n{len(users)} referral codes added.")
+    print(f"\n{added} referral codes added.")
 
 
 if __name__ == "__main__":

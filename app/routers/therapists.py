@@ -4,6 +4,7 @@ from prisma.enums import Role
 
 from app import (
     PaginationParams,
+    ReviewPage,
     SlotRangeResponse,
     TherapistCreate,
     TherapistDashboardResponse,
@@ -18,6 +19,7 @@ from app import (
     get_current_user,
     get_db,
     get_or_404,
+    get_public_reviews,
     get_therapist,
     get_therapist_by_user,
     get_therapist_dashboard,
@@ -47,17 +49,29 @@ async def dashboard(
     return TherapistDashboardResponse(**data)
 
 
+ReviewSort = Query(default="newest", pattern="^(newest|highest|lowest)$")
+
+
 @router.get("/me/reviews", response_model=TherapistReviewsResponse)
 async def my_reviews(
-    skip: int = Query(default=0, ge=0),
+    sort: str = ReviewSort,
+    # The cap and default are the ones released apps were written against; they
+    # read `reviews` with `skip` and `limit`, which still work.
     limit: int = Query(default=20, ge=1, le=100),
+    cursor: str | None = None,
+    skip: int = Query(default=0, ge=0),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    """The reviews left for the signed-in therapist, newest first."""
+    """The reviews left for the signed-in therapist, with the ratings summary."""
     if current_user.role != Role.THERAPIST:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-    data = await get_therapist_reviews(db, current_user.id, skip=skip, limit=limit)
+    try:
+        data = await get_therapist_reviews(
+            db, current_user.id, sort=sort, limit=limit, cursor=cursor, skip=skip
+        )
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid cursor")
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return TherapistReviewsResponse(**data)
@@ -185,6 +199,17 @@ def _without_patient_details(slot: dict) -> dict:
     }
 
 
+async def _require_visible(db: Prisma, therapist, requester) -> None:
+    owner = await db.user.find_unique(where={"id": therapist.userId})
+    if not owner or owner.status != "APPROVED":
+        # Unverified (under review / suspended / rejected) profiles are hidden
+        # from the public — only the owner and admins can fetch them.
+        is_owner = requester is not None and requester.id == therapist.userId
+        is_admin = requester is not None and requester.role == Role.ADMIN
+        if not (is_owner or is_admin):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
+
 @router.get("/{therapist_id}", response_model=TherapistResponse)
 async def get_therapist_by_id(
     therapist_id: str,
@@ -196,15 +221,30 @@ async def get_therapist_by_id(
     therapist = await get_therapist(db, therapist_id)
     if not therapist:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    owner = await db.user.find_unique(where={"id": therapist.userId})
-    if not owner or owner.status != "APPROVED":
-        # Unverified (under review / suspended / rejected) profiles are hidden
-        # from the public — only the owner and admins can fetch them.
-        is_owner = requester is not None and requester.id == therapist.userId
-        is_admin = requester is not None and requester.role == Role.ADMIN
-        if not (is_owner or is_admin):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    await _require_visible(db, therapist, requester)
     return TherapistResponse.model_validate(therapist)
+
+
+@router.get("/{therapist_id}/reviews", response_model=ReviewPage)
+async def get_therapist_reviews_by_id(
+    therapist_id: str,
+    sort: str = ReviewSort,
+    limit: int = Query(default=10, ge=1, le=50),
+    cursor: str | None = None,
+    requester=Depends(get_optional_user),
+    db: Prisma = Depends(get_db),
+):
+    """Ratings summary and a page of reviews, visible as the profile is."""
+    therapist = await db.therapist.find_unique(where={"id": therapist_id})
+    if not therapist:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    await _require_visible(db, therapist, requester)
+    try:
+        return await get_public_reviews(
+            db, therapist_id, sort=sort, limit=limit, cursor=cursor
+        )
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid cursor")
 
 
 @router.post(

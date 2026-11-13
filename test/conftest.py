@@ -5,7 +5,7 @@ import os
 os.environ.setdefault("SECRET_KEY", "pytest-only-secret-not-for-production-0123456789abcdef")
 
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -19,6 +19,7 @@ from app.services.notification_template_store import invalidate_cache
 from app.routers import (
     admin_extras_router,
     admin_notification_templates_router,
+    admin_payouts_router,
     admin_router,
     admin_sms_router,
     availability_router,
@@ -27,9 +28,14 @@ from app.routers import (
     cart_router,
     coverage_router,
     earnings_router,
+    packages_router,
     patients_router,
     payments_router,
     phone_auth_router,
+    payout_accounts_router,
+    points_router,
+    referrals_router,
+    therapist_payouts_router,
     products_router,
     reports_router,
     reviews_router,
@@ -60,6 +66,10 @@ _test_app.include_router(sessions_router, prefix="/api/v1")
 _test_app.include_router(products_router, prefix="/api/v1")
 _test_app.include_router(cart_router, prefix="/api/v1")
 _test_app.include_router(payments_router, prefix="/api/v1")
+_test_app.include_router(payout_accounts_router, prefix="/api/v1")
+_test_app.include_router(therapist_payouts_router, prefix="/api/v1")
+_test_app.include_router(points_router, prefix="/api/v1")
+_test_app.include_router(referrals_router, prefix="/api/v1")
 _test_app.include_router(admin_router, prefix="/api/v1")
 _test_app.include_router(reports_router, prefix="/api/v1")
 _test_app.include_router(reviews_router, prefix="/api/v1")
@@ -73,6 +83,8 @@ _test_app.include_router(admin_extras_router, prefix="/api/v1")
 _test_app.include_router(admin_notification_templates_router, prefix="/api/v1")
 _test_app.include_router(admin_sms_router, prefix="/api/v1")
 _test_app.include_router(phone_auth_router, prefix="/api/v1")
+_test_app.include_router(admin_payouts_router, prefix="/api/v1")
+_test_app.include_router(packages_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")
@@ -200,6 +212,7 @@ MOCK_PAYMENT = SimpleNamespace(
 MOCK_REPORT = SimpleNamespace(
     id="report-1",
     patientId="patient-1",
+    therapistId="therapist-1",
     sessionId=None,
     title="Test Report",
     content="Report content",
@@ -219,6 +232,8 @@ MOCK_COMPLETED_SESSION = SimpleNamespace(
     address="Test Address",
     fee=1500.0,
     notes=None,
+    # An hour ago, so the 14-day rating window is open whenever the suite runs.
+    endedAt=datetime.now(timezone.utc) - timedelta(hours=1),
     createdAt=NOW,
     updatedAt=NOW,
     therapist=MOCK_THERAPIST_PROFILE,
@@ -233,6 +248,9 @@ MOCK_REVIEW = SimpleNamespace(
     therapistId="therapist-1",
     rating=5,
     comment="Great therapist",
+    tags=[],
+    showName=False,
+    editedAt=None,
     createdAt=NOW,
     updatedAt=NOW,
     therapist=MOCK_THERAPIST_PROFILE,
@@ -251,7 +269,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus"]
 METHODS = [
     "find_unique",
     "find_many",
@@ -289,11 +307,27 @@ def _fresh_template_cache():
     invalidate_cache()
 
 
+class _FakeTransaction:
+    """What `db.tx()` returns: it hands back the same mock inside the block, so a
+    test sets up one database and the code under test may use either handle."""
+
+    def __init__(self, db):
+        self._db = db
+
+    async def __aenter__(self):
+        return self._db
+
+    async def __aexit__(self, *exc):
+        return False
+
+
 @pytest.fixture
 def mock_db():
     db = MagicMock()
     for t in TABLES:
         setattr(db, t, _make_table_mock())
+    db.tx = MagicMock(return_value=_FakeTransaction(db))
+    db.query_raw = AsyncMock(return_value=[])
     return db
 
 
