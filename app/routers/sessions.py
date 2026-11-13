@@ -1,4 +1,6 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from datetime import date
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from prisma import Prisma
 from prisma.enums import Role
 
@@ -36,6 +38,7 @@ from app import (
 )
 
 from app.clock import nepal_now
+from app.services.service_area_check import ServiceAreaError, outside_area_detail
 from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 #: What a patient may set on their own session: call it off, or ask the
@@ -341,6 +344,11 @@ async def book_session(
                 "healthCondition": data.healthCondition,
             },
         )
+    except ServiceAreaError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=outside_area_detail(),
+        )
     except ValueError as e:
         if str(e) == "CONFLICT":
             raise HTTPException(
@@ -385,12 +393,31 @@ async def reschedule_session_by_id(
 @router.get("", response_model=SessionListResponse)
 async def list_sessions(
     pagination: PaginationParams = Depends(pagination_params),
+    start_date: date | None = Query(
+        None, alias="startDate", description="First visit day to include (YYYY-MM-DD)."
+    ),
+    end_date: date | None = Query(
+        None, alias="endDate", description="Last visit day to include (YYYY-MM-DD)."
+    ),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
+    """The caller's sessions, oldest visit first for therapists.
+
+    ``startDate`` / ``endDate`` are optional and inclusive. Without them the
+    list is capped by ``limit`` and, ordered oldest first, a therapist with
+    more than ``limit`` sessions stops seeing new ones, so clients that show
+    upcoming visits should pass ``startDate``. Admin lists ignore the range.
+    """
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="startDate must not be after endDate",
+        )
+    range_kwargs = {"start_date": start_date, "end_date": end_date}
     if current_user.role == Role.PATIENT:
         sessions, total = await get_sessions_for_patient(
-            db, current_user.id, **pagination
+            db, current_user.id, **pagination, **range_kwargs
         )
         await attach_review_state(db, sessions)
     elif current_user.role == Role.THERAPIST:
@@ -398,7 +425,7 @@ async def list_sessions(
         if not therapist:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
         sessions, total = await get_sessions_for_therapist(
-            db, therapist.id, **pagination
+            db, therapist.id, **pagination, **range_kwargs
         )
     elif current_user.role == Role.ADMIN:
         sessions, total = await get_all_sessions(db, **pagination)

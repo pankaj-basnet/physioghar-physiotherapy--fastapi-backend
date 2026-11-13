@@ -245,12 +245,24 @@ async def consume_verified_otp(db: Prisma, record) -> bool:
     return deleted == 1
 
 
-async def redeem_verified_otp(db: Prisma, record, code: str) -> bool:
-    """Spend a verified code that must be presented again, as a password reset
-    does. Wrong codes count against the same attempt limit as verification."""
+async def check_verified_otp(db: Prisma, record, code: str) -> bool:
+    """Check the code presented with a verified record WITHOUT spending it.
+
+    Wrong codes count against the same attempt limit as verification. Use it
+    when something else must be validated between the code check and the spend
+    (the password-reuse rule); finish with ``consume_verified_otp``.
+    """
     if record.attempts >= settings.otp_max_attempts:
         return False
     if not _code_matches(record, code):
         await _count_failed_attempt(db, record, {"verifiedAt": {"not": None}})
+        return False
+    return True
+
+
+async def redeem_verified_otp(db: Prisma, record, code: str) -> bool:
+    """Spend a verified code that must be presented again, as a password reset
+    does. Wrong codes count against the same attempt limit as verification."""
+    if not await check_verified_otp(db, record, code):
         return False
     return await consume_verified_otp(db, record)

@@ -51,6 +51,7 @@ from app.services.rewards import (
 )
 from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
 from app.services.points import award_referral_for_booking, get_config as get_points_config, redeem
+from app.services.service_area_check import ServiceAreaError, outside_area_detail
 from app.services.session_lifecycle import after_status_change
 from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
@@ -264,6 +265,11 @@ async def process_booking_payment(
 
     try:
         session = await create_session(db, session_data)
+    except ServiceAreaError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=outside_area_detail(),
+        )
     except ValueError as e:
         if str(e) == "CONFLICT":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_SLOT_TAKEN)

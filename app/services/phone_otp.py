@@ -203,25 +203,31 @@ async def find_sms_account(db: Prisma, phone_e164: str):
     return None
 
 
-async def verify(db: Prisma, phone_e164: str, purpose: str, code: str, user_id: str) -> bool:
-    """Spend the latest unused code for the phone and purpose that was issued to
-    `user_id`: a code is not valid for whoever holds the number later. A wrong
-    guess counts against the attempt limit; a right one works once."""
+async def check(db: Prisma, phone_e164: str, purpose: str, code: str, user_id: str):
+    """The latest unused code for the phone and purpose that was issued to
+    `user_id`, if `code` matches it; the code is NOT spent. A code is not valid
+    for whoever holds the number later. A wrong guess counts against the attempt
+    limit. Pass the result to `spend`; `verify` does both."""
     record = await db.phoneotp.find_first(
         where={"phoneE164": phone_e164, "purpose": purpose, "userId": user_id, "usedAt": None},
         order={"createdAt": "desc"},
     )
     now = datetime.now(UTC)
     if not record or _aware(record.expiresAt) < now or record.attempts >= settings.otp_max_attempts:
-        return False
+        return None
 
     if not hash_matches(record.salt, record.codeHash, code):
         await db.phoneotp.update_many(
             where={"id": record.id, "usedAt": None, "attempts": {"lt": settings.otp_max_attempts}},
             data={"attempts": {"increment": 1}},
         )
-        return False
+        return None
+    return record
 
+
+async def spend(db: Prisma, record) -> bool:
+    """Spend a code returned by `check`. Only one of any concurrent callers wins."""
+    now = datetime.now(UTC)
     spent = await db.phoneotp.update_many(
         where={
             "id": record.id,
@@ -232,3 +238,10 @@ async def verify(db: Prisma, phone_e164: str, purpose: str, code: str, user_id: 
         data={"usedAt": now},
     )
     return spent == 1
+
+
+async def verify(db: Prisma, phone_e164: str, purpose: str, code: str, user_id: str) -> bool:
+    """Check and spend the latest unused code: a wrong guess counts against the
+    attempt limit; a right one works once."""
+    record = await check(db, phone_e164, purpose, code, user_id)
+    return record is not None and await spend(db, record)

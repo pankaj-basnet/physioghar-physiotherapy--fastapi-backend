@@ -30,6 +30,7 @@ BASE = "/api/v1/auth/phone"
 INVALID_CODE = "Invalid or expired verification code"
 NEUTRAL_LOGIN = {"resendAfter": settings.otp_resend_cooldown_seconds}
 STRONG = "NewPass#123"
+REUSE_MESSAGE = "You cannot reuse a previously used password. Please choose a new password."
 
 
 class Harness:
@@ -639,6 +640,45 @@ class TestResetByPhone:
 
         assert self._reset(h, code, password="weak").status_code == 422
         assert self._reset(h, code).status_code == 204
+
+    def test_reusing_the_current_password_is_a_422_and_keeps_the_code(self, make):
+        # SCRUM-86's rule on the SMS route: refused after the code checked out,
+        # before it is spent, and without costing another SMS.
+        h, user, code = self._code(make)
+        sent = len(h.provider.sent)
+
+        response = self._reset(h, code, password="OldPass#123")
+
+        assert response.status_code == 422
+        assert response.json()["message"] == REUSE_MESSAGE
+        assert verify_password("OldPass#123", user.password) and user.tokenVersion == 0
+        assert h.db.phoneotp.rows[0].usedAt is None
+        assert h.db.phoneotp.rows[0].attempts == 0
+        h.db.devicetoken.delete_many.assert_not_awaited()
+        # The same code still works for a different password, and nothing was resent.
+        assert self._reset(h, code).status_code == 204
+        assert verify_password(STRONG, user.password)
+        assert len(h.provider.sent) == sent
+
+    def test_reuse_is_not_revealed_to_someone_without_the_code(self, make):
+        h, user, code = self._code(make)
+        wrong = "000000" if code != "000000" else "111111"
+
+        response = self._reset(h, wrong, password="OldPass#123")
+
+        assert response.status_code == 400
+        assert response.json()["message"] == INVALID_CODE
+        assert REUSE_MESSAGE not in response.text
+        assert h.db.phoneotp.rows[0].attempts == 1
+
+    def test_reuse_check_is_skipped_for_ineligible_accounts(self, make):
+        user = patient(password=hash_password("OldPass#123"), role="THERAPIST")
+        h = make(user)
+        h.db.phoneotp.rows.append(phone_otp_row("123456", purpose="password_reset", userId=user.id))
+
+        response = self._reset(h, "123456", password="OldPass#123")
+
+        assert response.status_code == 400 and REUSE_MESSAGE not in response.text
 
     def test_a_wrong_code_is_refused_and_counted(self, make):
         h, user, code = self._code(make)

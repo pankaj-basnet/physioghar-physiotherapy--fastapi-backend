@@ -6,6 +6,7 @@ from prisma.errors import UniqueViolationError
 from app.media import first_photo_url, thumb_url
 from app.clock import slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
+from app.services.service_area_check import ensure_in_service_area
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +200,11 @@ async def create_session(db: Prisma, data: dict):
             "booked through the app."
         )
 
+    # A home visit has to be inside the therapist's service area. Checked
+    # before the slot and, in the payment route, before any hold or payment
+    # row exists, so a refused booking leaves nothing behind.
+    await ensure_in_service_area(db, therapist, data)
+
     # The slot list no longer offers a time that has gone, but a stale screen
     # or a direct call can still send one.
     if _starts_in_past(data["date"], data["time"]):
@@ -270,8 +276,29 @@ async def create_session(db: Prisma, data: dict):
     return _enrich_session(session)
 
 
-async def get_sessions_for_patient(db: Prisma, patient_id: str, skip=0, limit=100):
+def _date_range(start_date=None, end_date=None) -> dict | None:
+    """A ``where["date"]`` filter for an inclusive ``[start_date, end_date]``.
+
+    Slots are naive Nepal dates, so the bounds are plain midnights. The end is
+    "before the next midnight" rather than ``<= midnight`` so a row stored
+    with a time on it is still inside its own day.
+    """
+    from datetime import datetime as dt, time as dtime, timedelta
+
+    cond: dict = {}
+    if start_date is not None:
+        cond["gte"] = dt.combine(start_date, dtime.min)
+    if end_date is not None:
+        cond["lt"] = dt.combine(end_date + timedelta(days=1), dtime.min)
+    return cond or None
+
+
+async def get_sessions_for_patient(
+    db: Prisma, patient_id: str, skip=0, limit=100, start_date=None, end_date=None
+):
     where = {"patientId": patient_id, "status": {"not": "PENDING_HOLD"}}
+    if cond := _date_range(start_date, end_date):
+        where["date"] = cond
     sessions = await db.session.find_many(
         where=where,
         skip=skip,
@@ -284,8 +311,12 @@ async def get_sessions_for_patient(db: Prisma, patient_id: str, skip=0, limit=10
     return _enrich_sessions(sessions, payments), total
 
 
-async def get_sessions_for_therapist(db: Prisma, therapist_id: str, skip=0, limit=100):
+async def get_sessions_for_therapist(
+    db: Prisma, therapist_id: str, skip=0, limit=100, start_date=None, end_date=None
+):
     where = {"therapistId": therapist_id, "status": {"not": "PENDING_HOLD"}}
+    if cond := _date_range(start_date, end_date):
+        where["date"] = cond
     sessions = await db.session.find_many(
         where=where,
         skip=skip,

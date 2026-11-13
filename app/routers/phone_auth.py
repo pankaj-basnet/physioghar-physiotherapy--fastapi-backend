@@ -18,6 +18,7 @@ from app import (
     get_db,
     hash_password,
     update_user,
+    verify_password,
 )
 from app.config import settings
 from app.exceptions import RateLimitedError
@@ -28,7 +29,7 @@ from app.models.phone_auth import (
     PhoneResetPasswordRequest,
 )
 from app.rate_limit.dependencies import get_client_ip
-from app.routers.auth import token_response
+from app.routers.auth import password_reuse_error, token_response
 from app.services.phone import normalize_nepal_mobile
 from app.services.phone_otp import (
     LOGIN,
@@ -37,11 +38,13 @@ from app.services.phone_otp import (
     OtpCooldownError,
     OtpLimitError,
     OtpRefusedError,
+    check,
     deliver_otp,
     find_sms_account,
     hash_ip,
     ip_limit_wait,
     issue,
+    spend,
     verify,
 )
 from prisma import Prisma
@@ -233,7 +236,17 @@ async def reset_password_with_phone(
 ):
     normalized = normalize_nepal_mobile(data.phone)
     user = await find_sms_account(db, normalized.e164) if normalized else None
-    if user is None or not await verify(db, normalized.e164, PASSWORD_RESET, data.code, user.id):
+    record = (
+        await check(db, normalized.e164, PASSWORD_RESET, data.code, user.id) if user else None
+    )
+    if record is None:
+        raise _invalid_code()
+    # Only after the code checked out (so an unauthenticated caller cannot probe
+    # the current password) and before it is spent (so the user can retry with
+    # another password on the same code, without another SMS).
+    if verify_password(data.newPassword, user.password):
+        raise password_reuse_error()
+    if not await spend(db, record):
         raise _invalid_code()
     await update_user(
         db,
