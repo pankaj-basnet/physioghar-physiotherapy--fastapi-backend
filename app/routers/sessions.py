@@ -38,6 +38,7 @@ from app import (
 )
 
 from app.clock import nepal_now
+from app.services.service_area_check import ServiceAreaError, outside_area_detail
 from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 #: What a patient may set on their own session: call it off, or ask the
@@ -342,6 +343,11 @@ async def book_session(
                 "notes": data.notes,
                 "healthCondition": data.healthCondition,
             },
+        )
+    except ServiceAreaError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=outside_area_detail(),
         )
     except ValueError as e:
         if str(e) == "CONFLICT":

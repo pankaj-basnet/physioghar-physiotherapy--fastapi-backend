@@ -1,8 +1,32 @@
 from datetime import datetime
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from app.media import first_photo_url, thumb_url
 from app.models.review import ReviewPage
+from app.models.visit_location import NEPAL_LAT, NEPAL_LNG
+
+
+class _CoverageChecks(BaseModel):
+    """Range checks for the coverage fields a therapist may set about themselves.
+
+    Only the values are checked; a field that is not sent is still dropped by
+    the callers' `exclude_none`, as before. The box is the same generous one a
+    booking's pinned point uses, so a swapped pair or a (0, 0) is refused.
+    """
+
+    @field_validator("latitude", check_fields=False)
+    @classmethod
+    def _latitude_in_nepal(cls, value):
+        if value is not None and not NEPAL_LAT[0] <= value <= NEPAL_LAT[1]:
+            raise ValueError("The service location must be in Nepal")
+        return value
+
+    @field_validator("longitude", check_fields=False)
+    @classmethod
+    def _longitude_in_nepal(cls, value):
+        if value is not None and not NEPAL_LNG[0] <= value <= NEPAL_LNG[1]:
+            raise ValueError("The service location must be in Nepal")
+        return value
 
 
 class TherapistCreate(BaseModel):
@@ -15,7 +39,7 @@ class TherapistCreate(BaseModel):
     bio: str
 
 
-class TherapistUpdate(BaseModel):
+class TherapistUpdate(_CoverageChecks):
     name: str | None = None
     specialty: str | None = None
     city: str | None = None
@@ -28,7 +52,7 @@ class TherapistUpdate(BaseModel):
     # it describes their own availability, not their standing on the platform.
     latitude: float | None = None
     longitude: float | None = None
-    serviceRadiusKm: int | None = None
+    serviceRadiusKm: int | None = Field(default=None, ge=1, le=100)
 
     # Admin-only, enforced in the router. Whether a therapist is bookable and
     # which clinic they are listed under is the platform's call, not a claim
@@ -74,7 +98,7 @@ class TherapistProfileResponse(BaseModel):
         from_attributes = True
 
 
-class TherapistProfileUpdate(BaseModel):
+class TherapistProfileUpdate(_CoverageChecks):
     name: str | None = None
     phone: str | None = None
     city: str | None = None
@@ -90,7 +114,7 @@ class TherapistProfileUpdate(BaseModel):
     # here on purpose -- those stay with admins.
     latitude: float | None = None
     longitude: float | None = None
-    serviceRadiusKm: int | None = None
+    serviceRadiusKm: int | None = Field(default=None, ge=1, le=100)
 
 
 class ClinicBrief(BaseModel):
@@ -137,6 +161,13 @@ class TherapistResponse(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     serviceRadiusKm: int | None = None
+
+    # Only filled when the list was asked for with the patient's point
+    # (`lat`/`lng`): how far the therapist is, and whether that is inside their
+    # service radius. Null when either side has no coordinates. Informational:
+    # the booking itself is checked server-side.
+    distanceKm: float | None = None
+    covers: bool | None = None
 
     # Read from the row so the photo can be derived from it, but never
     # serialised: `mediaUrls` is a general list (documents included) and is the

@@ -33,6 +33,9 @@ from app import (
     update_therapist_profile as update_therapist_profile_svc,
 )
 
+from app.models.visit_location import in_nepal
+from app.services.service_area_check import distance_coverage
+
 router = APIRouter(prefix="/therapists", tags=["Therapists"])
 
 
@@ -83,9 +86,21 @@ async def list_therapists(
     city: str | None = None,
     specialty: str | None = None,
     gender: str | None = None,
+    lat: float | None = Query(default=None, ge=-90, le=90),
+    lng: float | None = Query(default=None, ge=-180, le=180),
     pagination: PaginationParams = Depends(pagination_params),
     db: Prisma = Depends(get_db),
 ):
+    if (lat is None) != (lng is None):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="lat and lng must be sent together",
+        )
+    if lat is not None and not in_nepal(lat, lng):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The location must be in Nepal",
+        )
     therapists, total = await get_therapists(
         db,
         search=search,
@@ -94,10 +109,15 @@ async def list_therapists(
         gender=gender,
         **pagination,
     )
-    return TherapistListResponse(
-        therapists=[TherapistResponse.model_validate(t) for t in therapists],
-        total=total,
-    )
+    items = [TherapistResponse.model_validate(t) for t in therapists]
+    if lat is not None:
+        # Same distance rule the booking check applies. Nobody is hidden: the
+        # client decides how to show a therapist who does not cover the point.
+        for item, row in zip(items, therapists):
+            covers, distance = distance_coverage(row, lat, lng)
+            item.covers = covers
+            item.distanceKm = round(distance, 1) if distance is not None else None
+    return TherapistListResponse(therapists=items, total=total)
 
 
 @router.get("/me", response_model=TherapistResponse)
