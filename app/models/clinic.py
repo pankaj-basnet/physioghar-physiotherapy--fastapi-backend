@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ClinicCreate(BaseModel):
@@ -11,6 +11,7 @@ class ClinicCreate(BaseModel):
     services: list[str]
     phone: str
     hours: str
+    therapistIds: list[str] = Field(default_factory=list)
 
 
 class ClinicUpdate(BaseModel):
@@ -21,6 +22,7 @@ class ClinicUpdate(BaseModel):
     services: list[str] | None = None
     phone: str | None = None
     hours: str | None = None
+    therapistIds: list[str] = Field(default_factory=list)
 
 
 class ClinicResponse(BaseModel):
@@ -32,6 +34,7 @@ class ClinicResponse(BaseModel):
     services: list[str]
     phone: str
     hours: str
+    therapistIds: list[str] = Field(default_factory=list)
     createdAt: datetime
     updatedAt: datetime
 

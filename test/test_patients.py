@@ -73,6 +73,20 @@ class TestPatientDashboard:
         assert body["nextSession"]["therapistName"] == "Dr. Therapist"
         assert body["nextSession"]["date"] == FUTURE_DATE.isoformat()
 
+    def test_dashboard_next_session_query_orders_by_date_then_time(
+        self, patient_client, mock_db
+    ):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        mock_db.session.count.return_value = 1
+        mock_db.session.find_many.return_value = [make_session()]
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+
+        response = patient_client.get("/api/v1/patients/me/dashboard")
+
+        assert response.status_code == 200
+        order = mock_db.session.find_many.call_args.kwargs["order"]
+        assert order == [{"date": "asc"}, {"time": "asc"}]
+
     def test_dashboard_no_sessions(self, patient_client, mock_db):
         mock_db.user.find_unique.return_value = MOCK_PATIENT
         mock_db.session.count.return_value = 0
