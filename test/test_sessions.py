@@ -66,6 +66,18 @@ class TestListSessions:
         assert response.status_code == 200
         assert response.json()["total"] == 1
 
+    def test_lists_carry_outside_service_area_defaulting_to_false(
+        self, patient_client, therapist_client, mock_db
+    ):
+        flagged = SimpleNamespace(**{**vars(MOCK_SESSION), "outsideServiceArea": True})
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.count.return_value = 2
+
+        mock_db.session.find_many.return_value = [flagged, MOCK_SESSION]
+        for client in (patient_client, therapist_client):
+            rows = client.get("/api/v1/sessions").json()["sessions"]
+            assert [r["outsideServiceArea"] for r in rows] == [True, False]
+
     def test_therapist_list_without_a_range_is_unfiltered(
         self, therapist_client, mock_db
     ):
@@ -186,6 +198,17 @@ class TestGetSession:
 
         assert response.status_code == 200
         assert response.json()["id"] == "session-1"
+        assert response.json()["outsideServiceArea"] is False
+
+    def test_get_by_id_carries_the_outside_service_area_flag(self, patient_client, mock_db):
+        mock_db.session.find_unique.return_value = SimpleNamespace(
+            **{**vars(MOCK_SESSION), "outsideServiceArea": True}
+        )
+
+        response = patient_client.get("/api/v1/sessions/session-1")
+
+        assert response.status_code == 200
+        assert response.json()["outsideServiceArea"] is True
 
     def test_get_not_found(self, patient_client, mock_db):
         mock_db.session.find_unique.return_value = None

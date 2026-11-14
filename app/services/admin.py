@@ -795,6 +795,7 @@ async def get_admin_bookings(
             "paymentStatus": payment.get("status", ""),
             "paymentMethod": payment.get("method", ""),
             "rawStatus": s.status,
+            "outsideServiceArea": bool(getattr(s, "outsideServiceArea", False)),
         })
 
     if needs_post_sort:

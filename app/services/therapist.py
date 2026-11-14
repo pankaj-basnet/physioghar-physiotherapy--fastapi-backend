@@ -254,6 +254,7 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
                 "latitude": getattr(s, "latitude", None),
                 "longitude": getattr(s, "longitude", None),
                 "landmark": getattr(s, "landmark", None),
+                "outsideServiceArea": bool(getattr(s, "outsideServiceArea", False)),
                 "type": s.type,
                 # Display label; the raw code below drives the timer UI.
                 "status": (

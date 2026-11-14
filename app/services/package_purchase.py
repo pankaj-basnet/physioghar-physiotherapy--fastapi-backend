@@ -444,6 +444,7 @@ async def schedule_visits(
     address: str,
     landmark: str | None,
     health_condition: str | None,
+    allow_outside_area: bool = False,
 ):
     """Book every remaining visit, or none of them."""
     if purchase.status != ACTIVE:
@@ -487,6 +488,7 @@ async def schedule_visits(
                     "type": "HOME_VISIT",
                     "address": address,
                     "landmark": landmark,
+                    "allowOutsideArea": allow_outside_area,
                     "fee": fee,
                     "healthCondition": health_condition,
                     "packagePurchaseId": purchase.id,
