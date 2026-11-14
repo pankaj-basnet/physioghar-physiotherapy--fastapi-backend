@@ -1,33 +1,117 @@
 """Can this therapist be booked for a home visit at this patient's place?
 
-A booking is only allowed with a therapist who covers the patient's area. Two
-signals decide it, from the most to the least exact:
+A home visit outside the therapist's area is not refused outright: it is
+*flagged*. The booking routes answer 422 ``OUTSIDE_SERVICE_AREA`` the first
+time, and the patient can send the same request again with
+``allowOutsideArea`` set, which creates it with ``Session.outsideServiceArea``
+true so the therapist can see it and decline.
 
-1. Distance. When the booking carries a pinned point and the therapist has
-   coordinates, the great-circle distance must be within the therapist's
+The decision is one function, ``coverage_decision``, used by the booking check
+and by the therapist list's ``covers``. The therapist covers the patient if
+ANY known signal says so; the visit is outside only when at least one signal
+was usable and ALL usable signals say no. With no usable signal the answer is
+"covered", so missing data never blocks a booking.
+
+Signals:
+
+a. Admin link. The patient's area matches the name of an active
+   ``ServiceArea`` that is linked to the therapist (``TherapistServiceArea``),
+   the same links the coverage map counts. Needs a database lookup, so only
+   ``ensure_in_service_area`` and the listing do it; positive-only.
+b. Distance. A pinned point and therapist coordinates: within the therapist's
    ``serviceRadiusKm`` (``DEFAULT_RADIUS_KM`` when they have not set one).
-2. City. Otherwise the therapist's city must equal the patient's city,
-   compared case-insensitively. Most therapists have no coordinates yet, and a
-   patient who typed an address never pinned it, so without this the common
-   "Biratnagar therapist for a Kathmandu patient" booking would go through.
+c. Place. The patient's place text and the therapist's city resolve to the
+   same region (``REGIONS``: the Kathmandu Valley is one) or to the same
+   normalised name. The patient's place is free text ("Baneshwor,
+   Kathmandu"), so it is split into parts and any part may match.
 
-Missing data never blocks a booking: if either side has no usable city (or
-coordinates, for the distance rule) the answer is "allowed". A blocked
-patient with no explanation is worse than an out-of-area visit the
-therapist can decline.
-
-Clinic visits and information-only therapists are not home visits, so the
-rule does not apply to them.
+Clinic visits and information-only therapists are not home visits, so the rule
+does not apply to them.
 """
+
+import re
+import unicodedata
 
 from app.services.coverage import haversine_km
 
-DEFAULT_RADIUS_KM = 15
+# The valley is ~20 km across, so a 15 km radius refused same-city bookings.
+DEFAULT_RADIUS_KM = 25
 
 OUTSIDE_AREA_CODE = "OUTSIDE_SERVICE_AREA"
 OUTSIDE_AREA_MESSAGE = (
     "This therapist doesn't cover your area. Please choose a therapist near you."
 )
+
+# Places that count as one region. Two places in the same set match each other;
+# anything not listed matches only by an equal normalised name. Extend here.
+VALLEY = frozenset(
+    {
+        "kathmandu",
+        "ktm",
+        "lalitpur",
+        "patan",
+        "bhaktapur",
+        "kirtipur",
+        "thimi",
+        "madhyapur thimi",
+        "budhanilkantha",
+        "tokha",
+        "gokarneshwar",
+        "kageshwari manohara",
+        "changunarayan",
+        "chandragiri",
+        "tarakeshwar",
+        "nagarjun",
+        "dakshinkali",
+        "godawari",
+        "mahalaxmi",
+        "suryabinayak",
+        "kathmandu valley",
+    }
+)
+REGIONS = {"valley": VALLEY}
+
+# Cities outside every region. They are not used to match anything but a
+# therapist in the same city; they only let the word scan notice that a text
+# names two different places ("Kathmandu Pokhara Highway") and so says nothing.
+KNOWN_OUTSIDE = frozenset(
+    {
+        "pokhara",
+        "biratnagar",
+        "chitwan",
+        "bharatpur",
+        "butwal",
+        "bhairahawa",
+        "birgunj",
+        "dharan",
+        "hetauda",
+        "janakpur",
+        "nepalgunj",
+        "dhangadhi",
+        "itahari",
+        "dhulikhel",
+        "banepa",
+        "damak",
+    }
+)
+_KNOWN_PLACES = VALLEY | KNOWN_OUTSIDE
+_MAX_PLACE_WORDS = max(len(name.split()) for name in _KNOWN_PLACES)
+
+# Words that say nothing about which place it is.
+_NOISE_PHRASES = ("sub metropolitan", "sub-metropolitan")
+_NOISE_WORDS = frozenset(
+    {
+        "nepal",
+        "metropolitan",
+        "municipality",
+        "city",
+        "district",
+        "province",
+        "bagmati",
+    }
+)
+# Free text is split on commas, slashes and a spaced dash ("Patan - Lalitpur").
+_PART_SPLIT = re.compile(r"[,;/\n]|\s-\s|\s–\s")
 
 
 class ServiceAreaError(ValueError):
@@ -51,12 +135,88 @@ def outside_area_detail() -> dict:
     return {"code": OUTSIDE_AREA_CODE, "message": OUTSIDE_AREA_MESSAGE}
 
 
-def _clean_city(value) -> str | None:
-    """A comparable city, or None when there is nothing to compare."""
+def _squash(text: str) -> str:
+    """Casefolded, punctuation turned into spaces (letters and marks kept)."""
+    folded = text.casefold()
+    for phrase in _NOISE_PHRASES:
+        folded = folded.replace(phrase, " ")
+    kept = [
+        ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " "
+        for ch in folded
+    ]
+    return " ".join("".join(kept).split())
+
+
+def normalise_place(value) -> str | None:
+    """One place name in comparable form, or None when nothing is left."""
     if not isinstance(value, str):
         return None
-    cleaned = " ".join(value.split()).casefold()
-    return cleaned or None
+    words = [w for w in _squash(value).split() if w not in _NOISE_WORDS]
+    # "Lalitpur Valley" is Lalitpur: drop a trailing "valley" after a known city.
+    if len(words) > 1 and words[-1] == "valley":
+        head = " ".join(words[:-1])
+        if head in VALLEY:
+            words = words[:-1]
+    return " ".join(words) or None
+
+
+def _scan_words(text: str) -> list[str]:
+    """Known places named as whole words in text with no commas between them.
+
+    Longest names first, so "madhyapur thimi" is one place, not "thimi" plus
+    leftovers. Only whole words count: "kathmanduville" names nothing.
+    """
+    words = [w for w in _squash(text).split() if w not in _NOISE_WORDS]
+    found: list[str] = []
+    i = 0
+    while i < len(words):
+        for size in range(min(_MAX_PLACE_WORDS, len(words) - i), 0, -1):
+            name = " ".join(words[i : i + size])
+            if name in _KNOWN_PLACES:
+                if name not in found:
+                    found.append(name)
+                i += size
+                break
+        else:
+            i += 1
+    return found
+
+
+def place_parts(value) -> list[str]:
+    """The places named in free text, normalised: "Baneshwor, Kathmandu" gives
+    ["baneshwor", "kathmandu"].
+
+    Commas (and slashes, spaced dashes) separate places first. When none of
+    those parts is a known place ("Baneshwor Kathmandu"), the words are
+    scanned for known places as a fallback. A text that names places from more
+    than one region ("Kathmandu Pokhara Highway") is ambiguous, so the scan
+    adds nothing for it. Empty when there is nothing to compare.
+    """
+    if not isinstance(value, str):
+        return []
+    parts = []
+    for raw in _PART_SPLIT.split(value):
+        part = normalise_place(raw)
+        if part and part not in parts:
+            parts.append(part)
+    if not any(p in _KNOWN_PLACES for p in parts):
+        found = _scan_words(value)
+        in_valley = [f for f in found if f in VALLEY]
+        elsewhere = [f for f in found if f not in VALLEY]
+        if found and not (in_valley and elsewhere) and len(set(elsewhere)) <= 1:
+            parts += [f for f in found if f not in parts]
+    return parts
+
+
+def _regions_of(parts) -> set[str]:
+    return {name for name, members in REGIONS.items() if any(p in members for p in parts)}
+
+
+def places_match(patient_parts, therapist_parts) -> bool:
+    """Same normalised name, or both in one region."""
+    if set(patient_parts) & set(therapist_parts):
+        return True
+    return bool(_regions_of(patient_parts) & _regions_of(therapist_parts))
 
 
 def _number(value) -> float | None:
@@ -83,22 +243,63 @@ def distance_coverage(
     return distance <= _radius_km(therapist), distance
 
 
+def coverage_decision(
+    therapist,
+    patient_places=(),
+    lat: float | None = None,
+    lng: float | None = None,
+    linked_areas=(),
+    extra_places=(),
+) -> tuple[bool | None, float | None]:
+    """(covers, distance_km) from every signal the caller could gather.
+
+    ``patient_places`` are the patient's own place texts (profile or account
+    city, or the ``patientCity`` query). ``extra_places`` are weaker free text,
+    such as the booking address: they can make a place match, but alone they
+    only count as evidence of *being* somewhere when they name a known region,
+    because "House 12" says nothing. ``linked_areas`` are the names of the
+    therapist's active admin-linked service areas.
+
+    ``covers`` is None when no signal was usable; ``distance_km`` is only set
+    when it was measured.
+    """
+    primary = [p for text in patient_places for p in place_parts(text)]
+    extra = [p for text in extra_places for p in place_parts(text)]
+    patient = primary + [p for p in extra if p not in primary]
+
+    # a. admin link: positive-only.
+    if patient:
+        for name in linked_areas:
+            if set(place_parts(name)) & set(patient):
+                return True, None
+
+    verdicts: list[bool] = []
+
+    # b. distance.
+    covers, distance = distance_coverage(therapist, lat, lng)
+    if covers is not None:
+        verdicts.append(covers)
+
+    # c. place.
+    theirs = place_parts(getattr(therapist, "city", None))
+    if theirs and (primary or _regions_of(extra)):
+        verdicts.append(places_match(patient, theirs))
+
+    if not verdicts:
+        return None, distance
+    return any(verdicts), distance
+
+
 def check_in_service_area(
     therapist,
     patient_city: str | None,
     lat: float | None = None,
     lng: float | None = None,
 ) -> tuple[bool, float | None]:
-    """(allowed, distance_km); the distance is None unless it was measured."""
-    covers, distance = distance_coverage(therapist, lat, lng)
-    if covers is not None:
-        return covers, distance
-
-    mine = _clean_city(patient_city)
-    theirs = _clean_city(getattr(therapist, "city", None))
-    if mine is None or theirs is None:
-        return True, None
-    return mine == theirs, None
+    """(allowed, distance_km), without the database; the distance is None
+    unless it was measured. Admin links are only known to the async callers."""
+    covers, distance = coverage_decision(therapist, [patient_city], lat, lng)
+    return covers is not False, distance
 
 
 async def patient_city(db, patient_id: str | None) -> str | None:
@@ -106,34 +307,83 @@ async def patient_city(db, patient_id: str | None) -> str | None:
     if not patient_id:
         return None
     profile = await db.patientprofile.find_unique(where={"userId": patient_id})
-    city = _clean_city(getattr(profile, "city", None))
+    city = normalise_place(getattr(profile, "city", None))
     if city:
         return getattr(profile, "city").strip()
     user = await db.user.find_unique(where={"id": patient_id})
-    city = _clean_city(getattr(user, "city", None))
+    city = normalise_place(getattr(user, "city", None))
     return getattr(user, "city").strip() if city else None
 
 
-async def ensure_in_service_area(db, therapist, data: dict) -> None:
-    """Raise ServiceAreaError if a home visit is outside the therapist's area."""
+def _rows(value) -> list:
+    return list(value) if isinstance(value, (list, tuple)) else []
+
+
+async def linked_area_names(db, therapist_ids) -> dict[str, list[str]]:
+    """therapistId -> names of the active service areas the admin linked."""
+    ids = [i for i in therapist_ids if i]
+    if not ids:
+        return {}
+    rows = _rows(
+        await db.therapistservicearea.find_many(
+            where={"therapistId": {"in": ids}}, include={"serviceArea": True}
+        )
+    )
+    names: dict[str, list[str]] = {}
+    for row in rows:
+        area = getattr(row, "serviceArea", None)
+        if area is None or getattr(area, "status", "Active") != "Active":
+            continue
+        name = getattr(area, "name", None)
+        if isinstance(name, str) and name.strip():
+            names.setdefault(row.therapistId, []).append(name)
+    return names
+
+
+async def outside_service_area(db, therapist, data: dict) -> tuple[bool, float | None]:
+    """(outside, distance_km) for a booking; never raises on missing data."""
     if data.get("type", "HOME_VISIT") != "HOME_VISIT":
-        return
+        return False, None
     if getattr(therapist, "listingType", None) == "INFO_ONLY":
-        return
+        return False, None
 
     lat, lng = data.get("latitude"), data.get("longitude")
-    has_pin = lat is not None and lng is not None
-    covers, distance = distance_coverage(therapist, lat, lng) if has_pin else (None, None)
-    if covers is not None:
-        if not covers:
-            raise ServiceAreaError(distance)
-        return
+    if lat is None or lng is None:
+        lat = lng = None
+    address = data.get("address")
+    extra = [address] if isinstance(address, str) else []
 
-    # No usable pin or no therapist coordinates: fall back to the city. Only
-    # hit the database for it when the therapist has a city to compare to.
-    if _clean_city(getattr(therapist, "city", None)) is None:
-        return
+    # Cheapest first: a point inside the radius needs no lookup at all, then
+    # the patient's place against the city, and only then the admin links.
+    covers, distance = distance_coverage(therapist, lat, lng)
+    if covers is True:
+        return False, distance
     city = await patient_city(db, data.get("patientId"))
-    allowed, _ = check_in_service_area(therapist, city)
-    if not allowed:
-        raise ServiceAreaError()
+    covers, distance = coverage_decision(therapist, [city], lat, lng, extra_places=extra)
+    if covers is True:
+        return False, distance
+
+    if city or any(place_parts(a) for a in extra):
+        names = await linked_area_names(db, [getattr(therapist, "id", None)])
+        covers, distance = coverage_decision(
+            therapist,
+            [city],
+            lat,
+            lng,
+            linked_areas=names.get(getattr(therapist, "id", None), []),
+            extra_places=extra,
+        )
+    return covers is False, distance
+
+
+async def ensure_in_service_area(db, therapist, data: dict) -> bool:
+    """Whether the booking is outside the area (the ``outsideServiceArea`` flag).
+
+    Raises ServiceAreaError when it is outside and the request did not set
+    ``allowOutsideArea``; returns True when it is outside and allowed, False
+    when covered, not a home visit, or there was nothing to judge by.
+    """
+    outside, distance = await outside_service_area(db, therapist, data)
+    if outside and not data.get("allowOutsideArea"):
+        raise ServiceAreaError(distance)
+    return outside

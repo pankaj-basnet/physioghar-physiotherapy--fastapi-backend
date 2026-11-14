@@ -45,6 +45,8 @@ def _enrich_session(s, payment=None):
             d["longitude"] = None
         member = getattr(s, "familyMember", None)
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
+        # Old rows and bare mocks have no flag: that reads as "in the area".
+        d["outsideServiceArea"] = bool(d.get("outsideServiceArea", False))
         # Someone booked for without being saved as a family member reads the
         # same way everywhere a session says who it is for.
         d["familyMemberName"] = (
@@ -203,7 +205,9 @@ async def create_session(db: Prisma, data: dict):
     # A home visit has to be inside the therapist's service area. Checked
     # before the slot and, in the payment route, before any hold or payment
     # row exists, so a refused booking leaves nothing behind.
-    await ensure_in_service_area(db, therapist, data)
+    # Outside it, the patient may still book (`allowOutsideArea`): the session
+    # is then flagged so the therapist can see it and decline.
+    outside_area = await ensure_in_service_area(db, therapist, data)
 
     # The slot list no longer offers a time that has gone, but a stale screen
     # or a direct call can still send one.
@@ -245,6 +249,8 @@ async def create_session(db: Prisma, data: dict):
     ):
         if data.get(field):
             create_data[field] = data[field]
+    if outside_area:
+        create_data["outsideServiceArea"] = True
     if data.get("status"):
         create_data["status"] = data["status"]
     if family_member:

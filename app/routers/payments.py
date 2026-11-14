@@ -248,6 +248,7 @@ async def process_booking_payment(
         "latitude": data.latitude,
         "longitude": data.longitude,
         "landmark": data.landmark,
+        "allowOutsideArea": data.allowOutsideArea,
         "fee": session_fee,
         "familyMemberId": data.familyMemberId,
         "notes": data.notes,

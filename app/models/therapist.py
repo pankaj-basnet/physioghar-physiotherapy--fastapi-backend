@@ -211,6 +211,7 @@ class TodaySessionData(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     landmark: str | None = None
+    outsideServiceArea: bool = False
     type: str
     status: str
     # The raw SessionStatus alongside the display label above, so the therapist

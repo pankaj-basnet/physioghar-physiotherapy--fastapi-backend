@@ -319,6 +319,10 @@ model Session {
   /// "Blue gate opposite the temple": the directions a street address in
   /// Nepal often cannot give.
   landmark        String?
+  /// The patient booked a therapist who does not cover their area and chose to
+  /// send the request anyway (`allowOutsideArea`). A flag for the therapist,
+  /// never a refusal.
+  outsideServiceArea Boolean   @default(false)
   fee             Float
   notes           String?
   /// Why the patient called it off, chosen on the cancel screen.
