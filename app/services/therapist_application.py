@@ -1,3 +1,4 @@
+from app.services.phone import set_user_phone, validate_phone_input
 from prisma import Prisma
 
 
@@ -85,6 +86,9 @@ async def update_therapist_application(db: Prisma, user_id: str, data: dict) -> 
     update_data = {}
     personal = data.get("personal", {})
     professional = data.get("professional", {})
+    # Checked before anything is written.
+    phone = personal.get("phone")
+    phone = (validate_phone_input(str(phone)) or "").strip() if phone else ""
 
     if personal.get("name"):
         update_data["name"] = personal["name"]
@@ -106,12 +110,8 @@ async def update_therapist_application(db: Prisma, user_id: str, data: dict) -> 
     if update_data:
         await db.therapist.update(where={"id": therapist.id}, data=update_data)
 
-    # Update user fields
-    user_update = {}
-    if personal.get("phone"):
-        user_update["phone"] = personal["phone"]
-    if user_update:
-        await db.user.update(where={"id": user_id}, data=user_update)
+    if phone:
+        await set_user_phone(db, user_id, phone)
 
     # Reset application status to SUBMITTED
     await db.therapist.update(

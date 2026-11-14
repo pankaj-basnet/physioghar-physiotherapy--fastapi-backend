@@ -1,12 +1,13 @@
 """POST /notifications/devices, /devices/unregister and the logout/password purge."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from .conftest import MOCK_PATIENT, NOW
+from .otp_fakes import otp_row
 
 DEVICES = "/api/v1/notifications/devices"
 UNREGISTER = "/api/v1/notifications/devices/unregister"
@@ -202,10 +203,8 @@ class TestPurge:
 
     def test_reset_password_deletes_the_users_devices(self, client, mock_db):
         mock_db.user.find_unique.return_value = MOCK_PATIENT
-        mock_db.emailverification.find_first.return_value = SimpleNamespace(
-            id="otp-reset-1",
-            code="654321",
-            expiresAt=datetime.now(timezone.utc) + timedelta(minutes=5),
+        mock_db.emailverification.find_first.return_value = otp_row(
+            "654321", purpose="password_reset", used=True, verifiedAt=NOW
         )
 
         response = client.post(

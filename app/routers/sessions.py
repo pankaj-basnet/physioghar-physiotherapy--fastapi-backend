@@ -337,6 +337,7 @@ async def book_session(
                 "latitude": data.latitude,
                 "longitude": data.longitude,
                 "landmark": data.landmark,
+                "allowOutsideArea": data.allowOutsideArea,
                 # The therapist's price, not the client's figure: payouts and
                 # earnings sum Session.fee, and "fee": 0 used to be accepted.
                 "fee": await _therapist_price(db, data.therapistId, data.fee),

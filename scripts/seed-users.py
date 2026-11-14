@@ -61,6 +61,9 @@ async def main():
 
         password = data.pop("password")
         data["password"] = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+        # Seed numbers are plain 10-digit Nepali mobiles. Importing app.services.phone
+        # would register the API's Prisma client and clash with this script's own.
+        data["phoneE164"] = "+977" + data["phone"]
         if data.get("role") == "PATIENT":
             data["referralCode"] = _get_code(email)
         user = await db.user.create(data=data)

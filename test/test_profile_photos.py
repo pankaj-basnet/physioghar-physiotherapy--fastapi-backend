@@ -643,7 +643,7 @@ class TestOwnProfiles:
             notifEmail=True, notifSms=False, createdAt=NOW, updatedAt=NOW,
         )
         mock_db.patientprofile.find_unique.return_value = profile
-        mock_db.user.find_unique.return_value = SimpleNamespace(condition=None)
+        mock_db.user.find_unique.return_value = SimpleNamespace(condition=None, phone="9800000001")
 
         body = patient_client.get("/api/v1/patients/me/profile").json()
 

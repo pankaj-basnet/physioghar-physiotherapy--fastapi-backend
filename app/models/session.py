@@ -62,6 +62,9 @@ class SessionResponse(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     landmark: str | None = None
+    # True when the patient booked a therapist who does not cover their area
+    # (they confirmed `allowOutsideArea`); the therapist can decline.
+    outsideServiceArea: bool = False
     fee: float
     notes: str | None = None
     healthCondition: str | None = None

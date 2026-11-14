@@ -7,6 +7,7 @@ from app.clock import nepal_now
 from app.media import first_photo_url, thumb_url
 from app.services.payout_retention import prepare_therapist_deletion
 from app.services.photo_policy import patient_photo_links, profile_photos
+from app.services.phone import set_user_phone
 from app.services.review import get_review_page, review_item
 from app.services.review_rules import display_name
 from app.services.referrals import ensure_referral_code, referral_link
@@ -112,6 +113,7 @@ async def get_therapist_profile(db: Prisma, user_id: str):
         "city": therapist.city or "",
         "specialty": therapist.specialty or "General",
         "gender": therapist.gender or "Male",
+        "dob": user.dob.date().isoformat() if getattr(user, "dob", None) else None,
         "licenseNumber": therapist.licenseNumber or "",
         "price": therapist.price or 0.0,
         "experience": therapist.experience or 0,
@@ -131,7 +133,7 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
     user_fields = {}
     therapist_fields = {}
 
-    user_field_keys = {"name", "phone", "city", "specialty"}
+    user_field_keys = {"name", "city", "specialty"}
     therapist_field_keys = {
         "name", "city", "specialty", "gender", "price", "experience", "bio",
         "mediaUrls", "licenseNumber",
@@ -140,14 +142,20 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
         "latitude", "longitude", "serviceRadiusKm",
     }
 
+    phone = data.get("phone")
     for key, value in data.items():
         if key in user_field_keys and value is not None:
             user_fields[key] = value
         if key in therapist_field_keys and value is not None:
             therapist_fields[key] = value
+    if data.get("dob"):
+        # Validated as YYYY-MM-DD by the request model; kept on the user row.
+        user_fields["dob"] = datetime.fromisoformat(data["dob"])
 
     if user_fields:
         await db.user.update(where={"id": user_id}, data=user_fields)
+    if phone is not None:
+        await set_user_phone(db, user_id, phone, allow_clear=True)
 
     existing = await db.therapist.find_unique(where={"userId": user_id})
     if existing:
@@ -250,6 +258,7 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
                 "latitude": getattr(s, "latitude", None),
                 "longitude": getattr(s, "longitude", None),
                 "landmark": getattr(s, "landmark", None),
+                "outsideServiceArea": bool(getattr(s, "outsideServiceArea", False)),
                 "type": s.type,
                 # Display label; the raw code below drives the timer UI.
                 "status": (

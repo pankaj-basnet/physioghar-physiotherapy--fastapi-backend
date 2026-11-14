@@ -177,6 +177,9 @@ class PackageScheduleRequest(BaseModel):
     address: str = Field(min_length=1, max_length=500)
     landmark: str | None = Field(default=None, max_length=300)
     healthCondition: str | None = Field(default=None, max_length=2000)
+    # Send the schedule even though the therapist is outside the patient's area
+    # (the answer to a 422 OUTSIDE_SERVICE_AREA).
+    allowOutsideArea: bool = False
 
 
 class PackageScheduleOptions(BaseModel):

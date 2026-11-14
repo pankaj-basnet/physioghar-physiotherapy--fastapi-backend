@@ -1,10 +1,12 @@
 from app.routers.admin import router as admin_router
 from app.routers.admin_extras import router as admin_extras_router
+from app.routers.admin_sms import router as admin_sms_router
 from app.routers.admin_notification_templates import (
     router as admin_notification_templates_router,
 )
 from app.routers.admin_payouts import router as admin_payouts_router
 from app.routers.auth import router as auth_router
+from app.routers.phone_auth import router as phone_auth_router
 from app.routers.availability import router as availability_router
 from app.routers.cart import router as cart_router
 from app.routers.earnings import router as earnings_router

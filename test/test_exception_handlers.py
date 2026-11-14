@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app import get_admin_user, get_db
-from app.exceptions import register_exception_handlers
+from app.exceptions import RateLimitedError, register_exception_handlers
 from app.routers import admin_notification_templates_router
 from app.services.notification_template_store import invalidate_cache
 
@@ -22,6 +22,35 @@ def _app() -> FastAPI:
 
 def _client(app: FastAPI) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
+
+
+class TestRateLimitedError:
+    def test_resend_after_is_in_the_body_and_the_retry_after_header(self):
+        app = _app()
+
+        @app.get("/slow")
+        async def slow():
+            raise RateLimitedError(42, "Please wait 42 seconds before requesting a new code")
+
+        response = _client(app).get("/slow")
+
+        body = response.json()
+        assert response.status_code == 429
+        assert body["resendAfter"] == 42
+        assert body["message"] == "Please wait 42 seconds before requesting a new code"
+        assert body["success"] is False
+        assert response.headers["Retry-After"] == "42"
+
+    def test_other_errors_carry_no_resend_after(self):
+        app = _app()
+
+        @app.get("/boom")
+        async def boom():
+            raise HTTPException(429, detail="slow down")
+
+        response = _client(app).get("/boom")
+
+        assert "resendAfter" not in response.json()
 
 
 class TestHttpExceptionHandler:

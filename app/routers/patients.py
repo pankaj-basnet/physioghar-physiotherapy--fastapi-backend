@@ -42,7 +42,7 @@ def _profile_response(profile, user) -> PatientProfileResponse:
         id=profile.id,
         userId=profile.userId,
         name=profile.name,
-        phone=profile.phone,
+        phone=user.phone if user and user.phone else profile.phone,
         city=profile.city,
         photo=profile.photo,
         address=profile.address,

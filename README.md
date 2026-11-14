@@ -179,9 +179,19 @@ docker-compose.prod.yml  # Production: API + PostgreSQL + Redis
 | POST | `/api/v1/auth/verify-otp` | Verify OTP code | Public |
 | POST | `/api/v1/auth/signup` | Register new user (requires prior email verification) | Public |
 | POST | `/api/v1/auth/login` | Login, returns JWT | Public |
+| POST | `/api/v1/auth/phone/send-otp` | SMS a code to the caller's own phone (verification) | Authenticated |
+| POST | `/api/v1/auth/phone/verify-otp` | Verify the caller's phone with the code | Authenticated |
+| POST | `/api/v1/auth/phone/login/send-otp` | SMS (or email) a sign-in code for a patient's verified phone; always `202` | Public |
+| POST | `/api/v1/auth/phone/login` | Sign in with that code, returns JWT | Public |
+| POST | `/api/v1/auth/phone/forgot-password` | SMS (or email) a reset code; always `202` | Public |
+| POST | `/api/v1/auth/phone/reset-password` | Reset the password with that code | Public |
+| GET | `/api/v1/admin/sms/status` | SMS provider, credits, month spend and cap | Admin |
+| GET | `/api/v1/admin/sms/messages` | SMS log, newest first, masked numbers, cursor paging | Admin |
 | GET | `/api/v1/auth/me` | Get current user profile | Authenticated |
 | PUT | `/api/v1/auth/me` | Update profile | Authenticated |
 | POST | `/api/v1/auth/change-password` | Change password | Authenticated |
+| POST | `/api/v1/auth/email-change/request` | Email a 6-digit code to a NEW address (`{newEmail}`); 409 in use, 400 same/Google-linked | Authenticated (patient, therapist) |
+| POST | `/api/v1/auth/email-change/confirm` | Verify the code (`{newEmail, code}`) and switch the login email; returns the user | Authenticated (patient, therapist) |
 | POST | `/api/v1/auth/logout` | Logout | Public |
 
 ### Therapists
@@ -280,7 +290,7 @@ Gateway callbacks should **only** be driven by the backend-facing webhook (`app/
 | Method | Endpoint | Description | Access |
 |---|---|---|---|
 | GET | `/api/v1/patients/me/profile` | Patient profile | Authenticated |
-| PUT | `/api/v1/patients/me/profile` | Update patient profile | Authenticated |
+| PUT | `/api/v1/patients/me/profile` | Update patient profile (includes `dob` `YYYY-MM-DD` and `gender`) | Authenticated |
 | GET | `/api/v1/patients/me/dashboard` | Patient dashboard stats | Authenticated |
 | GET | `/api/v1/patients/me/referral` | Referral code | Authenticated |
 | GET | `/api/v1/patients/my-patients` | Therapist's patients | Therapist |

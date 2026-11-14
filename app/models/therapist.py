@@ -2,6 +2,8 @@ from datetime import datetime
 from pydantic import BaseModel, Field, computed_field, field_validator
 
 from app.media import first_photo_url, thumb_url
+from app.models.auth import validate_dob_value
+from app.services.phone import validate_phone_input
 from app.models.review import ReviewPage
 from app.models.visit_location import NEPAL_LAT, NEPAL_LNG
 
@@ -80,6 +82,7 @@ class TherapistProfileResponse(BaseModel):
     city: str
     specialty: str
     gender: str
+    dob: str | None = None
     licenseNumber: str | None = None
     price: float
     experience: int
@@ -104,6 +107,8 @@ class TherapistProfileUpdate(_CoverageChecks):
     city: str | None = None
     specialty: str | None = None
     gender: str | None = None
+    # Date of birth, YYYY-MM-DD; stored on the user row.
+    dob: str | None = None
     licenseNumber: str | None = None
     price: float | None = None
     experience: int | None = None
@@ -115,6 +120,13 @@ class TherapistProfileUpdate(_CoverageChecks):
     latitude: float | None = None
     longitude: float | None = None
     serviceRadiusKm: int | None = Field(default=None, ge=1, le=100)
+
+    _check_phone = field_validator("phone")(validate_phone_input)
+
+    @field_validator("dob")
+    @classmethod
+    def _check_dob(cls, v: str | None) -> str | None:
+        return validate_dob_value(v)
 
 
 class ClinicBrief(BaseModel):
@@ -194,6 +206,13 @@ class TherapistResponse(BaseModel):
         from_attributes = True
 
 
+class TherapistSelfResponse(TherapistResponse):
+    """`GET /therapists/me`: the public shape plus what only the owner sees."""
+
+    email: str | None = None
+    dob: str | None = None
+
+
 class TherapistListResponse(BaseModel):
     therapists: list[TherapistResponse]
     total: int
@@ -208,6 +227,7 @@ class TodaySessionData(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     landmark: str | None = None
+    outsideServiceArea: bool = False
     type: str
     status: str
     # The raw SessionStatus alongside the display label above, so the therapist
