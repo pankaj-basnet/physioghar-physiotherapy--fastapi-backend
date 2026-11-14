@@ -190,6 +190,8 @@ docker-compose.prod.yml  # Production: API + PostgreSQL + Redis
 | GET | `/api/v1/auth/me` | Get current user profile | Authenticated |
 | PUT | `/api/v1/auth/me` | Update profile | Authenticated |
 | POST | `/api/v1/auth/change-password` | Change password | Authenticated |
+| POST | `/api/v1/auth/email-change/request` | Email a 6-digit code to a NEW address (`{newEmail}`); 409 in use, 400 same/Google-linked | Authenticated (patient, therapist) |
+| POST | `/api/v1/auth/email-change/confirm` | Verify the code (`{newEmail, code}`) and switch the login email; returns the user | Authenticated (patient, therapist) |
 | POST | `/api/v1/auth/logout` | Logout | Public |
 
 ### Therapists
@@ -288,7 +290,7 @@ Gateway callbacks should **only** be driven by the backend-facing webhook (`app/
 | Method | Endpoint | Description | Access |
 |---|---|---|---|
 | GET | `/api/v1/patients/me/profile` | Patient profile | Authenticated |
-| PUT | `/api/v1/patients/me/profile` | Update patient profile | Authenticated |
+| PUT | `/api/v1/patients/me/profile` | Update patient profile (includes `dob` `YYYY-MM-DD` and `gender`) | Authenticated |
 | GET | `/api/v1/patients/me/dashboard` | Patient dashboard stats | Authenticated |
 | GET | `/api/v1/patients/me/referral` | Referral code | Authenticated |
 | GET | `/api/v1/patients/my-patients` | Therapist's patients | Therapist |

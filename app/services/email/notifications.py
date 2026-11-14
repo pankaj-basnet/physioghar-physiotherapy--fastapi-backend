@@ -90,6 +90,35 @@ def _render_application_rejected_email(name: str, reason: str) -> str:
     )
 
 
+def _render_email_changed_email(name: str, new_email: str) -> str:
+    with open(APPLICATION_RECEIVED_TEMPLATE_PATH) as f:
+        tmpl = Template(f.read(), autoescape=True)
+
+    return tmpl.render(
+        brand_name="Sahayatri Physio",
+        tagline="Your physiotherapy recovery partner",
+        title="Your account email was changed",
+        name=_first_name(name),
+        body_line1="The email address on your Sahayatri Physio account was just changed.",
+        status_label="New email address",
+        status_title=new_email,
+        body_line2="From now on, sign in and receive messages at the new address. This address no longer belongs to the account.",
+        body_line3="If you did not make this change, contact our support team right away.",
+        body_line4="",
+        footer_line1="Sahayatri Physio — Home-visit physiotherapy in Nepal.",
+        footer_line2="This is an automated message, please do not reply.",
+    )
+
+
+async def send_email_changed_notice(old_email: str, name: str, new_email: str) -> None:
+    """Tells the address an account has just left that it did."""
+    await dispatch_email(
+        to=old_email,
+        subject=f"Your {settings.smtp_from_name} email address was changed",
+        html=_render_email_changed_email(name, new_email),
+    )
+
+
 async def send_application_received_email(email: str, name: str = "") -> None:
     await dispatch_email(
         to=email,

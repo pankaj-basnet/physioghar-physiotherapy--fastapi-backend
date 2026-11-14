@@ -113,6 +113,7 @@ async def get_therapist_profile(db: Prisma, user_id: str):
         "city": therapist.city or "",
         "specialty": therapist.specialty or "General",
         "gender": therapist.gender or "Male",
+        "dob": user.dob.date().isoformat() if getattr(user, "dob", None) else None,
         "licenseNumber": therapist.licenseNumber or "",
         "price": therapist.price or 0.0,
         "experience": therapist.experience or 0,
@@ -147,6 +148,9 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
             user_fields[key] = value
         if key in therapist_field_keys and value is not None:
             therapist_fields[key] = value
+    if data.get("dob"):
+        # Validated as YYYY-MM-DD by the request model; kept on the user row.
+        user_fields["dob"] = datetime.fromisoformat(data["dob"])
 
     if user_fields:
         await db.user.update(where={"id": user_id}, data=user_fields)

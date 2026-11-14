@@ -1,11 +1,12 @@
 import re
 import unicodedata
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, computed_field, field_validator
 
+from app.clock import nepal_today
 from app.services.phone import validate_phone_input
 
 PASSWORD_MIN_LENGTH = 8
@@ -28,6 +29,47 @@ def validate_password_strength(value: str) -> str:
     if missing:
         raise ValueError("Password must contain " + ", ".join(missing))
     return value
+
+
+# What the apps offer wherever gender is collected (mobile: Female, Male, Other,
+# Prefer not to say; web: Male, Female, Other). "Any" is the PatientProfile
+# column default, so a profile that never set one can be saved back unchanged.
+# Signup itself stores free text; the profile editors are the strict ones.
+GENDER_VALUES = ("Male", "Female", "Other", "Prefer not to say", "Any")
+DOB_EARLIEST = date(1900, 1, 1)
+_DOB_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def validate_gender_value(value: str | None) -> str | None:
+    """Canonical spelling of an accepted gender, or ValueError."""
+    if value is None:
+        return None
+    wanted = " ".join(value.split()).casefold()
+    for allowed in GENDER_VALUES:
+        if allowed.casefold() == wanted:
+            return allowed
+    raise ValueError("Gender must be one of: " + ", ".join(GENDER_VALUES))
+
+
+def validate_dob_value(value: str | None) -> str | None:
+    """A date of birth as ``YYYY-MM-DD``: a real date, not in the future (Nepal
+    calendar day) and not before 1900-01-01. A blank value means "not given"."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if not _DOB_PATTERN.match(text):
+        raise ValueError("Date of birth must be in YYYY-MM-DD format")
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError:
+        raise ValueError("Date of birth is not a valid date")
+    if parsed > nepal_today():
+        raise ValueError("Date of birth cannot be in the future")
+    if parsed < DOB_EARLIEST:
+        raise ValueError("Date of birth cannot be before 1900-01-01")
+    return text
 
 
 PERSON_NAME_MIN_LENGTH = 2
@@ -170,6 +212,19 @@ class ChangePasswordRequest(BaseModel):
 
 class DeleteAccountRequest(BaseModel):
     password: str | None = None
+
+
+class EmailChangeRequest(BaseModel):
+    newEmail: EmailStr
+
+    @field_validator("newEmail", mode="before")
+    @classmethod
+    def _tidy_email(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+
+class EmailChangeConfirmRequest(EmailChangeRequest):
+    code: str
 
 
 class SendOtpRequest(BaseModel):

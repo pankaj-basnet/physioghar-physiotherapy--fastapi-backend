@@ -1,7 +1,7 @@
 from pydantic import BaseModel, computed_field, field_validator, Field
 
 from app.media import thumb_url
-from app.models.auth import validate_person_name
+from app.models.auth import validate_dob_value, validate_gender_value, validate_person_name
 from datetime import date
 
 
@@ -103,9 +103,21 @@ class PatientProfileUpdate(BaseModel):
     emergencyPhone: str | None = None
     notifEmail: bool | None = None
     notifSms: bool | None = None
-    # Deliberately NOT editable by the patient themselves, so a client cannot
-    # write them even by hand: phone, email, date of birth and gender are set
-    # at signup/onboarding and only an admin may change them (AdminPatientUpdate).
+    # Date of birth (YYYY-MM-DD) and gender are the patient's to correct.
+    # Phone and email are deliberately NOT here: the phone has its own
+    # SMS-verified flow and email changes through /auth/email-change/*.
+    dob: str | None = None
+    gender: str | None = None
+
+    @field_validator("dob")
+    @classmethod
+    def validate_dob(cls, v: str | None) -> str | None:
+        return validate_dob_value(v)
+
+    @field_validator("gender")
+    @classmethod
+    def validate_gender(cls, v: str | None) -> str | None:
+        return validate_gender_value(v)
 
     @field_validator("emergencyPhone")
     @classmethod

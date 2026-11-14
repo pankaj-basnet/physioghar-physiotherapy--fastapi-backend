@@ -1,6 +1,8 @@
 from app.models.auth import (
     ChangePasswordRequest,
     DeleteAccountRequest,
+    EmailChangeConfirmRequest,
+    EmailChangeRequest,
     ForgotPasswordRequest,
     LoginRequest,
     ResetPasswordRequest,
