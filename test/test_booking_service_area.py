@@ -69,7 +69,9 @@ class TestDistanceRule:
         assert 2 < distance < 5
 
     def test_outside_the_radius_is_refused(self):
-        therapist = _therapist(**THAMEL, serviceRadiusKm=2)
+        # No city on file, so the radius is the only signal (a valley pin and a
+        # valley city would be covered by the region rule instead).
+        therapist = _therapist(**THAMEL, serviceRadiusKm=2, city=None)
         ok, distance = check_in_service_area(therapist, None, **{
             "lat": BANESHWOR["latitude"], "lng": BANESHWOR["longitude"]})
         assert ok is False
@@ -574,7 +576,7 @@ class TestListing:
 
     def test_a_point_gives_distance_and_covers(self, client, mock_db):
         near = self._row(id="near", **THAMEL, serviceRadiusKm=10)
-        far = self._row(id="far", **BIRATNAGAR, serviceRadiusKm=10)
+        far = self._row(id="far", **BIRATNAGAR, serviceRadiusKm=10, city="Biratnagar")
         self._listed(mock_db, near, far)
 
         items = client.get(
@@ -587,15 +589,19 @@ class TestListing:
         assert items[1]["covers"] is False
         assert items[1]["distanceKm"] > 100
 
-    def test_a_therapist_without_coordinates_is_unknown(self, client, mock_db):
-        self._listed(mock_db, self._row())
+    def test_a_therapist_without_coordinates_is_judged_by_city_and_region(self, client, mock_db):
+        self._listed(mock_db, self._row(city="Kathmandu"), self._row(id="t2", city=""))
 
-        item = client.get(
+        items = client.get(
             "/api/v1/therapists", params={"lat": 27.6915, "lng": 85.342}
-        ).json()["therapists"][0]
+        ).json()["therapists"]
 
-        assert item["covers"] is None
-        assert item["distanceKm"] is None
+        # A valley pin and a valley city: covered, with no distance to show.
+        assert items[0]["covers"] is True
+        assert items[0]["distanceKm"] is None
+        # Nothing to compare against at all: unknown.
+        assert items[1]["covers"] is None
+        assert items[1]["distanceKm"] is None
 
     def test_patient_city_alone_gives_covers_and_no_distance(self, client, mock_db):
         same = self._row(id="same", city="Kathmandu")
@@ -721,6 +727,26 @@ class TestPlaceText:
         assert sac.places_match(["pokhara"], ["pokhara"])
         # A neighbourhood alone is not a place we know.
         assert not sac.places_match(["baneshwor"], ["kathmandu"])
+
+
+class TestPointRegion:
+    def test_valley_points_and_others(self):
+        assert sac.point_regions(27.7172, 85.3240) == {"valley"}  # Kathmandu
+        assert sac.point_regions(27.6710, 85.4298) == {"valley"}  # Bhaktapur
+        assert sac.point_regions(27.6588, 85.3247) == {"valley"}  # Lalitpur
+        assert sac.point_regions(28.2096, 83.9856) == set()  # Pokhara
+        assert sac.point_regions(27.6192, 85.5388) == set()  # Dhulikhel
+        assert sac.point_regions(None, None) == set()
+
+    def test_a_valley_pin_covers_a_valley_city_therapist_with_no_coordinates(self):
+        t = SimpleNamespace(city="Kathmandu", latitude=None, longitude=None, serviceRadiusKm=None)
+        covers, _ = sac.coverage_decision(t, patient_places=(), lat=27.6710, lng=85.4298)
+        assert covers is True
+
+    def test_a_valley_pin_does_not_cover_a_far_city_therapist(self):
+        t = SimpleNamespace(city="Biratnagar", latitude=None, longitude=None, serviceRadiusKm=None)
+        covers, _ = sac.coverage_decision(t, patient_places=(), lat=27.6710, lng=85.4298)
+        assert covers is False
 
 
 class TestPackageScheduling:

@@ -59,6 +59,18 @@ async def therapists_covering(db: Prisma, area_id: str | None):
         )
         linked_ids = {link.therapistId for link in links}
 
+    # The same rule booking applies, so the map never calls a therapist out of
+    # range whom a booking would accept. The area's own words (its name and
+    # localities) and its centre point are the patient's place.
+    from app.services.service_area_check import coverage_decision
+
+    area_places = []
+    if area is not None:
+        area_places = [getattr(area, "name", None)]
+        localities = getattr(area, "localities", None)
+        if isinstance(localities, list):
+            area_places += [x for x in localities if isinstance(x, str)]
+
     results = []
     for therapist in therapists:
         distance = None
@@ -69,9 +81,11 @@ async def therapists_covering(db: Prisma, area_id: str | None):
                 area.latitude, area.longitude,
                 therapist.latitude, therapist.longitude,
             )
-            radius = therapist.serviceRadiusKm
-            if not covers and distance is not None and radius:
-                covers = distance <= radius
+            if not covers:
+                decided, _ = coverage_decision(
+                    therapist, area_places, area.latitude, area.longitude
+                )
+                covers = decided is True
 
         results.append((therapist, covers, distance))
 
