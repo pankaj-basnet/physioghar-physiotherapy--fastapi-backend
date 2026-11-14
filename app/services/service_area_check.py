@@ -71,6 +71,32 @@ VALLEY = frozenset(
 )
 REGIONS = {"valley": VALLEY}
 
+# Cities outside every region. They are not used to match anything but a
+# therapist in the same city; they only let the word scan notice that a text
+# names two different places ("Kathmandu Pokhara Highway") and so says nothing.
+KNOWN_OUTSIDE = frozenset(
+    {
+        "pokhara",
+        "biratnagar",
+        "chitwan",
+        "bharatpur",
+        "butwal",
+        "bhairahawa",
+        "birgunj",
+        "dharan",
+        "hetauda",
+        "janakpur",
+        "nepalgunj",
+        "dhangadhi",
+        "itahari",
+        "dhulikhel",
+        "banepa",
+        "damak",
+    }
+)
+_KNOWN_PLACES = VALLEY | KNOWN_OUTSIDE
+_MAX_PLACE_WORDS = max(len(name.split()) for name in _KNOWN_PLACES)
+
 # Words that say nothing about which place it is.
 _NOISE_PHRASES = ("sub metropolitan", "sub-metropolitan")
 _NOISE_WORDS = frozenset(
@@ -134,9 +160,38 @@ def normalise_place(value) -> str | None:
     return " ".join(words) or None
 
 
+def _scan_words(text: str) -> list[str]:
+    """Known places named as whole words in text with no commas between them.
+
+    Longest names first, so "madhyapur thimi" is one place, not "thimi" plus
+    leftovers. Only whole words count: "kathmanduville" names nothing.
+    """
+    words = [w for w in _squash(text).split() if w not in _NOISE_WORDS]
+    found: list[str] = []
+    i = 0
+    while i < len(words):
+        for size in range(min(_MAX_PLACE_WORDS, len(words) - i), 0, -1):
+            name = " ".join(words[i : i + size])
+            if name in _KNOWN_PLACES:
+                if name not in found:
+                    found.append(name)
+                i += size
+                break
+        else:
+            i += 1
+    return found
+
+
 def place_parts(value) -> list[str]:
     """The places named in free text, normalised: "Baneshwor, Kathmandu" gives
-    ["baneshwor", "kathmandu"]. Empty when there is nothing to compare."""
+    ["baneshwor", "kathmandu"].
+
+    Commas (and slashes, spaced dashes) separate places first. When none of
+    those parts is a known place ("Baneshwor Kathmandu"), the words are
+    scanned for known places as a fallback. A text that names places from more
+    than one region ("Kathmandu Pokhara Highway") is ambiguous, so the scan
+    adds nothing for it. Empty when there is nothing to compare.
+    """
     if not isinstance(value, str):
         return []
     parts = []
@@ -144,6 +199,12 @@ def place_parts(value) -> list[str]:
         part = normalise_place(raw)
         if part and part not in parts:
             parts.append(part)
+    if not any(p in _KNOWN_PLACES for p in parts):
+        found = _scan_words(value)
+        in_valley = [f for f in found if f in VALLEY]
+        elsewhere = [f for f in found if f not in VALLEY]
+        if found and not (in_valley and elsewhere) and len(set(elsewhere)) <= 1:
+            parts += [f for f in found if f not in parts]
     return parts
 
 

@@ -681,6 +681,38 @@ class TestPlaceText:
     def test_parts(self, text, parts):
         assert sac.place_parts(text) == parts
 
+    @pytest.mark.parametrize(
+        "text, parts",
+        [
+            # No commas: the words are scanned for known places.
+            ("Baneshwor Kathmandu", ["baneshwor kathmandu", "kathmandu"]),
+            ("Kathmandu Baneshwor", ["kathmandu baneshwor", "kathmandu"]),
+            ("Koteshwor Lalitpur", ["koteshwor lalitpur", "lalitpur"]),
+            ("House 12 Madhyapur Thimi Bhaktapur", ["house 12 madhyapur thimi bhaktapur", "madhyapur thimi", "bhaktapur"]),
+            ("Lakeside Pokhara", ["lakeside pokhara", "pokhara"]),
+            # Whole words only.
+            ("Kathmanduville", ["kathmanduville"]),
+            ("Ktm123", ["ktm123"]),
+            # Two regions in one text says nothing: no place is added.
+            ("Kathmandu Pokhara Highway", ["kathmandu pokhara highway"]),
+            ("Pokhara Chitwan Road", ["pokhara chitwan road"]),
+            # A comma part that is already a known place skips the scan.
+            ("Kathmandu Pokhara Highway, Kathmandu", ["kathmandu pokhara highway", "kathmandu"]),
+        ],
+    )
+    def test_words_are_scanned_only_when_no_comma_part_is_a_known_place(self, text, parts):
+        assert sac.place_parts(text) == parts
+
+    def test_a_spaced_address_matches_through_the_valley_rule(self):
+        patient = sac.place_parts("Baneshwor Kathmandu")
+        assert sac.places_match(patient, sac.place_parts("Lalitpur"))
+        assert sac.places_match(patient, sac.place_parts("Kathmandu"))
+        assert not sac.places_match(patient, sac.place_parts("Pokhara"))
+        # The mixed text is ambiguous, so it matches neither side by itself.
+        mixed = sac.place_parts("Kathmandu Pokhara Highway")
+        assert not sac.places_match(mixed, sac.place_parts("Kathmandu"))
+        assert not sac.places_match(mixed, sac.place_parts("Pokhara"))
+
     def test_the_valley_is_one_region_and_nothing_else_is_invented(self):
         assert sac.places_match(["bhaktapur"], ["lalitpur"])
         assert sac.places_match(["baneshwor", "ktm"], ["kathmandu"])
