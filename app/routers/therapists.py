@@ -33,6 +33,7 @@ from app import (
     update_therapist_profile as update_therapist_profile_svc,
 )
 
+from app.models.therapist import TherapistSelfResponse
 from app.models.visit_location import in_nepal
 from app.services.service_area_check import coverage_decision, linked_area_names
 
@@ -136,7 +137,7 @@ async def list_therapists(
     return TherapistListResponse(therapists=items, total=total)
 
 
-@router.get("/me", response_model=TherapistResponse)
+@router.get("/me", response_model=TherapistSelfResponse)
 async def my_profile(
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
@@ -146,7 +147,13 @@ async def my_profile(
     therapist = await get_therapist_by_user(db, current_user.id)
     if not therapist:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    return TherapistResponse.model_validate(therapist)
+    dob = getattr(current_user, "dob", None)
+    return TherapistSelfResponse.model_validate(therapist).model_copy(
+        update={
+            "email": current_user.email,
+            "dob": dob.date().isoformat() if dob else None,
+        }
+    )
 
 
 @router.get("/me/profile", response_model=TherapistProfileResponse)

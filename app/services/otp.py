@@ -72,6 +72,21 @@ def _render_otp_email(name: str, code: str, purpose: str = "signup") -> str:
             footer_line2="This is an automated message, please do not reply.",
         )
 
+    if purpose == "email_change":
+        return tmpl.render(
+            brand_name="Sahayatri Physio",
+            tagline="Your physiotherapy recovery partner",
+            title="Confirm your new email",
+            name=name.split()[0] if name else "there",
+            body_line1="We received a request to use this address as the email for your account. Use the code below to confirm it. This code is valid for a limited time.",
+            otp_label="Your email change code",
+            otp_code=code,
+            body_line2="If you didn't request this, you can safely ignore this email. Your account email will not change.",
+            body_line3=f"This code expires in {settings.otp_expire_minutes} minutes.",
+            footer_line1="Sahayatri Physio — Home-visit physiotherapy in Nepal.",
+            footer_line2="This is an automated message, please do not reply.",
+        )
+
     if purpose == "login":
         return tmpl.render(
             brand_name="Sahayatri Physio",

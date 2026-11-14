@@ -1,6 +1,7 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from datetime import datetime
 from prisma import Prisma
+from prisma.errors import UniqueViolationError
 
 from app.services.referrals import resolve_referrer
 from app.services.rewards import issue_welcome_voucher
@@ -9,6 +10,8 @@ from prisma.enums import Role
 from app import (
     ChangePasswordRequest,
     DeleteAccountRequest,
+    EmailChangeConfirmRequest,
+    EmailChangeRequest,
     ForgotPasswordRequest,
     GoogleAccountConflictError,
     GoogleAuthRequest,
@@ -42,7 +45,10 @@ from app import (
     verify_password,
 )
 from app.media import first_photo_url
-from app.services.email.notifications import send_application_received_email
+from app.services.email.notifications import (
+    send_application_received_email,
+    send_email_changed_notice,
+)
 from app.services.otp import (
     check_verified_otp,
     consume_verified_otp,
@@ -468,6 +474,120 @@ async def change_password(
             "hasPassword": True,
         },
     )
+
+
+EMAIL_CHANGE_PURPOSE = "email_change"
+EMAIL_IN_USE_MESSAGE = "That email is already in use."
+EMAIL_UNCHANGED_MESSAGE = "That is already your email address."
+
+
+def _check_may_change_email(user) -> None:
+    if user.role not in ("PATIENT", "THERAPIST"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin emails cannot be changed here.",
+        )
+    if getattr(user, "googleId", None):
+        # The Google link is pinned to the Google address, so changing it here
+        # would silently break (or hijack) that sign-in.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "This account is linked to Google. Change your email in your "
+                "Google account instead."
+            ),
+        )
+
+
+async def _email_taken(db: Prisma, email: str, *, except_user_id: str) -> bool:
+    other = await db.user.find_first(
+        where={
+            "email": {"equals": email, "mode": "insensitive"},
+            "id": {"not": except_user_id},
+        }
+    )
+    return other is not None
+
+
+@router.post("/email-change/request")
+async def request_email_change(
+    data: EmailChangeRequest,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Step 1: mail a code to the NEW address. Nothing changes until step 2."""
+    _check_may_change_email(current_user)
+    new_email = data.newEmail
+    if new_email == (current_user.email or "").strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=EMAIL_UNCHANGED_MESSAGE
+        )
+    if await _email_taken(db, new_email, except_user_id=current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=EMAIL_IN_USE_MESSAGE
+        )
+
+    result = await create_otp(
+        db, email=new_email, name=current_user.name, purpose=EMAIL_CHANGE_PURPOSE
+    )
+    if not result["created"]:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Please wait {result['resend_after']} seconds before requesting a new code",
+        )
+    background_tasks.add_task(
+        send_otp_email,
+        result["to"],
+        result["name"],
+        result["code"],
+        result["purpose"],
+    )
+    return {"message": "OTP sent successfully", "resend_after": result["resend_after"]}
+
+
+@router.post("/email-change/confirm", response_model=UserResponse)
+async def confirm_email_change(
+    data: EmailChangeConfirmRequest,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Step 2: the code mailed to the new address proves it is theirs. Sessions
+    stay valid: the token names the user, not the address."""
+    _check_may_change_email(current_user)
+    new_email = data.newEmail
+    if new_email == (current_user.email or "").strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=EMAIL_UNCHANGED_MESSAGE
+        )
+    # Before the code is spent, so a taken address does not burn a good code.
+    if await _email_taken(db, new_email, except_user_id=current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=EMAIL_IN_USE_MESSAGE
+        )
+    # The code is stored against the address it was mailed to, so one issued
+    # for address A can never confirm address B.
+    if not await verify_otp(
+        db, email=new_email, code=data.code, purpose=EMAIL_CHANGE_PURPOSE
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification code",
+        )
+    old_email = current_user.email
+    try:
+        user = await update_user(db, current_user.id, {"email": new_email})
+    except UniqueViolationError:
+        # Someone claimed the address between the check and the write.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=EMAIL_IN_USE_MESSAGE
+        )
+    if old_email:
+        background_tasks.add_task(
+            send_email_changed_notice, old_email, current_user.name, new_email
+        )
+    return await _user_with_photo(db, user)
 
 
 @router.post("/delete-account", status_code=status.HTTP_204_NO_CONTENT)
