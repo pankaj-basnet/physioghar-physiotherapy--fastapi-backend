@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+from app.services.phone import validate_phone_input
 
 
 class OnboardingStatusResponse(BaseModel):
@@ -22,6 +24,8 @@ class OnboardingCompleteRequest(BaseModel):
     emergencyRelation: str | None = None
     emergencyPhone: str | None = None
     password: str | None = None
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
 
 class ApplicationSectionFeedback(BaseModel):

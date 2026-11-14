@@ -21,6 +21,7 @@ from app.routers import (
     admin_notification_templates_router,
     admin_payouts_router,
     admin_router,
+    admin_sms_router,
     availability_router,
     notifications_router,
     auth_router,
@@ -30,6 +31,7 @@ from app.routers import (
     packages_router,
     patients_router,
     payments_router,
+    phone_auth_router,
     payout_accounts_router,
     points_router,
     referrals_router,
@@ -79,6 +81,8 @@ _test_app.include_router(earnings_router, prefix="/api/v1")
 _test_app.include_router(settings_router, prefix="/api/v1")
 _test_app.include_router(admin_extras_router, prefix="/api/v1")
 _test_app.include_router(admin_notification_templates_router, prefix="/api/v1")
+_test_app.include_router(admin_sms_router, prefix="/api/v1")
+_test_app.include_router(phone_auth_router, prefix="/api/v1")
 _test_app.include_router(admin_payouts_router, prefix="/api/v1")
 _test_app.include_router(packages_router, prefix="/api/v1")
 
@@ -265,7 +269,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus"]
 METHODS = [
     "find_unique",
     "find_many",
@@ -287,6 +291,8 @@ def _make_table_mock():
     # Prisma's update_many returns the number of rows it changed. The payment
     # state machine compares-and-sets with it, so the default is "one row".
     tbl.update_many.return_value = 1
+    # Likewise delete_many: compare-and-delete callers expect one row gone.
+    tbl.delete_many.return_value = 1
     # Lookups that find nothing by default; tests set what they need.
     tbl.find_first.return_value = None
     tbl.count.return_value = 0

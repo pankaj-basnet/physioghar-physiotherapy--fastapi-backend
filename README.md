@@ -179,6 +179,14 @@ docker-compose.prod.yml  # Production: API + PostgreSQL + Redis
 | POST | `/api/v1/auth/verify-otp` | Verify OTP code | Public |
 | POST | `/api/v1/auth/signup` | Register new user (requires prior email verification) | Public |
 | POST | `/api/v1/auth/login` | Login, returns JWT | Public |
+| POST | `/api/v1/auth/phone/send-otp` | SMS a code to the caller's own phone (verification) | Authenticated |
+| POST | `/api/v1/auth/phone/verify-otp` | Verify the caller's phone with the code | Authenticated |
+| POST | `/api/v1/auth/phone/login/send-otp` | SMS (or email) a sign-in code for a patient's verified phone; always `202` | Public |
+| POST | `/api/v1/auth/phone/login` | Sign in with that code, returns JWT | Public |
+| POST | `/api/v1/auth/phone/forgot-password` | SMS (or email) a reset code; always `202` | Public |
+| POST | `/api/v1/auth/phone/reset-password` | Reset the password with that code | Public |
+| GET | `/api/v1/admin/sms/status` | SMS provider, credits, month spend and cap | Admin |
+| GET | `/api/v1/admin/sms/messages` | SMS log, newest first, masked numbers, cursor paging | Admin |
 | GET | `/api/v1/auth/me` | Get current user profile | Authenticated |
 | PUT | `/api/v1/auth/me` | Update profile | Authenticated |
 | POST | `/api/v1/auth/change-password` | Change password | Authenticated |

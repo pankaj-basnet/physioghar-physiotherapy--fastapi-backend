@@ -13,6 +13,7 @@ from app.services.notification import (
     mark_notification_read,
     mark_all_notifications_read,
 )
+from app.services.phone import phone_columns
 from app.services.review_rules import average_rating
 
 router = APIRouter(prefix="/admin", tags=["Admin Extras"])
@@ -501,7 +502,7 @@ async def invite_admin_user(
             "role": "ADMIN",
             "status": "APPROVED",
             "city": data.get("city", "Kathmandu"),
-            "phone": data.get("phone"),
+            **phone_columns(data.get("phone"), allow_clear=True),
         }
     )
     return {

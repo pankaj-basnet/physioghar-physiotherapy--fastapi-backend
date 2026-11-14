@@ -34,7 +34,8 @@ class FamilyMemberCreate(BaseModel):
     @field_validator("phone")
     @classmethod
     def validate_phone(cls, v: str | None) -> str | None:
-        
+        if v is None:
+            return v
         if not v.isdigit():
             raise ValueError('Phone must contain digits only')
         if len(v) != 10:

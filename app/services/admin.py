@@ -4,6 +4,7 @@ from prisma import Prisma
 
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.media import first_photo_url, thumb_url
+from app.services.phone import phone_columns, set_user_phone
 from app.services.payout_retention import prepare_therapist_deletion
 from app.services.payments.revenue import HELD_STATUSES, net_amount
 from app.services.patient import generate_referral_code
@@ -236,8 +237,6 @@ async def update_admin_therapist(db: Prisma, key: str, data: dict):
             raise ValueError("listingType must be BOOKABLE or INFO_ONLY")
         therapist_fields["listingType"] = data["listingType"]
 
-    if "phone" in data:
-        user_fields["phone"] = data["phone"]
     if "email" in data:
         user_fields["email"] = data["email"]
     if "status" in data:
@@ -258,6 +257,8 @@ async def update_admin_therapist(db: Prisma, key: str, data: dict):
         if t and "status" in user_fields:
             app_status = "APPROVED" if user_fields["status"] == "APPROVED" else "REJECTED"
             await db.therapist.update(where={"id": t.id}, data={"applicationStatus": app_status})
+    if "phone" in data:
+        await set_user_phone(db, u.id, data["phone"], allow_clear=True)
 
     return await get_admin_therapist(db, u.id)
 
@@ -493,8 +494,6 @@ async def update_admin_patient(db: Prisma, patient_id: str, data: dict):
         user_fields["name"] = data["name"]
     if "city" in data and data["city"] is not None:
         user_fields["city"] = data["city"]
-    if "phone" in data:
-        user_fields["phone"] = data["phone"]
     if "email" in data:
         user_fields["email"] = data["email"]
     if "condition" in data:
@@ -506,6 +505,8 @@ async def update_admin_patient(db: Prisma, patient_id: str, data: dict):
         u = await db.user.update(where={"id": patient_id}, data=user_fields)
         if user_fields.get("status") == "REJECTED":
             await reverse_referral_for_referee(db, patient_id, "Referred patient suspended")
+    if "phone" in data:
+        u = await set_user_phone(db, patient_id, data["phone"], allow_clear=True)
 
     profile = await db.patientprofile.find_unique(where={"userId": u.id})
 
@@ -1158,7 +1159,7 @@ async def create_therapist_by_admin(db: Prisma, data: dict):
             "password": password,
             "role": "THERAPIST",
             "city": data["city"],
-            "phone": data.get("phone"),
+            **phone_columns(data.get("phone"), allow_clear=True),
             "specialty": data["specialty"],
             "status": "APPROVED",
             "referralCode": generate_referral_code(),
@@ -1195,7 +1196,7 @@ async def create_therapist_by_admin(db: Prisma, data: dict):
                 "documentType": doc_type,
                 "status": "Pending review",
                 "reportedBy": "Admin",
-                "phone": data.get("phone"),
+                "phone": user.phone,
             }
         )
 

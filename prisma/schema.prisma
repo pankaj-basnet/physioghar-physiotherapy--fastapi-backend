@@ -92,6 +92,14 @@ model User {
   dob           DateTime?
   city          String?
   phone         String?
+  /// `phone` in E.164 (`+97798XXXXXXXX`); null when `phone` is empty or not a
+  /// Nepali mobile. Verified numbers are unique: partial index
+  /// `User_phoneE164_verified_key` (see `migrations/20261107090000_phone_identity`),
+  /// which Prisma cannot express — `prisma migrate dev` will offer to drop it,
+  /// do not accept that.
+  phoneE164     String?
+  /// Set when the current `phone` was verified by SMS code; cleared on any change.
+  phoneVerifiedAt DateTime?
   condition     String?
   specialty     String?
   status        UserStatus @default(PENDING)
@@ -992,14 +1000,19 @@ model Service {
 }
 
 model EmailVerification {
-  id        String   @id @default(cuid())
-  email     String
-  code      String
-  purpose   String   @default("signup")
-  expiresAt DateTime
-  used      Boolean  @default(false)
-  attempts  Int      @default(0)
-  createdAt DateTime @default(now())
+  id         String    @id @default(cuid())
+  email      String
+  code       String
+  salt       String?
+  purpose    String    @default("signup")
+  expiresAt  DateTime
+  used       Boolean   @default(false)
+  verifiedAt DateTime?
+  attempts   Int       @default(0)
+  /// "{email}:{purpose}:{cooldown window}"; the unique index lets one concurrent
+  /// request per window create the code.
+  claimKey   String?   @unique
+  createdAt  DateTime  @default(now())
 
   @@index([email, purpose])
   @@index([expiresAt])
@@ -1081,6 +1094,58 @@ model AdminNotification {
   @@index([category])
   @@index([read])
   @@index([createdAt])
+}
+
+/// One row per SMS attempt, written before the provider is called. It never
+/// holds the code or the message text. `idempotencyKey` is unique, so a retry or
+/// a race for the same send finds the first row instead of sending twice.
+/// `userId` is a plain string, not a relation: the log outlives the account.
+model SmsMessage {
+  id             String   @id @default(cuid())
+  userId         String?
+  /// E.164, always +977.
+  phoneE164      String
+  /// What the code is for; set by the caller.
+  purpose        String
+  /// sparrow | console | none.
+  provider       String
+  /// sent | failed | skipped. skipped rows carry the reason in `error`.
+  status         String
+  /// The provider's response code, or "network" / "unknown".
+  providerCode   String?
+  error          String?
+  segments       Int      @default(0)
+  /// Estimate: segments x SMS_COST_PER_SMS_NPR. 0 unless sent.
+  costNpr        Float    @default(0)
+  ipHash         String?
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([phoneE164, createdAt])
+}
+
+model PhoneOtp {
+  id        String    @id @default(cuid())
+  /// E.164, always +977. The code was sent here (or to the account's email).
+  phoneE164 String
+  userId    String?
+  /// phone_verify | login | password_reset.
+  purpose   String
+  /// Salted HMAC-SHA256 of the code; the code itself is never stored.
+  codeHash  String
+  salt      String
+  expiresAt DateTime
+  /// Set when the code is spent or superseded by a newer one.
+  usedAt    DateTime?
+  attempts  Int       @default(0)
+  /// "{phone}:{purpose}:{cooldown window}"; the unique index lets one concurrent
+  /// request per window create the code. Cleared when the code is voided unsent.
+  claimKey  String?   @unique
+  createdAt DateTime  @default(now())
+
+  @@index([phoneE164, purpose])
+  @@index([expiresAt])
 }
 
 /// Where a therapist asks to be paid: an eSewa or Khalti wallet, or a bank

@@ -2,6 +2,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field, computed_field, field_validator
 
 from app.media import first_photo_url, thumb_url
+from app.services.phone import validate_phone_input
 from app.models.review import ReviewPage
 from app.models.visit_location import NEPAL_LAT, NEPAL_LNG
 
@@ -115,6 +116,8 @@ class TherapistProfileUpdate(_CoverageChecks):
     latitude: float | None = None
     longitude: float | None = None
     serviceRadiusKm: int | None = Field(default=None, ge=1, le=100)
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
 
 class ClinicBrief(BaseModel):

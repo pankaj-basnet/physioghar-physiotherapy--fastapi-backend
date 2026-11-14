@@ -857,6 +857,15 @@ bcrypt = [
 ]
 
 [[package]]
+name = "phonenumbers"
+version = "9.0.43"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0b/d5/b3ad857b2cdd09c806436b48d2c9afcdde2673475b1a894f74da0db32e75/phonenumbers-9.0.43.tar.gz", hash = "sha256:d4e508ab800c3e5ce219b14be339deb3d55a0ab81af82fea44749fcabd01e908", size = 2314544, upload-time = "2026-11-06T11:43:26.829Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1b/4c/b33a2189464f0f67215e9c8401cb2931ad3ab3f7c8060929f84fe4970544/phonenumbers-9.0.43-py2.py3-none-any.whl", hash = "sha256:349bc799f15e010e35bd2c7d28149950ae74479cb1e11fb054ed9a95ecb4b437", size = 2596726, upload-time = "2026-11-06T11:43:23.63Z" },
+]
+
+[[package]]
 name = "pillow"
 version = "13.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -986,7 +995,9 @@ dependencies = [
     { name = "fastapi" },
     { name = "firebase-admin" },
     { name = "google-auth" },
+    { name = "httpx" },
     { name = "passlib", extra = ["bcrypt"] },
+    { name = "phonenumbers" },
     { name = "pillow" },
     { name = "prisma" },
     { name = "pyasn1" },
@@ -1024,8 +1035,10 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.139.0" },
     { name = "firebase-admin", specifier = ">=7.7.0" },
     { name = "google-auth", specifier = ">=2.37.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27.0" },
     { name = "passlib", extras = ["bcrypt"], specifier = ">=1.7.4" },
+    { name = "phonenumbers", specifier = ">=9.0.43" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "prisma", specifier = ">=0.15.0" },
     { name = "pyasn1", specifier = ">=0.6.5" },

@@ -1,9 +1,12 @@
 import re
 import unicodedata
 
+from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, computed_field, field_validator
+
+from app.services.phone import validate_phone_input
 
 PASSWORD_MIN_LENGTH = 8
 _PASSWORD_COMPLEXITY = (
@@ -62,32 +65,6 @@ def validate_person_name(value: str | None) -> str:
     return name
 
 
-_NEPAL_MOBILE = re.compile(r"9[678]\d{8}")
-
-
-def validate_nepal_mobile(value: str | None) -> str | None:
-    """A Nepal mobile number: 10 digits starting 96, 97 or 98, optionally
-    written with spaces/dashes and a +977 / 977 prefix. Empty means "not
-    given" and passes through. The accepted string is returned unchanged
-    (only trimmed), so what is stored stays in whatever format the client sent.
-    """
-    if value is None:
-        return None
-    text = value.strip()
-    if not text:
-        return value
-    compact = re.sub(r"[\s-]", "", text)
-    for prefix in ("+977", "977"):
-        if compact.startswith(prefix):
-            compact = compact[len(prefix):]
-            break
-    if not _NEPAL_MOBILE.fullmatch(compact):
-        raise ValueError(
-            "Phone must be a 10-digit Nepal mobile number starting with 96, 97 or 98"
-        )
-    return text
-
-
 class VerificationDoc(BaseModel):
     documentType: str = Field(..., max_length=64)
     url: str
@@ -113,6 +90,11 @@ class SignupRequest(BaseModel):
     bio: str | None = None
     documents: list[VerificationDoc] | None = None
 
+    # The one phone rule (app/services/phone.py): it decides what is a valid Nepal
+    # mobile and what is stored. Signup must not carry a second rule that could
+    # disagree with it.
+    _check_phone = field_validator("phone")(validate_phone_input)
+
     @field_validator("password")
     @classmethod
     def _check_signup_password(cls, value: str | None) -> str | None:
@@ -127,11 +109,6 @@ class SignupRequest(BaseModel):
     @classmethod
     def _check_signup_name(cls, v: str | None) -> str:
         return validate_person_name(v)
-
-    @field_validator("phone")
-    @classmethod
-    def _check_signup_phone(cls, v: str | None) -> str | None:
-        return validate_nepal_mobile(v)
 
 
 class LoginRequest(BaseModel):
@@ -159,6 +136,13 @@ class UserResponse(BaseModel):
     # False for Google-created accounts that have not set a password yet; the
     # UI then offers "set password" without asking for a current one.
     hasPassword: bool = True
+    # Read from the row, never serialised; clients get `phoneVerified`.
+    phoneVerifiedAt: datetime | None = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def phoneVerified(self) -> bool:
+        return self.phoneVerifiedAt is not None
 
     class Config:
         from_attributes = True
@@ -169,6 +153,8 @@ class UserUpdate(BaseModel):
     city: str | None = None
     phone: str | None = None
     specialty: str | None = None
+
+    _check_phone = field_validator("phone")(validate_phone_input)
 
 
 class ChangePasswordRequest(BaseModel):

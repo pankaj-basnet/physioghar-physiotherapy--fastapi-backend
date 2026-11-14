@@ -7,6 +7,7 @@ from app.clock import nepal_now
 from app.media import first_photo_url, thumb_url
 from app.services.payout_retention import prepare_therapist_deletion
 from app.services.photo_policy import patient_photo_links, profile_photos
+from app.services.phone import set_user_phone
 from app.services.review import get_review_page, review_item
 from app.services.review_rules import display_name
 from app.services.referrals import ensure_referral_code, referral_link
@@ -131,7 +132,7 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
     user_fields = {}
     therapist_fields = {}
 
-    user_field_keys = {"name", "phone", "city", "specialty"}
+    user_field_keys = {"name", "city", "specialty"}
     therapist_field_keys = {
         "name", "city", "specialty", "gender", "price", "experience", "bio",
         "mediaUrls", "licenseNumber",
@@ -140,6 +141,7 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
         "latitude", "longitude", "serviceRadiusKm",
     }
 
+    phone = data.get("phone")
     for key, value in data.items():
         if key in user_field_keys and value is not None:
             user_fields[key] = value
@@ -148,6 +150,8 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
 
     if user_fields:
         await db.user.update(where={"id": user_id}, data=user_fields)
+    if phone is not None:
+        await set_user_phone(db, user_id, phone, allow_clear=True)
 
     existing = await db.therapist.find_unique(where={"userId": user_id})
     if existing:

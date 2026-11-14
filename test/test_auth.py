@@ -1,13 +1,23 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from prisma.enums import Role
 
-from app.models.auth import validate_nepal_mobile, validate_person_name
+from app.config import settings
+from app.deps import get_current_user
+from app.models.auth import SignupRequest, validate_person_name
+from app.services.auth import create_access_token, hash_password
+from app.services.otp import claim_key, create_otp, verify_otp
+from app.services.phone import InvalidPhoneError, normalize_nepal_mobile
 
 from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
+from .otp_fakes import FakeOtpTable, otp_row
 
 SIGNUP_DATA = {
     "name": "New User",
@@ -125,9 +135,8 @@ class TestSignup:
     def test_signup_success_after_otp(self, mock_token, client, mock_db):
         mock_db.user.find_unique.return_value = None
         mock_db.user.create.return_value = MOCK_PATIENT
-        mock_db.emailverification.find_first.return_value = SimpleNamespace(
-            id="otp-1", email="new@test.com", code="123456", purpose="signup",
-            used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+        mock_db.emailverification.find_first.return_value = otp_row(
+            email="new@test.com", purpose="signup", used=True, verifiedAt=NOW,
         )
 
         response = client.post("/api/v1/auth/signup", json=SIGNUP_DATA)
@@ -141,9 +150,8 @@ class TestSignup:
     def test_patient_signup_is_auto_approved(self, mock_token, client, mock_db):
         mock_db.user.find_unique.return_value = None
         mock_db.user.create.return_value = MOCK_PATIENT
-        mock_db.emailverification.find_first.return_value = SimpleNamespace(
-            id="otp-1", email="new@test.com", code="123456", purpose="signup",
-            used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+        mock_db.emailverification.find_first.return_value = otp_row(
+            email="new@test.com", purpose="signup", used=True, verifiedAt=NOW,
         )
 
         response = client.post("/api/v1/auth/signup", json=SIGNUP_DATA)
@@ -218,13 +226,17 @@ class TestSignupNamePhoneValidation:
     @pytest.mark.parametrize(
         "phone", ["9841234567", "9761234567", "9712345678", "+977 9841234567", "977-984-1234567"]
     )
-    def test_valid_nepal_phone_is_accepted_and_stored_as_sent(
+    def test_valid_nepal_phone_is_accepted_and_stored_in_national_form(
         self, _token, phone, client, mock_db
     ):
         response = self._post(client, mock_db, phone=phone)
 
         assert response.status_code == 201
-        assert mock_db.user.create.call_args.kwargs["data"]["phone"] == phone
+        # One rule decides validity and storage (app/services/phone.py): the
+        # 10-digit national number, plus the E.164 key SMS uses.
+        data = mock_db.user.create.call_args.kwargs["data"]
+        assert data["phone"] == normalize_nepal_mobile(phone).national
+        assert data["phoneE164"] == normalize_nepal_mobile(phone).e164
 
     @pytest.mark.parametrize(
         "phone",
@@ -264,18 +276,41 @@ class TestPersonNameValidator:
             validate_person_name(raw)
 
 
-class TestNepalMobileValidator:
+class TestSignupPhoneUsesTheOneRule:
+    """SCRUM-84's signup phone check and the SMS normaliser are one rule: what
+    SignupRequest accepts is exactly what `normalize_nepal_mobile` accepts, and
+    it is stored in the national 10-digit form."""
+
+    def _signup(self, phone):
+        return SignupRequest(**{**SIGNUP_DATA, "phone": phone})
+
     def test_none_and_empty_pass_through(self):
-        assert validate_nepal_mobile(None) is None
-        assert validate_nepal_mobile("") == ""
+        assert self._signup(None).phone is None
+        assert self._signup("").phone == ""
 
-    def test_value_is_not_reformatted(self):
-        assert validate_nepal_mobile(" +977 98-41234567 ") == "+977 98-41234567"
+    @pytest.mark.parametrize(
+        "raw",
+        ["9841234567", " +977 98-41234567 ", "977-9841234567", "9779841234567", "96 1234 5678", "9712345678"],
+    )
+    def test_accepts_and_stores_the_national_form(self, raw):
+        assert self._signup(raw).phone == normalize_nepal_mobile(raw).national
+        assert len(self._signup(raw).phone) == 10
 
-    @pytest.mark.parametrize("raw", ["0984123456", "984123456x", "9841234567890", "+97798412345"])
-    def test_rejects(self, raw):
-        with pytest.raises(ValueError):
-            validate_nepal_mobile(raw)
+    @pytest.mark.parametrize(
+        "raw", ["0984123456", "984123456x", "9841234567890", "+977****2345", "9541234567", "+91 9841234567"]
+    )
+    def test_rejects_what_the_normaliser_rejects(self, raw):
+        assert normalize_nepal_mobile(raw) is None
+        with pytest.raises(InvalidPhoneError):
+            self._signup(raw)
+
+    def test_signup_declares_a_single_phone_validator(self):
+        validators = SignupRequest.__pydantic_decorators__.field_validators
+        assert [name for name, v in validators.items() if "phone" in v.info.fields] == ["_check_phone"]
+
+    def test_invalid_phone_is_a_422_over_http(self, client):
+        response = client.post("/api/v1/auth/signup", json={**SIGNUP_DATA, "phone": "12345"})
+        assert response.status_code == 422
 
 
 class TestTherapistSignupApproval:
@@ -305,9 +340,8 @@ class TestTherapistSignupApproval:
         pending = self._pending_therapist()
         mock_db.user.find_unique.return_value = None
         mock_db.user.create.return_value = pending
-        mock_db.emailverification.find_first.return_value = SimpleNamespace(
-            id="otp-1", email="newtherapist@test.com", code="123456", purpose="signup",
-            used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+        mock_db.emailverification.find_first.return_value = otp_row(
+            email="newtherapist@test.com", purpose="signup", used=True, verifiedAt=NOW,
         )
 
         response = client.post(
@@ -339,9 +373,8 @@ class TestTherapistSignupApproval:
         pending.mustChangePassword = True
         mock_db.user.find_unique.return_value = None
         mock_db.user.create.return_value = pending
-        mock_db.emailverification.find_first.return_value = SimpleNamespace(
-            id="otp-1", email="newtherapist@test.com", code="123456", purpose="signup",
-            used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+        mock_db.emailverification.find_first.return_value = otp_row(
+            email="newtherapist@test.com", purpose="signup", used=True, verifiedAt=NOW,
         )
 
         response = client.post(
@@ -364,9 +397,8 @@ class TestTherapistSignupApproval:
     @patch("app.routers.auth.generate_temp_password", return_value="placeholder123")
     def test_patient_signup_requires_password(self, mock_gen, client, mock_db):
         mock_db.user.find_unique.return_value = None
-        mock_db.emailverification.find_first.return_value = SimpleNamespace(
-            id="otp-1", email="patient@test.com", code="123456", purpose="signup",
-            used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+        mock_db.emailverification.find_first.return_value = otp_row(
+            email="patient@test.com", purpose="signup", used=True, verifiedAt=NOW,
         )
 
         response = client.post(
@@ -522,14 +554,12 @@ class TestResetPassword:
     fresh, unused OTP — not authorize off any historic 'verified' record."""
 
     def _record(self, code="654321", *, expired=False):
-        return SimpleNamespace(
+        return otp_row(
+            code,
             id="otp-reset-1",
-            email="patient@test.com",
-            code=code,
             purpose="password_reset",
             used=True,
-            attempts=0,
-            createdAt=NOW,
+            verifiedAt=NOW,
             expiresAt=NOW - timedelta(minutes=1) if expired else NOW + timedelta(minutes=5),
         )
 
@@ -544,7 +574,7 @@ class TestResetPassword:
 
         assert response.status_code == 400
         mock_db.user.update.assert_not_awaited()
-        mock_db.emailverification.delete.assert_not_awaited()
+        mock_db.emailverification.delete_many.assert_not_awaited()
 
     def test_valid_code_resets_and_consumes_the_otp(self, client, mock_db):
         mock_db.user.find_unique.return_value = MOCK_PATIENT
@@ -556,11 +586,44 @@ class TestResetPassword:
         )
 
         assert response.status_code == 204
-        mock_db.emailverification.delete.assert_awaited_once_with(
-            where={"id": "otp-reset-1"}
-        )
+        consumed = mock_db.emailverification.delete_many.await_args.kwargs["where"]
+        assert consumed["id"] == "otp-reset-1"
+        assert consumed["verifiedAt"] == {"not": None}
         update_data = mock_db.user.update.await_args.kwargs["data"]
         assert update_data["mustChangePassword"] is False
+
+    def test_a_token_issued_before_the_reset_is_rejected_after_it(self, client, mock_db):
+        user = SimpleNamespace(
+            id="patient-1",
+            email="patient@test.com",
+            role="PATIENT",
+            tokenVersion=0,
+            password=hash_password("Oldpass123!"),
+        )
+        mock_db.user.find_unique.return_value = user
+        mock_db.emailverification.find_first.return_value = self._record()
+
+        async def apply(where, data):
+            for key, change in data.items():
+                bumped = isinstance(change, dict) and "increment" in change
+                setattr(user, key, getattr(user, key, 0) + change["increment"] if bumped else change)
+            return user
+
+        mock_db.user.update.side_effect = apply
+        token = create_access_token(user.id, user.role, user.tokenVersion)
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        assert asyncio.run(get_current_user(credentials, mock_db)) is user
+
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            json={"email": "patient@test.com", "code": "654321", "new_password": "Newpass456!"},
+        )
+
+        assert response.status_code == 204
+        with pytest.raises(HTTPException) as rejected:
+            asyncio.run(get_current_user(credentials, mock_db))
+        assert rejected.value.status_code == 401
+        mock_db.devicetoken.delete_many.assert_awaited_once_with(where={"userId": "patient-1"})
 
     @patch("app.routers.auth.verify_password", return_value=True)
     def test_reusing_current_password_is_rejected_and_keeps_code(
@@ -578,7 +641,7 @@ class TestResetPassword:
         assert REUSE_MESSAGE in response.text
         mock_db.user.update.assert_not_awaited()
         # The code stays unspent so the user can retry with a different password.
-        mock_db.emailverification.delete.assert_not_awaited()
+        mock_db.emailverification.delete_many.assert_not_awaited()
 
     @patch("app.routers.auth.verify_password", return_value=True)
     def test_reuse_check_does_not_run_before_the_code_is_valid(
@@ -608,7 +671,7 @@ class TestResetPassword:
         )
 
         assert response.status_code == 204
-        mock_db.emailverification.delete.assert_awaited_once()
+        mock_db.emailverification.delete_many.assert_awaited_once()
         mock_db.user.update.assert_awaited_once()
 
     def test_expired_code_is_rejected(self, client, mock_db):
@@ -633,6 +696,155 @@ class TestResetPassword:
 
         assert response.status_code == 400
         assert "No account" not in response.text
+
+
+class TestResetAttemptCap:
+    """One verified reset code must not allow unlimited guesses."""
+
+    BODY: ClassVar = {"email": "patient@test.com", "new_password": "Newpass456!"}
+
+    def _verified_table(self, mock_db):
+        table = FakeOtpTable(
+            otp_row("654321", purpose="password_reset", used=True, verifiedAt=NOW)
+        )
+        mock_db.emailverification = table
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        return table
+
+    def test_wrong_guesses_burn_the_code_even_for_the_right_one(self, client, mock_db):
+        table = self._verified_table(mock_db)
+
+        for _ in range(settings.otp_max_attempts):
+            wrong = client.post(
+                "/api/v1/auth/reset-password", json={**self.BODY, "code": "000000"}
+            )
+            assert wrong.status_code == 400
+        right = client.post(
+            "/api/v1/auth/reset-password", json={**self.BODY, "code": "654321"}
+        )
+
+        assert right.status_code == 400
+        assert table.rows[0].attempts == settings.otp_max_attempts
+        mock_db.user.update.assert_not_awaited()
+
+    def test_a_right_code_within_the_limit_still_resets(self, client, mock_db):
+        self._verified_table(mock_db)
+
+        for _ in range(settings.otp_max_attempts - 1):
+            client.post(
+                "/api/v1/auth/reset-password", json={**self.BODY, "code": "000000"}
+            )
+        right = client.post(
+            "/api/v1/auth/reset-password", json={**self.BODY, "code": "654321"}
+        )
+
+        assert right.status_code == 204
+
+
+class TestHourlyCodeCap:
+    def test_forgot_password_answers_429_once_the_hourly_cap_is_hit(
+        self, client, mock_db
+    ):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        spent = [
+            otp_row(
+                id=f"old-{i}",
+                purpose="password_reset",
+                used=True,
+                createdAt=NOW - timedelta(minutes=10 + i),
+            )
+            for i in range(5)
+        ]
+        mock_db.emailverification = FakeOtpTable(*spent)
+
+        response = client.post(
+            "/api/v1/auth/forgot-password", json={"email": "patient@test.com"}
+        )
+
+        assert response.status_code == 429
+        assert len(mock_db.emailverification.rows) == 5
+
+
+class TestSupersededCodes:
+    """A code that was replaced by a newer one, or never verified, must not
+    authorise a signup or a password reset."""
+
+    RESET_BODY: ClassVar = {"email": "patient@test.com", "new_password": "Newpass456!"}
+
+    def _issue_twice(self, mock_db, email, purpose):
+        table = FakeOtpTable()
+        mock_db.emailverification = table
+
+        async def issue():
+            first = await create_otp(mock_db, email, purpose=purpose)
+            table.rows[0].createdAt -= timedelta(minutes=10)
+            table.rows[0].claimKey = claim_key(email, purpose, table.rows[0].createdAt)
+            second = await create_otp(mock_db, email, purpose=purpose)
+            return first["code"], second["code"]
+
+        return asyncio.run(issue())
+
+    def test_superseded_code_cannot_reset_a_password(self, client, mock_db):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        first, _ = self._issue_twice(mock_db, "patient@test.com", "password_reset")
+
+        response = client.post(
+            "/api/v1/auth/reset-password", json={**self.RESET_BODY, "code": first}
+        )
+
+        assert response.status_code == 400
+        mock_db.user.update.assert_not_awaited()
+
+    def test_unverified_current_code_cannot_reset_a_password(self, client, mock_db):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        _, second = self._issue_twice(mock_db, "patient@test.com", "password_reset")
+
+        response = client.post(
+            "/api/v1/auth/reset-password", json={**self.RESET_BODY, "code": second}
+        )
+
+        assert response.status_code == 400
+        mock_db.user.update.assert_not_awaited()
+
+    def test_verified_code_resets_exactly_once(self, client, mock_db):
+        mock_db.user.find_unique.return_value = MOCK_PATIENT
+        _, second = self._issue_twice(mock_db, "patient@test.com", "password_reset")
+        assert asyncio.run(verify_otp(mock_db, "patient@test.com", second, "password_reset"))
+        body = {**self.RESET_BODY, "code": second}
+
+        first_try = client.post("/api/v1/auth/reset-password", json=body)
+        second_try = client.post("/api/v1/auth/reset-password", json=body)
+
+        assert first_try.status_code == 204
+        assert second_try.status_code == 400
+        assert mock_db.user.update.await_count == 1
+
+    @patch("app.routers.auth.create_access_token", return_value="mock-token")
+    def test_superseded_code_cannot_sign_up(self, mock_token, client, mock_db):
+        mock_db.user.find_unique.return_value = None
+        mock_db.user.create.return_value = MOCK_PATIENT
+        self._issue_twice(mock_db, "new@test.com", "signup")
+
+        response = client.post("/api/v1/auth/signup", json=SIGNUP_DATA)
+
+        assert response.status_code == 400
+        mock_db.user.create.assert_not_awaited()
+
+    @patch("app.routers.auth.create_access_token", return_value="mock-token")
+    def test_verified_signup_code_is_consumed_by_the_signup(
+        self, mock_token, client, mock_db
+    ):
+        mock_db.user.find_unique.return_value = None
+        mock_db.user.create.return_value = MOCK_PATIENT
+        _, second = self._issue_twice(mock_db, "new@test.com", "signup")
+        assert asyncio.run(verify_otp(mock_db, "new@test.com", second, "signup"))
+
+        first_try = client.post("/api/v1/auth/signup", json=SIGNUP_DATA)
+        second_try = client.post("/api/v1/auth/signup", json=SIGNUP_DATA)
+
+        assert first_try.status_code == 201
+        assert second_try.status_code == 400
+        assert mock_db.user.create.await_count == 1
 
 
 class TestDeleteAccount:
