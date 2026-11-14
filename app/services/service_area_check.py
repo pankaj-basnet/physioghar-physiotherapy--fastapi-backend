@@ -71,6 +71,12 @@ VALLEY = frozenset(
 )
 REGIONS = {"valley": VALLEY}
 
+# A point inside this circle is in the valley, however its owner spelled the
+# place. Centre is Kathmandu (Ratna Park); the radius reaches Changunarayan and
+# Dakshinkali and stops short of Dhulikhel, Banepa and Nagarkot.
+VALLEY_CENTRE = (27.7172, 85.3240)
+VALLEY_RADIUS_KM = 22
+
 # Cities outside every region. They are not used to match anything but a
 # therapist in the same city; they only let the word scan notice that a text
 # names two different places ("Kathmandu Pokhara Highway") and so says nothing.
@@ -212,6 +218,12 @@ def _regions_of(parts) -> set[str]:
     return {name for name, members in REGIONS.items() if any(p in members for p in parts)}
 
 
+def point_regions(lat, lng) -> set[str]:
+    """The regions a point lies in; empty when there is no usable point."""
+    distance = haversine_km(_number(lat), _number(lng), *VALLEY_CENTRE)
+    return {"valley"} if distance is not None and distance <= VALLEY_RADIUS_KM else set()
+
+
 def places_match(patient_parts, therapist_parts) -> bool:
     """Same normalised name, or both in one region."""
     if set(patient_parts) & set(therapist_parts):
@@ -280,10 +292,13 @@ def coverage_decision(
     if covers is not None:
         verdicts.append(covers)
 
-    # c. place.
+    # c. place: the patient's words, or the region their point lies in.
     theirs = place_parts(getattr(therapist, "city", None))
-    if theirs and (primary or _regions_of(extra)):
-        verdicts.append(places_match(patient, theirs))
+    pinned = point_regions(lat, lng)
+    if theirs and (primary or _regions_of(extra) or pinned):
+        verdicts.append(
+            places_match(patient, theirs) or bool(pinned & _regions_of(theirs))
+        )
 
     if not verdicts:
         return None, distance
