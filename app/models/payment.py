@@ -114,6 +114,7 @@ class SessionPaymentResponse(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     landmark: str | None = None
+    outsideServiceArea: bool = False
     fee: float
     notes: str | None = None
     healthCondition: str | None = None

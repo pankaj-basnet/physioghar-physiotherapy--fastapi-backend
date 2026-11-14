@@ -55,6 +55,7 @@ from app.services.payments import (
 from app.services.payments.money import gateway_total, quantize, to_decimal
 from app.services.payments.service import start_attempt
 from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
+from app.services.service_area_check import ServiceAreaError, outside_area_detail
 
 router = APIRouter(prefix="/packages", tags=["Packages"])
 
@@ -357,6 +358,12 @@ async def schedule(
             address=data.address,
             landmark=data.landmark,
             health_condition=data.healthCondition,
+            allow_outside_area=data.allowOutsideArea,
+        )
+    except ServiceAreaError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=outside_area_detail(),
         )
     except purchases.SlotUnavailable:
         raise HTTPException(

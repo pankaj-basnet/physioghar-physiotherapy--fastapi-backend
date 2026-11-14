@@ -1,9 +1,11 @@
-"""SCRUM-104: a patient can only book a home visit with a therapist who covers them.
+"""SCRUM-104: a home visit outside the therapist's area is a soft flag.
 
-The rule is distance when the booking has a pin and the therapist has
-coordinates, otherwise city against city; missing data always allows. It lives
-in `create_session`, the one function behind `POST /sessions` and
-`POST /payments/process`, so both routes are covered.
+Covered if ANY signal says so (admin link, distance, valley/city match); outside
+only when a usable signal exists and every usable signal says no; missing data
+allows. Outside is a 422 `OUTSIDE_SERVICE_AREA` until the patient sends
+`allowOutsideArea`, then the session is created with `outsideServiceArea`. It
+lives in `create_session`, the one function behind `POST /sessions`,
+`POST /payments/process` and the package scheduler, so all are covered.
 """
 
 from types import SimpleNamespace
@@ -83,17 +85,38 @@ class TestDistanceRule:
 
     def test_no_radius_means_the_default(self):
         therapist = _therapist(**THAMEL, serviceRadiusKm=None)
-        assert DEFAULT_RADIUS_KM == 15
+        assert DEFAULT_RADIUS_KM == 25
         assert distance_coverage(therapist, BANESHWOR["latitude"], BANESHWOR["longitude"])[0] is True
         assert distance_coverage(therapist, BIRATNAGAR["latitude"], BIRATNAGAR["longitude"])[0] is False
 
-    def test_the_pin_beats_the_city(self):
-        # Same city on paper, but the pin says the visit is far away.
+    def test_a_radius_miss_does_not_refuse_a_same_city_booking(self):
+        # Any signal covers: the pin is far, but the patient's city is the
+        # therapist's, and the valley is wider than a small radius.
         therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=5)
-        ok, _ = check_in_service_area(
+        ok, distance = check_in_service_area(
             therapist, "Kathmandu", BIRATNAGAR["latitude"], BIRATNAGAR["longitude"]
         )
+        assert ok is True
+        assert distance > 200
+
+    def test_a_far_pin_with_no_other_signal_is_refused(self):
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=5)
+        ok, _ = check_in_service_area(
+            therapist, None, BIRATNAGAR["latitude"], BIRATNAGAR["longitude"]
+        )
         assert ok is False
+
+    def test_a_far_pin_in_another_city_is_refused(self):
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=5)
+        ok, _ = check_in_service_area(
+            therapist, "Biratnagar", BIRATNAGAR["latitude"], BIRATNAGAR["longitude"]
+        )
+        assert ok is False
+
+    def test_twenty_km_is_inside_the_default_radius(self, monkeypatch):
+        therapist = _therapist(**THAMEL)
+        monkeypatch.setattr(sac, "haversine_km", lambda *a: 20.0)
+        assert distance_coverage(therapist, 27.69, 85.34) == (True, 20.0)
 
     def test_a_pin_far_from_the_city_name_is_still_judged_by_distance(self):
         therapist = _therapist(city="Biratnagar", **THAMEL, serviceRadiusKm=50)
@@ -166,12 +189,25 @@ class TestEnsureInServiceArea:
         await ensure_in_service_area(mock_db, _therapist(city="Kathmandu"), _data())
 
     async def test_out_of_radius_pin_raises_with_the_distance(self, mock_db):
+        # Nothing but the pin to go on: the address names no place.
+        mock_db.patientprofile.find_unique.return_value = None
+        mock_db.user.find_unique.return_value = None
         therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
         with pytest.raises(ServiceAreaError) as err:
-            await ensure_in_service_area(mock_db, therapist, _data(**BIRATNAGAR))
+            await ensure_in_service_area(
+                mock_db, therapist, _data(address="House 12", **BIRATNAGAR)
+            )
         assert err.value.distance_km > 200
-        # A measured distance needs no profile lookup.
+
+    async def test_an_in_radius_pin_needs_no_profile_lookup(self, mock_db):
+        therapist = _therapist(city="Biratnagar", **THAMEL, serviceRadiusKm=10)
+        assert await ensure_in_service_area(mock_db, therapist, _data(**BANESHWOR)) is False
         mock_db.patientprofile.find_unique.assert_not_awaited()
+
+    async def test_a_distance_miss_with_a_valley_city_match_is_allowed(self, mock_db):
+        await self._patient_in(mock_db, "Lalitpur")
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        assert await ensure_in_service_area(mock_db, therapist, _data(**BIRATNAGAR)) is False
 
     async def test_in_radius_pin_passes_even_if_the_cities_differ(self, mock_db):
         await self._patient_in(mock_db, "Lalitpur")
@@ -181,7 +217,117 @@ class TestEnsureInServiceArea:
     async def test_unknown_patient_city_is_allowed(self, mock_db):
         mock_db.patientprofile.find_unique.return_value = None
         mock_db.user.find_unique.return_value = None
-        await ensure_in_service_area(mock_db, _therapist(city="Biratnagar"), _data())
+        # An address that names no place is not evidence of where they are.
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city="Biratnagar"), _data(address="House 12")
+        )
+        assert outside is False
+
+    async def test_an_address_naming_the_valley_counts_when_there_is_no_city(self, mock_db):
+        mock_db.patientprofile.find_unique.return_value = None
+        mock_db.user.find_unique.return_value = None
+        # BOOKING's address ends in "Kathmandu": usable, and it says no.
+        with pytest.raises(ServiceAreaError):
+            await ensure_in_service_area(mock_db, _therapist(city="Biratnagar"), _data())
+        outside = await ensure_in_service_area(mock_db, _therapist(city="Lalitpur"), _data())
+        assert outside is False
+
+    async def test_the_address_can_cover_a_patient_whose_profile_city_differs(self, mock_db):
+        await self._patient_in(mock_db, "Pokhara")
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city="Kathmandu"), _data()
+        )
+        assert outside is False
+
+    async def test_baneshwor_kathmandu_patient_with_a_kathmandu_therapist(self, mock_db):
+        await self._patient_in(mock_db, "Baneshwor, Kathmandu")
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city="Kathmandu"), _data(address="House 12")
+        )
+        assert outside is False
+
+    async def test_kathmandu_nepal_patient_with_a_kathmandu_therapist(self, mock_db):
+        await self._patient_in(mock_db, "Kathmandu, Nepal")
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city="Kathmandu"), _data(address="House 12")
+        )
+        assert outside is False
+
+    async def test_lalitpur_patient_with_a_kathmandu_therapist_is_one_valley(self, mock_db):
+        await self._patient_in(mock_db, "Lalitpur")
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city="Kathmandu"), _data(address="House 12")
+        )
+        assert outside is False
+
+    async def test_kathmandu_patient_with_a_biratnagar_therapist_is_outside(self, mock_db):
+        await self._patient_in(mock_db, "Kathmandu")
+        with pytest.raises(ServiceAreaError):
+            await ensure_in_service_area(mock_db, _therapist(city="Biratnagar"), _data())
+
+    async def test_allow_outside_area_returns_the_flag_instead_of_raising(self, mock_db):
+        await self._patient_in(mock_db, "Kathmandu")
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city="Biratnagar"), _data(allowOutsideArea=True)
+        )
+        assert outside is True
+
+    async def test_allow_outside_area_does_not_flag_a_covered_booking(self, mock_db):
+        await self._patient_in(mock_db, "Kathmandu")
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city="Kathmandu"), _data(allowOutsideArea=True)
+        )
+        assert outside is False
+
+    async def test_an_admin_link_covers_an_otherwise_outside_booking(self, mock_db):
+        await self._patient_in(mock_db, "Pokhara")
+        mock_db.therapistservicearea.find_many.return_value = [
+            SimpleNamespace(
+                therapistId="therapist-1",
+                serviceArea=SimpleNamespace(name="Pokhara Metropolitan City", status="Active"),
+            )
+        ]
+        therapist = _therapist(city="Biratnagar")
+        outside = await ensure_in_service_area(mock_db, therapist, _data(address="House 12"))
+        assert outside is False
+        mock_db.therapistservicearea.find_many.assert_awaited_once()
+
+    async def test_an_inactive_or_other_area_link_does_not_cover(self, mock_db):
+        await self._patient_in(mock_db, "Pokhara")
+        mock_db.therapistservicearea.find_many.return_value = [
+            SimpleNamespace(
+                therapistId="therapist-1",
+                serviceArea=SimpleNamespace(name="Pokhara", status="Inactive"),
+            ),
+            SimpleNamespace(
+                therapistId="therapist-1",
+                serviceArea=SimpleNamespace(name="Dharan", status="Active"),
+            ),
+        ]
+        with pytest.raises(ServiceAreaError):
+            await ensure_in_service_area(
+                mock_db, _therapist(city="Biratnagar"), _data(address="House 12")
+            )
+
+    async def test_an_admin_link_covers_a_therapist_with_no_city(self, mock_db):
+        await self._patient_in(mock_db, "Pokhara")
+        mock_db.therapistservicearea.find_many.return_value = [
+            SimpleNamespace(
+                therapistId="therapist-1",
+                serviceArea=SimpleNamespace(name="Pokhara", status="Active"),
+            )
+        ]
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city=None), _data(address="House 12")
+        )
+        assert outside is False
+
+    async def test_a_therapist_with_no_city_or_coordinates_is_allowed(self, mock_db):
+        await self._patient_in(mock_db, "Pokhara")
+        outside = await ensure_in_service_area(
+            mock_db, _therapist(city=None), _data(address="House 12")
+        )
+        assert outside is False
 
     async def test_a_clinic_visit_is_skipped(self, mock_db):
         await self._patient_in(mock_db, "Kathmandu")
@@ -206,6 +352,31 @@ class TestCreateSession:
 
         mock_db.session.count.assert_not_awaited()
         mock_db.session.create.assert_not_awaited()
+
+    async def test_allowed_outside_is_created_with_the_flag(self, mock_db):
+        mock_db.therapist.find_unique.return_value = _therapist(city="Biratnagar")
+        mock_db.patientprofile.find_unique.return_value = SimpleNamespace(city="Kathmandu")
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        mock_db.session.create.return_value = MOCK_SESSION
+
+        await create_session(mock_db, _data(allowOutsideArea=True))
+
+        created = mock_db.session.create.await_args.kwargs["data"]
+        assert created["outsideServiceArea"] is True
+
+    async def test_a_covered_booking_never_carries_the_flag(self, mock_db):
+        mock_db.therapist.find_unique.return_value = _therapist(city="Kathmandu")
+        mock_db.patientprofile.find_unique.return_value = SimpleNamespace(city="Kathmandu")
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        mock_db.session.create.return_value = MOCK_SESSION
+
+        result = await create_session(mock_db, _data(allowOutsideArea=True))
+
+        created = mock_db.session.create.await_args.kwargs["data"]
+        assert "outsideServiceArea" not in created  # the column defaults to false
+        assert result["outsideServiceArea"] is False
 
     async def test_the_info_only_message_still_wins(self, mock_db):
         mock_db.therapist.find_unique.return_value = _therapist(
@@ -305,11 +476,79 @@ class TestRoutes:
         mock_db.patientprofile.find_unique = AsyncMock(return_value=None)
 
         response = patient_client.post(
-            "/api/v1/sessions", json={**BOOKING, **BIRATNAGAR}
+            "/api/v1/sessions", json={**BOOKING, "address": "House 12", **BIRATNAGAR}
         )
 
         assert response.status_code == 422
         mock_db.session.create.assert_not_awaited()
+
+    def test_allow_outside_area_creates_the_session_flagged(self, patient_client, mock_db):
+        _outside(mock_db)
+
+        response = patient_client.post(
+            "/api/v1/sessions", json={**BOOKING, "allowOutsideArea": True}
+        )
+
+        assert response.status_code == 201, response.text
+        created = mock_db.session.create.await_args.kwargs["data"]
+        assert created["outsideServiceArea"] is True
+        assert "allowOutsideArea" not in created
+
+    @pytest.mark.parametrize("method", ["CASH", "ESEWA"])
+    def test_payments_process_with_allow_outside_area_books_flagged(
+        self, mock_db, monkeypatch, method
+    ):
+        monkeypatch.setattr(settings, "esewa_secret_key", "8gBm/:&EnhH.1/q")
+        monkeypatch.setattr(settings, "esewa_product_code", "EPAYTEST")
+        monkeypatch.setattr(settings, "esewa_env", "uat")
+        _outside(mock_db)
+        response = _api_client(mock_db).post(
+            "/api/v1/payments/process",
+            json={**BOOKING, "paymentMethod": method, "allowOutsideArea": True},
+        )
+
+        assert response.status_code != 422, response.text
+        created = mock_db.session.create.await_args.kwargs["data"]
+        assert created["outsideServiceArea"] is True
+
+    def test_a_covered_booking_with_the_flag_set_stays_unflagged(self, patient_client, mock_db):
+        _outside(mock_db)
+        mock_db.therapist.find_unique.return_value = _therapist(city="Kathmandu")
+
+        response = patient_client.post(
+            "/api/v1/sessions", json={**BOOKING, "allowOutsideArea": True}
+        )
+
+        assert response.status_code == 201, response.text
+        assert "outsideServiceArea" not in mock_db.session.create.await_args.kwargs["data"]
+        assert response.json()["outsideServiceArea"] is False
+
+    def test_the_created_response_carries_the_flag(self, patient_client, mock_db):
+        _outside(mock_db)
+        # `_enrich_session` writes into the object's __dict__, so copy it.
+        mock_db.session.create.return_value = SimpleNamespace(
+            **{**vars(MOCK_SESSION), "outsideServiceArea": True}
+        )
+
+        response = patient_client.post(
+            "/api/v1/sessions", json={**BOOKING, "allowOutsideArea": True}
+        )
+
+        assert response.status_code == 201, response.text
+        assert response.json()["outsideServiceArea"] is True
+
+    def test_a_baneshwor_kathmandu_patient_books_a_kathmandu_therapist(
+        self, patient_client, mock_db
+    ):
+        _outside(mock_db)
+        mock_db.therapist.find_unique.return_value = _therapist(city="Kathmandu")
+        mock_db.patientprofile.find_unique.return_value = SimpleNamespace(
+            city="Baneshwor, Kathmandu"
+        )
+
+        response = patient_client.post("/api/v1/sessions", json=BOOKING)
+
+        assert response.status_code == 201, response.text
 
 
 class TestListing:
@@ -358,6 +597,60 @@ class TestListing:
         assert item["covers"] is None
         assert item["distanceKm"] is None
 
+    def test_patient_city_alone_gives_covers_and_no_distance(self, client, mock_db):
+        same = self._row(id="same", city="Kathmandu")
+        valley = self._row(id="valley", city="Lalitpur")
+        far = self._row(id="far", city="Biratnagar")
+        nowhere = self._row(id="nowhere", city="")
+        self._listed(mock_db, same, valley, far, nowhere)
+
+        items = client.get(
+            "/api/v1/therapists", params={"patientCity": "Baneshwor, Kathmandu"}
+        ).json()["therapists"]
+
+        assert [i["covers"] for i in items] == [True, True, False, None]
+        assert all(i["distanceKm"] is None for i in items)
+
+    def test_patient_city_with_a_point_uses_every_signal(self, client, mock_db):
+        # Far by distance, same city by name: covered.
+        row = self._row(id="a", city="Kathmandu", **BIRATNAGAR, serviceRadiusKm=5)
+        self._listed(mock_db, row)
+
+        item = client.get(
+            "/api/v1/therapists",
+            params={"lat": 27.6915, "lng": 85.342, "patientCity": "Kathmandu"},
+        ).json()["therapists"][0]
+
+        assert item["covers"] is True
+        assert item["distanceKm"] > 100
+
+    def test_patient_city_reads_the_admin_links_once_for_the_page(self, client, mock_db):
+        linked = self._row(id="linked", city="Biratnagar")
+        other = self._row(id="other", city="Biratnagar")
+        self._listed(mock_db, linked, other)
+        mock_db.therapistservicearea.find_many.return_value = [
+            SimpleNamespace(
+                therapistId="linked",
+                serviceArea=SimpleNamespace(name="Pokhara", status="Active"),
+            )
+        ]
+
+        items = client.get(
+            "/api/v1/therapists", params={"patientCity": "Pokhara"}
+        ).json()["therapists"]
+
+        assert [i["covers"] for i in items] == [True, False]
+        mock_db.therapistservicearea.find_many.assert_awaited_once()
+
+    def test_a_blank_patient_city_leaves_covers_null(self, client, mock_db):
+        self._listed(mock_db, self._row(city="Kathmandu"))
+
+        item = client.get(
+            "/api/v1/therapists", params={"patientCity": "  "}
+        ).json()["therapists"][0]
+
+        assert item["covers"] is None
+
     def test_half_a_point_is_a_422(self, client, mock_db):
         response = client.get("/api/v1/therapists", params={"lat": 27.7})
         assert response.status_code == 422
@@ -365,6 +658,140 @@ class TestListing:
     def test_a_point_outside_nepal_is_a_422(self, client, mock_db):
         response = client.get("/api/v1/therapists", params={"lat": 0, "lng": 0})
         assert response.status_code == 422
+
+
+class TestPlaceText:
+    @pytest.mark.parametrize(
+        "text, parts",
+        [
+            ("Baneshwor, Kathmandu", ["baneshwor", "kathmandu"]),
+            ("  KATHMANDU,  Nepal ", ["kathmandu"]),
+            ("Kathmandu Metropolitan City", ["kathmandu"]),
+            ("Lalitpur Sub-Metropolitan City, Bagmati Province", ["lalitpur"]),
+            ("Kathmandu Valley", ["kathmandu"]),
+            ("Patan - Lalitpur", ["patan", "lalitpur"]),
+            ("Kalanki / Kathmandu.", ["kalanki", "kathmandu"]),
+            ("Madhyapur Thimi", ["madhyapur thimi"]),
+            ("", []),
+            ("Nepal", []),
+            (None, []),
+            (12, []),
+        ],
+    )
+    def test_parts(self, text, parts):
+        assert sac.place_parts(text) == parts
+
+    @pytest.mark.parametrize(
+        "text, parts",
+        [
+            # No commas: the words are scanned for known places.
+            ("Baneshwor Kathmandu", ["baneshwor kathmandu", "kathmandu"]),
+            ("Kathmandu Baneshwor", ["kathmandu baneshwor", "kathmandu"]),
+            ("Koteshwor Lalitpur", ["koteshwor lalitpur", "lalitpur"]),
+            ("House 12 Madhyapur Thimi Bhaktapur", ["house 12 madhyapur thimi bhaktapur", "madhyapur thimi", "bhaktapur"]),
+            ("Lakeside Pokhara", ["lakeside pokhara", "pokhara"]),
+            # Whole words only.
+            ("Kathmanduville", ["kathmanduville"]),
+            ("Ktm123", ["ktm123"]),
+            # Two regions in one text says nothing: no place is added.
+            ("Kathmandu Pokhara Highway", ["kathmandu pokhara highway"]),
+            ("Pokhara Chitwan Road", ["pokhara chitwan road"]),
+            # A comma part that is already a known place skips the scan.
+            ("Kathmandu Pokhara Highway, Kathmandu", ["kathmandu pokhara highway", "kathmandu"]),
+        ],
+    )
+    def test_words_are_scanned_only_when_no_comma_part_is_a_known_place(self, text, parts):
+        assert sac.place_parts(text) == parts
+
+    def test_a_spaced_address_matches_through_the_valley_rule(self):
+        patient = sac.place_parts("Baneshwor Kathmandu")
+        assert sac.places_match(patient, sac.place_parts("Lalitpur"))
+        assert sac.places_match(patient, sac.place_parts("Kathmandu"))
+        assert not sac.places_match(patient, sac.place_parts("Pokhara"))
+        # The mixed text is ambiguous, so it matches neither side by itself.
+        mixed = sac.place_parts("Kathmandu Pokhara Highway")
+        assert not sac.places_match(mixed, sac.place_parts("Kathmandu"))
+        assert not sac.places_match(mixed, sac.place_parts("Pokhara"))
+
+    def test_the_valley_is_one_region_and_nothing_else_is_invented(self):
+        assert sac.places_match(["bhaktapur"], ["lalitpur"])
+        assert sac.places_match(["baneshwor", "ktm"], ["kathmandu"])
+        assert not sac.places_match(["pokhara"], ["lalitpur"])
+        assert not sac.places_match(["biratnagar"], ["kathmandu"])
+        assert sac.places_match(["pokhara"], ["pokhara"])
+        # A neighbourhood alone is not a place we know.
+        assert not sac.places_match(["baneshwor"], ["kathmandu"])
+
+
+class TestPackageScheduling:
+    """Package visits go through `create_session`, so they get the same rule."""
+
+    SCHEDULE = {
+        "startDate": "2099-07-01",
+        "weekdays": ["Wed"],
+        "time": "10:00",
+        "address": "Kathmandu",
+    }
+
+    @staticmethod
+    def _purchase(**fields):
+        base = dict(
+            id="pp-1", userId="patient-1", status="ACTIVE", weeks=1,
+            sessionsPerWeek=1, sessionsTotal=1, price=1500.0, sessions=[],
+        )
+        return SimpleNamespace(**{**base, **fields})
+
+    async def test_the_flag_reaches_create_session(self, monkeypatch):
+        from datetime import date
+
+        from app.services import package_purchase as pp
+
+        created = AsyncMock(return_value={"id": "s1"})
+        monkeypatch.setattr(pp, "create_session", created)
+        monkeypatch.setattr(pp, "is_eligible_therapist", AsyncMock(return_value=True))
+        monkeypatch.setattr(pp, "open_times", AsyncMock(return_value=["10:00"]))
+        db = SimpleNamespace(packagepurchase=SimpleNamespace(update=AsyncMock()))
+
+        for allow in (False, True):
+            await pp.schedule_visits(
+                db, self._purchase(), therapist_id="t1", start=date(2099, 7, 1),
+                weekdays=["Wed"], time="10:00", address="Kathmandu", landmark=None,
+                health_condition=None, allow_outside_area=allow,
+            )
+            assert created.await_args.args[1]["allowOutsideArea"] is allow
+
+    def test_the_schedule_route_is_a_422_with_the_code(self, patient_client, mock_db, monkeypatch):
+        from app.services import package_purchase as pp
+
+        monkeypatch.setattr(
+            pp, "schedule_visits", AsyncMock(side_effect=ServiceAreaError())
+        )
+        mock_db.packagepurchase.find_unique.return_value = self._purchase()
+
+        response = patient_client.post(
+            "/api/v1/packages/me/purchases/pp-1/schedule", json=self.SCHEDULE
+        )
+
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == {
+            "code": OUTSIDE_AREA_CODE, "message": OUTSIDE_AREA_MESSAGE,
+        }
+
+    def test_the_schedule_route_forwards_allow_outside_area(
+        self, patient_client, mock_db, monkeypatch
+    ):
+        from app.services import package_purchase as pp
+
+        schedule = AsyncMock(side_effect=ServiceAreaError())
+        monkeypatch.setattr(pp, "schedule_visits", schedule)
+        mock_db.packagepurchase.find_unique.return_value = self._purchase()
+
+        patient_client.post(
+            "/api/v1/packages/me/purchases/pp-1/schedule",
+            json={**self.SCHEDULE, "allowOutsideArea": True},
+        )
+
+        assert schedule.await_args.kwargs["allow_outside_area"] is True
 
 
 @pytest.mark.parametrize("model", [TherapistUpdate, TherapistProfileUpdate])

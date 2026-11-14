@@ -24,6 +24,10 @@ class VisitLocation(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     landmark: str | None = Field(default=None, max_length=300)
+    # The patient's answer to OUTSIDE_SERVICE_AREA: send the request anyway. The
+    # booking is then created flagged `outsideServiceArea`; it changes nothing
+    # for a booking the therapist covers.
+    allowOutsideArea: bool = False
 
     @model_validator(mode="after")
     def _point_is_whole_and_in_nepal(self):

@@ -35,7 +35,7 @@ from app import (
 
 from app.models.therapist import TherapistSelfResponse
 from app.models.visit_location import in_nepal
-from app.services.service_area_check import distance_coverage
+from app.services.service_area_check import coverage_decision, linked_area_names
 
 router = APIRouter(prefix="/therapists", tags=["Therapists"])
 
@@ -89,6 +89,9 @@ async def list_therapists(
     gender: str | None = None,
     lat: float | None = Query(default=None, ge=-90, le=90),
     lng: float | None = Query(default=None, ge=-180, le=180),
+    # The patient's own city or area (free text). With it, `covers` also weighs
+    # the therapist's city and admin-linked service areas, as a booking does.
+    patientCity: str | None = Query(default=None, max_length=200),
     pagination: PaginationParams = Depends(pagination_params),
     db: Prisma = Depends(get_db),
 ):
@@ -111,11 +114,24 @@ async def list_therapists(
         **pagination,
     )
     items = [TherapistResponse.model_validate(t) for t in therapists]
-    if lat is not None:
-        # Same distance rule the booking check applies. Nobody is hidden: the
-        # client decides how to show a therapist who does not cover the point.
+    patient_city = (patientCity or "").strip() or None
+    if lat is not None or patient_city is not None:
+        # Same decision the booking check makes (any signal covers). Nobody is
+        # hidden: the client decides how to show a therapist who does not cover
+        # the patient. Admin links are read in one query for the whole page.
+        links = (
+            await linked_area_names(db, [t.id for t in therapists])
+            if patient_city
+            else {}
+        )
         for item, row in zip(items, therapists):
-            covers, distance = distance_coverage(row, lat, lng)
+            covers, distance = coverage_decision(
+                row,
+                [patient_city],
+                lat,
+                lng,
+                linked_areas=links.get(row.id, []),
+            )
             item.covers = covers
             item.distanceKm = round(distance, 1) if distance is not None else None
     return TherapistListResponse(therapists=items, total=total)
