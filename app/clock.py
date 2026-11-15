@@ -51,3 +51,41 @@ def slot_is_past(date_str: str, time: str) -> bool:
     except ValueError:
         return False
     return start < nepal_now()
+
+
+#: How long after a visit's start the therapist may still act before the visit
+#: is read as "no response" (SCRUM-126). The mobile and web clients mirror this
+#: number; change them together.
+NO_RESPONSE_GRACE_MINUTES = 60
+
+
+def _slot_start(row) -> datetime | None:
+    """A session's slot start as naive Nepal wall-clock, from a Prisma row or a
+    dict (date as datetime/date/"YYYY-MM-DD", time as "HH:MM")."""
+    get = row.get if isinstance(row, dict) else lambda k, d=None: getattr(row, k, d)
+    day, time = get("date"), get("time")
+    try:
+        if isinstance(day, str):
+            day = datetime.strptime(day[:10], "%Y-%m-%d")
+        hours, minutes = (int(part) for part in str(time).split(":")[:2])
+        return datetime(day.year, day.month, day.day, hours, minutes)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def is_no_response(row, now: datetime | None = None) -> bool:
+    """Whether a visit has passed with no word from the therapist.
+
+    Derived, never stored: still exactly ``SCHEDULED`` (a therapist who asked to
+    reschedule or decline has answered, a started visit is not scheduled) and
+    the slot start plus the grace is behind us in Nepal time. An unreadable slot
+    is never "no response".
+    """
+    get = row.get if isinstance(row, dict) else lambda k, d=None: getattr(row, k, d)
+    status = get("status")
+    if str(getattr(status, "value", status) or "") != "SCHEDULED":
+        return False
+    start = _slot_start(row)
+    if start is None:
+        return False
+    return (now or nepal_now()) > start + timedelta(minutes=NO_RESPONSE_GRACE_MINUTES)

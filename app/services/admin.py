@@ -2,7 +2,13 @@ from datetime import date, datetime, timedelta, timezone
 
 from prisma import Prisma
 
-from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
+from app.clock import (
+    is_no_response,
+    nepal_midnight_utc,
+    nepal_now,
+    nepal_today,
+    to_nepal,
+)
 from app.media import first_photo_url, thumb_url
 from app.services.phone import phone_columns, set_user_phone
 from app.services.payout_retention import prepare_therapist_deletion
@@ -796,6 +802,7 @@ async def get_admin_bookings(
             "paymentMethod": payment.get("method", ""),
             "rawStatus": s.status,
             "outsideServiceArea": bool(getattr(s, "outsideServiceArea", False)),
+            "noResponse": is_no_response(s),
         })
 
     if needs_post_sort:

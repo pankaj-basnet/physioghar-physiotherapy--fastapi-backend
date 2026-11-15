@@ -65,6 +65,9 @@ class SessionResponse(BaseModel):
     # True when the patient booked a therapist who does not cover their area
     # (they confirmed `allowOutsideArea`); the therapist can decline.
     outsideServiceArea: bool = False
+    # Derived, not stored: still SCHEDULED an hour after its start with no word
+    # from the therapist (SCRUM-126). The status itself is left as it is.
+    noResponse: bool = False
     fee: float
     notes: str | None = None
     healthCondition: str | None = None
