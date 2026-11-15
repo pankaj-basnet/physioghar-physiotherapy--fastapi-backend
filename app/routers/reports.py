@@ -1,5 +1,7 @@
 import uuid
 from pathlib import Path
+from typing import Literal
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -8,6 +10,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Request,
     UploadFile,
     status,
 )
@@ -30,11 +33,23 @@ from app import (
     settings,
     update_report,
 )
+from app.models.report import ReportTherapist
+from app.services.report import (
+    NOTE,
+    PROGRESS_CARD,
+    get_session_reports,
+    session_report_payload,
+)
 from app.upload_utils import validate_upload_file, write_upload_file
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
 REPORTS_ROOT = Path(settings.upload_dir).resolve() / "Reports"
+
+MAX_NOTES_LENGTH = 500
+CARD_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
+NOTE_TITLE = "Session notes"
+CARD_TITLE = "Progress card"
 
 
 def _sanitize_id(value: str) -> str:
@@ -146,6 +161,215 @@ async def create_new_report(
     return ReportResponse.model_validate(report)
 
 
+# ── progress card and notes for one completed session ──
+
+
+def _report_response(report) -> ReportResponse:
+    """A report with the therapist who filed it, when the relation is loaded."""
+    response = ReportResponse.model_validate(report)
+    therapist = getattr(report, "therapist", None)
+    if therapist is not None:
+        response.therapist = ReportTherapist.model_validate(therapist)
+    return response
+
+
+async def _own_session(db: Prisma, current_user, session_id: str):
+    """The session and therapist, when it is this therapist's own visit."""
+    if current_user.role != Role.THERAPIST:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the therapist of a visit can use its notes and progress card",
+        )
+    therapist = await db.therapist.find_unique(where={"userId": current_user.id})
+    session = await db.session.find_unique(where={"id": session_id})
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if therapist is None or session.therapistId != therapist.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This visit belongs to another therapist",
+        )
+    return session, therapist
+
+
+def _validate_card(card: UploadFile, content: bytes) -> tuple[str, str]:
+    """``(extension, display name)`` of an acceptable progress card, or 400/413."""
+    original = Path(card.filename or "card").name
+    if Path(original).suffix.lower() not in CARD_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload a JPG, PNG or PDF file",
+        )
+    ext, _ = validate_upload_file(original, content)
+    return ext, original[:255]
+
+
+def _delete_report_file(url: str | None) -> None:
+    """Remove the file a stored report URL points at. Best effort."""
+    if not url:
+        return
+    parts = url.split("?", 1)[0].strip("/").split("/")
+    if len(parts) < 2:
+        return
+    try:
+        path = (REPORTS_ROOT / parts[-2] / parts[-1]).resolve()
+        if path.is_relative_to(REPORTS_ROOT.resolve()) and path.is_file():
+            path.unlink()
+    except OSError:
+        pass
+
+
+@router.get("/session/{session_id}")
+async def get_session_report(
+    session_id: str,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """The notes and progress card of one of the therapist's own visits, for the
+    edit screen. Empty values when nothing is saved yet."""
+    await _own_session(db, current_user, session_id)
+    note, card = await get_session_reports(db, session_id)
+    return session_report_payload(session_id, note, card)
+
+
+@router.put("/session/{session_id}")
+async def save_session_report(
+    session_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    notes: str | None = Form(default=None, max_length=MAX_NOTES_LENGTH),
+    share: bool = Form(default=True),
+    card: UploadFile | None = File(default=None),
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """Save the session notes and/or progress card of a completed visit.
+
+    One ``NOTE`` and one ``PROGRESS_CARD`` report per session: saving again
+    overwrites. ``notes`` left out keeps the saved notes and a blank ``notes``
+    removes them; ``card`` left out keeps the saved card. ``share`` decides
+    whether the patient sees both. The patient is told only when something
+    shared is new or changed, not when ``share`` is merely switched.
+    """
+    session, therapist = await _own_session(db, current_user, session_id)
+    if session.status != "COMPLETED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Notes and a progress card can be added once the visit is completed",
+        )
+
+    card_bytes: bytes | None = None
+    card_ext = card_name = ""
+    if card is not None and (card.filename or "") != "":
+        card_bytes = await card.read()
+        card_ext, card_name = _validate_card(card, card_bytes)
+
+    note_row, card_row = await get_session_reports(db, session_id)
+
+    # An empty form field reads as "not sent" to FastAPI, but an empty notes box
+    # is how the app asks for the notes to be removed.
+    notes_sent = "notes" in await request.form()
+    new_notes = (notes or "").strip() if notes_sent else None
+    final_notes = (note_row.content if note_row else "") if new_notes is None else new_notes
+    if not final_notes and card_row is None and card_bytes is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Add notes or a progress card to save",
+        )
+
+    base = {
+        "patientId": session.patientId,
+        "therapistId": therapist.id,
+        "sessionId": session_id,
+    }
+
+    # ── notes ──
+    notes_changed = False
+    if final_notes:
+        notes_changed = note_row is None or note_row.content != final_notes
+        if note_row is None:
+            note_row = await db.report.create(
+                data={
+                    **base,
+                    "kind": NOTE,
+                    "title": NOTE_TITLE,
+                    "content": final_notes,
+                    "sharedWithPatient": share,
+                }
+            )
+        elif notes_changed or note_row.sharedWithPatient != share:
+            note_row = await db.report.update(
+                where={"id": note_row.id},
+                data={"content": final_notes, "sharedWithPatient": share},
+            )
+    elif note_row is not None:
+        await db.report.delete(where={"id": note_row.id})
+        note_row = None
+
+    if new_notes is not None and (notes_changed or not final_notes):
+        # Keep the visit's own notes in step. A cleared note only clears the
+        # visit's when there is something there to clear.
+        if final_notes:
+            await db.session.update(
+                where={"id": session_id}, data={"notes": final_notes}
+            )
+        elif getattr(session, "notes", None):
+            await db.session.update(where={"id": session_id}, data={"notes": None})
+
+    # ── progress card ──
+    card_changed = card_bytes is not None
+    old_card_url = None
+    if card_bytes is not None:
+        patient_dir = REPORTS_ROOT / _sanitize_id(session.patientId)
+        filename = f"{uuid.uuid4().hex}{card_ext}"
+        write_upload_file(patient_dir / filename, card_bytes)
+        url = (
+            f"/api/v1/uploads/{session.patientId}/{filename}"
+            f"?name={quote(card_name)}&size={len(card_bytes)}"
+        )
+        file_data = {
+            "fileUrl": url,
+            "fileName": card_name,
+            "fileSize": len(card_bytes),
+            "sharedWithPatient": share,
+        }
+        if card_row is None:
+            card_row = await db.report.create(
+                data={
+                    **base,
+                    "kind": PROGRESS_CARD,
+                    "title": CARD_TITLE,
+                    "content": "",
+                    **file_data,
+                }
+            )
+        else:
+            old_card_url = card_row.fileUrl
+            card_row = await db.report.update(
+                where={"id": card_row.id}, data=file_data
+            )
+    elif card_row is not None and card_row.sharedWithPatient != share:
+        card_row = await db.report.update(
+            where={"id": card_row.id}, data={"sharedWithPatient": share}
+        )
+
+    if old_card_url and old_card_url != card_row.fileUrl:
+        _delete_report_file(old_card_url)
+
+    if share and (card_changed or notes_changed):
+        announced = card_row if card_changed else note_row
+        background_tasks.add_task(
+            notify_report_uploaded,
+            db,
+            announced.id,
+            patient_user_id=session.patientId,
+            title=CARD_TITLE if card_changed else NOTE_TITLE,
+            therapist_name=getattr(therapist, "name", "") or "",
+        )
+
+    return session_report_payload(session_id, note_row, card_row)
+
+
 # ── list reports ──
 
 
@@ -165,8 +389,12 @@ async def list_reports(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="patient_id is required for therapists and admins",
             )
-    reports, _ = await get_reports_for_patient(db, pid, **pagination)
-    return [ReportResponse.model_validate(r) for r in reports]
+    # A patient only sees what the therapist chose to share; a therapist or
+    # admin reading the record sees every row.
+    reports, _ = await get_reports_for_patient(
+        db, pid, **pagination, shared_only=current_user.role == Role.PATIENT
+    )
+    return [_report_response(r) for r in reports]
 
 
 # ── list reports for therapist (all their patients) ──
@@ -174,6 +402,8 @@ async def list_reports(
 
 @router.get("/therapist")
 async def list_therapist_reports(
+    patientId: str | None = None,
+    kind: Literal["PROGRESS_CARD", "NOTE", "FILE"] | None = None,
     pagination: PaginationParams = Depends(pagination_params),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
@@ -182,7 +412,7 @@ async def list_therapist_reports(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
 
     reports, total = await get_reports_for_therapist(
-        db, current_user.id, **pagination
+        db, current_user.id, **pagination, patient_id=patientId, kind=kind
     )
 
     def _report_to_dict(r):
@@ -193,9 +423,13 @@ async def list_therapist_reports(
             "title": r.title,
             "content": r.content or "",
             "fileUrl": r.fileUrl,
+            "kind": r.kind,
+            "sharedWithPatient": r.sharedWithPatient,
+            "fileName": r.fileName,
+            "fileSize": r.fileSize,
             "patient": r.patient.name if r.patient else "Unknown",
             "files": [u.strip() for u in r.fileUrl.split(",") if u.strip()] if r.fileUrl else [],
-            "date": r.createdAt.strftime("%-d %b"),
+            "date": f"{r.createdAt.day} {r.createdAt.strftime('%b')}",
             "createdAt": r.createdAt.isoformat(),
             "updatedAt": r.updatedAt.isoformat(),
         }
@@ -216,7 +450,9 @@ async def get_report_by_id(
     db: Prisma = Depends(get_db),
 ):
     report = await get_or_404(db, "report", report_id)
-    if current_user.role == Role.PATIENT and report.patientId != current_user.id:
+    if current_user.role == Role.PATIENT and (
+        report.patientId != current_user.id or not report.sharedWithPatient
+    ):
         raise HTTPException(status_code=404, detail="Report not found")
     if current_user.role == Role.THERAPIST:
         therapist = await db.therapist.find_unique(where={"userId": current_user.id})

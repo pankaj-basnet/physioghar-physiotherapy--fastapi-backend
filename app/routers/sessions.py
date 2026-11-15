@@ -38,6 +38,7 @@ from app import (
 )
 
 from app.clock import is_no_response, nepal_now
+from app.services.report import attach_report_flags
 from app.services.service_area_check import ServiceAreaError, outside_area_detail
 from app.services.session import (
     NO_RESPONSE,
@@ -452,6 +453,7 @@ async def list_sessions(
         sessions, total = await get_sessions_for_therapist(
             db, therapist.id, **pagination, **range_kwargs
         )
+        await attach_report_flags(db, sessions)
     elif current_user.role == Role.ADMIN:
         sessions, total = await get_all_sessions(db, **pagination)
     else:

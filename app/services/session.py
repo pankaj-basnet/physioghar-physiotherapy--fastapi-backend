@@ -49,6 +49,9 @@ def _enrich_session(s, payment=None):
         d["outsideServiceArea"] = bool(d.get("outsideServiceArea", False))
         # Derived for every role from the row's own status and slot (SCRUM-126).
         d["noResponse"] = is_no_response(d)
+        # Filled by the therapist's list (`attach_report_flags`), false elsewhere.
+        d["hasNotes"] = False
+        d["hasProgressCard"] = False
         # Someone booked for without being saved as a family member reads the
         # same way everywhere a session says who it is for.
         d["familyMemberName"] = (
