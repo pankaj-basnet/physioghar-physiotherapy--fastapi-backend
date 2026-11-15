@@ -4,7 +4,7 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
 from app.media import first_photo_url, thumb_url
-from app.clock import nepal_now, slot_is_past
+from app.clock import is_no_response, nepal_now, slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
 from app.services.service_area_check import ensure_in_service_area
 
@@ -47,6 +47,8 @@ def _enrich_session(s, payment=None):
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         # Old rows and bare mocks have no flag: that reads as "in the area".
         d["outsideServiceArea"] = bool(d.get("outsideServiceArea", False))
+        # Derived for every role from the row's own status and slot (SCRUM-126).
+        d["noResponse"] = is_no_response(d)
         # Someone booked for without being saved as a family member reads the
         # same way everywhere a session says who it is for.
         d["familyMemberName"] = (
@@ -831,6 +833,15 @@ RESCHEDULE_TOO_LATE_MESSAGE = (
 )
 
 
+#: A visit the therapist never answered is a support case, not a self-service
+#: one: the patient can no longer cancel or move it (SCRUM-126).
+NO_RESPONSE = "NO_RESPONSE"
+NO_RESPONSE_MESSAGE = (
+    "This appointment has passed with no response from your therapist, so it "
+    "cannot be cancelled. Please contact support."
+)
+
+
 def _inside_reschedule_cutoff(session) -> bool:
     """Whether the session's *current* slot starts in under the cutoff, or has
     started. Slots are Nepal wall-clock, so compare with Nepal's now."""
@@ -857,6 +868,8 @@ async def reschedule_session(
         return None, "Not authorized"
     if session.status != "SCHEDULED":
         return None, "Only scheduled sessions can be rescheduled"
+    if is_no_response(session):
+        return None, NO_RESPONSE
     if _inside_reschedule_cutoff(session):
         return None, RESCHEDULE_TOO_LATE
 

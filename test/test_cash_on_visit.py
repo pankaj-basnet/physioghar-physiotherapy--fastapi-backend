@@ -161,7 +161,9 @@ class TestThroughTheSessionEndpoint:
     def test_cancelling_an_unpaid_booking_cancels_its_payment(
         self, patient_client, mock_db
     ):
-        mock_db.session.find_unique.return_value = MOCK_SESSION
+        mock_db.session.find_unique.return_value = SimpleNamespace(
+            **{**vars(MOCK_SESSION), "date": datetime(2099, 7, 1)}
+        )
         mock_db.session.update.return_value = SimpleNamespace(
             **{**vars(MOCK_SESSION), "status": "CANCELLED"}
         )

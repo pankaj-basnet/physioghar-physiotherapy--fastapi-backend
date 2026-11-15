@@ -5,6 +5,7 @@ fixed.
 """
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -26,7 +27,11 @@ BOOKING = {
 
 
 def _session(**over):
-    return SimpleNamespace(**{**vars(MOCK_SESSION), **over})
+    # An upcoming visit by default: MOCK_SESSION's own 2024 date would read as
+    # one that passed with no response (SCRUM-126).
+    return SimpleNamespace(
+        **{**vars(MOCK_SESSION), "date": datetime(2099, 7, 1), **over}
+    )
 
 
 class TestStatusPermissions:
