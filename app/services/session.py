@@ -47,6 +47,9 @@ def _enrich_session(s, payment=None):
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         # Old rows and bare mocks have no flag: that reads as "in the area".
         d["outsideServiceArea"] = bool(d.get("outsideServiceArea", False))
+        # Filled by the therapist's list (`attach_report_flags`), false elsewhere.
+        d["hasNotes"] = False
+        d["hasProgressCard"] = False
         # Someone booked for without being saved as a family member reads the
         # same way everywhere a session says who it is for.
         d["familyMemberName"] = (

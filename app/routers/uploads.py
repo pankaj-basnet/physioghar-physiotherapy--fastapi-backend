@@ -277,6 +277,24 @@ async def _therapist_may_view_patient_reports(
     return booked > 0
 
 
+async def _report_is_shared_with_patient(
+    db: Prisma, patient_id: str, filename: str
+) -> bool:
+    """Whether a report file belongs to a report its patient is allowed to see.
+
+    A therapist can keep a progress card or note private, and the file stays
+    reachable by its URL otherwise. No matching report fails closed.
+    """
+    report = await db.report.find_first(
+        where={
+            "patientId": patient_id,
+            "sharedWithPatient": True,
+            "fileUrl": {"contains": f"/api/v1/uploads/{patient_id}/{filename}"},
+        }
+    )
+    return report is not None
+
+
 @router.get("/{patient_id}/{filename}")
 async def serve_file(
     patient_id: str,
@@ -300,6 +318,11 @@ async def serve_file(
 
     if user.role == Role.PATIENT and user.id != patient_id:
         raise HTTPException(status_code=403, detail="Access denied")
+    if user.role == Role.PATIENT and not await _report_is_shared_with_patient(
+        db, patient_id, filename
+    ):
+        # Not "forbidden": for the patient a private report does not exist.
+        raise HTTPException(status_code=404, detail="File not found")
     if user.role == Role.THERAPIST and not await _therapist_may_view_patient_reports(
         db, user, patient_id
     ):

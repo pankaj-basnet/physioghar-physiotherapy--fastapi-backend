@@ -256,6 +256,17 @@ async def get_my_patients(
         include={"patientProfile": True},
     )
 
+    # How many reports this therapist filed for each patient on the page.
+    filed = await db.report.find_many(
+        where={
+            "therapistId": therapist.id,
+            "patientId": {"in": [u.id for u in users]},
+        }
+    )
+    report_counts: dict[str, int] = {}
+    for r in filed:
+        report_counts[r.patientId] = report_counts.get(r.patientId, 0) + 1
+
     result = []
     for u in users:
         meta = patient_map.get(u.id, {})
@@ -275,6 +286,7 @@ async def get_my_patients(
             "sessions": meta.get("sessions", 0),
             "last": last_val,
             "notes": meta.get("notes", ""),
+            "reportCount": report_counts.get(u.id, 0),
             # These are the therapist's own patients -- the same people whose
             # name and number are in this response -- so their photo is too,
             # once there is a real booking behind it.
