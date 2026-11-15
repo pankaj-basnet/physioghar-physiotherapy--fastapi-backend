@@ -415,6 +415,13 @@ model Report {
   title       String
   content     String
   fileUrl     String?
+  /// PROGRESS_CARD, NOTE or FILE. Rows from before the progress cards are FILE.
+  /// A session has at most one PROGRESS_CARD and one NOTE (PUT /reports/session/{id}).
+  kind        String    @default("FILE")
+  /// A patient only sees (and can only download) reports that are shared.
+  sharedWithPatient Boolean @default(true)
+  fileName    String?
+  fileSize    Int?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

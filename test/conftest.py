@@ -217,6 +217,10 @@ MOCK_REPORT = SimpleNamespace(
     title="Test Report",
     content="Report content",
     fileUrl=None,
+    kind="FILE",
+    sharedWithPatient=True,
+    fileName=None,
+    fileSize=None,
     createdAt=NOW,
     updatedAt=NOW,
 )

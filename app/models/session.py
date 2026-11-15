@@ -68,6 +68,11 @@ class SessionResponse(BaseModel):
     fee: float
     notes: str | None = None
     healthCondition: str | None = None
+    # Whether the therapist filed session notes / a progress card for this
+    # visit (see PUT /reports/session/{id}). Only filled on the therapist's own
+    # session list; false everywhere else.
+    hasNotes: bool = False
+    hasProgressCard: bool = False
     # Links to the file through the prescription route, which does its own
     # access check; the link alone grants nothing.
     prescriptionUrl: str | None = None
