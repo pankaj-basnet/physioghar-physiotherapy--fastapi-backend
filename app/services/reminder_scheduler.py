@@ -18,7 +18,7 @@ from prisma import Prisma
 
 from app.config import settings
 from app.database import db
-from app.services.reminders import run_reminder_pass
+from app.services.reminders import run_completion_reminder_pass, run_reminder_pass
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,14 @@ async def reminder_loop(
                 logger.info("visit reminders sent", extra={"count": sent})
         except Exception:
             logger.exception("reminder pass failed")
+        # The therapist's "did this visit happen?" nudge (SCRUM-130) has its own
+        # try, so neither pass can take the other down.
+        try:
+            nudged = await run_completion_reminder_pass(database)
+            if nudged:
+                logger.info("completion reminders sent", extra={"count": nudged})
+        except Exception:
+            logger.exception("completion reminder pass failed")
         await sleep(INTERVAL_SECONDS)
 
 
