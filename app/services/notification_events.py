@@ -61,6 +61,8 @@ class NotificationType(StrEnum):
     SESSION_STARTED = "SESSION_STARTED"
     SESSION_COMPLETED = "SESSION_COMPLETED"
     SESSION_RATE_REQUEST = "SESSION_RATE_REQUEST"
+    SESSION_CONFIRM_REQUEST = "SESSION_CONFIRM_REQUEST"
+    SESSION_CONFIRMED = "SESSION_CONFIRMED"
 
     # -- Money --
     PAYMENT_RECEIVED = "PAYMENT_RECEIVED"
@@ -93,6 +95,7 @@ class NotificationType(StrEnum):
     # -- Reminders --
     SESSION_REMINDER_24H = "SESSION_REMINDER_24H"
     SESSION_REMINDER_1H = "SESSION_REMINDER_1H"
+    SESSION_COMPLETE_REMINDER = "SESSION_COMPLETE_REMINDER"
 
 
 class RefType(StrEnum):
@@ -143,6 +146,8 @@ _BOOKINGS = (
     NotificationType.SESSION_STARTED,
     NotificationType.SESSION_COMPLETED,
     NotificationType.SESSION_RATE_REQUEST,
+    NotificationType.SESSION_CONFIRM_REQUEST,
+    NotificationType.SESSION_CONFIRMED,
 )
 _PAYMENTS = (
     NotificationType.PAYMENT_RECEIVED,
@@ -173,6 +178,7 @@ _REWARDS = (
 _REMINDERS = (
     NotificationType.SESSION_REMINDER_24H,
     NotificationType.SESSION_REMINDER_1H,
+    NotificationType.SESSION_COMPLETE_REMINDER,
 )
 
 # Every NotificationType has exactly one category; a test enforces it, so a new
@@ -756,22 +762,49 @@ async def notify_session_completed(db: Prisma, session_id: str) -> None:
     )
 
     if await _session_is_ratable(db, ctx, session_id):
-        await _announce(
-            db,
-            ctx.patient_user_id,
-            type=NotificationType.SESSION_RATE_REQUEST,
-            audience=Audience.PATIENT,
-            values=ctx.values,
-            ref_type=RefType.SESSION,
-            ref_id=session_id,
-        )
+        patient_type = NotificationType.SESSION_RATE_REQUEST
+    else:
+        patient_type = NotificationType.SESSION_COMPLETED
+    await _announce(
+        db,
+        ctx.patient_user_id,
+        type=patient_type,
+        audience=Audience.PATIENT,
+        values=ctx.values,
+        ref_type=RefType.SESSION,
+        ref_id=session_id,
+    )
+
+    # The patient is also asked whether the visit really happened; their
+    # answer is what releases the therapist's payment early (SCRUM-130). A
+    # separate row with its own tap target, written last so it sits on top of
+    # the feed.
+    await _announce(
+        db,
+        ctx.patient_user_id,
+        type=NotificationType.SESSION_CONFIRM_REQUEST,
+        audience=Audience.PATIENT,
+        values=ctx.values,
+        ref_type=RefType.SESSION,
+        ref_id=session_id,
+    )
+
+
+async def notify_session_confirmed(db: Prisma, session_id: str) -> None:
+    """The patient confirmed the visit; only the therapist hears it.
+
+    `notify_once` keys on the session, so a second tap (the endpoint is
+    idempotent) cannot announce it twice.
+    """
+    ctx = await _session_context(db, session_id)
+    if not ctx:
         return
 
     await _announce(
         db,
-        ctx.patient_user_id,
-        type=NotificationType.SESSION_COMPLETED,
-        audience=Audience.PATIENT,
+        ctx.therapist_user_id,
+        type=NotificationType.SESSION_CONFIRMED,
+        audience=Audience.THERAPIST,
         values=ctx.values,
         ref_type=RefType.SESSION,
         ref_id=session_id,
@@ -843,6 +876,28 @@ async def notify_session_reminder(
             ref_id=session_id,
             once=False,
         )
+
+
+async def notify_complete_reminder(db: Prisma, session_id: str) -> None:
+    """Nudge the therapist about a visit that was never marked done.
+
+    Therapist only. Not `notify_once`: the caller (`reminders.py`) has already
+    claimed this reminder for the session, which is the once-only guard.
+    """
+    ctx = await _session_context(db, session_id)
+    if not ctx:
+        return
+
+    await _announce(
+        db,
+        ctx.therapist_user_id,
+        type=NotificationType.SESSION_COMPLETE_REMINDER,
+        audience=Audience.THERAPIST,
+        values=ctx.values,
+        ref_type=RefType.SESSION,
+        ref_id=session_id,
+        once=False,
+    )
 
 
 # ── Money ──────────────────────────────────────────────────────────────────

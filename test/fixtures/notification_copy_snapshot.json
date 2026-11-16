@@ -309,6 +309,14 @@
       "body": "How was your session with Dr. Therapist? Tap to rate.",
       "refType": "SESSION",
       "refId": "session-1"
+    },
+    {
+      "type": "SESSION_CONFIRM_REQUEST",
+      "recipientRole": "PATIENT",
+      "title": "Did your visit happen?",
+      "body": "Did your visit with Dr. Therapist happen? Tap to confirm.",
+      "refType": "SESSION",
+      "refId": "session-1"
     }
   ],
   "completed_already_reviewed": [
@@ -325,6 +333,34 @@
       "recipientRole": "PATIENT",
       "title": "Session completed",
       "body": "Your Sat, 15 Jun at 09:00 session with Dr. Therapist is complete. Take care and rest well.",
+      "refType": "SESSION",
+      "refId": "session-1"
+    },
+    {
+      "type": "SESSION_CONFIRM_REQUEST",
+      "recipientRole": "PATIENT",
+      "title": "Did your visit happen?",
+      "body": "Did your visit with Dr. Therapist happen? Tap to confirm.",
+      "refType": "SESSION",
+      "refId": "session-1"
+    }
+  ],
+  "confirmed_by_patient": [
+    {
+      "type": "SESSION_CONFIRMED",
+      "recipientRole": "THERAPIST",
+      "title": "Visit confirmed",
+      "body": "Test Patient confirmed your visit. Your payment is released.",
+      "refType": "SESSION",
+      "refId": "session-1"
+    }
+  ],
+  "complete_reminder": [
+    {
+      "type": "SESSION_COMPLETE_REMINDER",
+      "recipientRole": "THERAPIST",
+      "title": "Did your visit happen?",
+      "body": "Did your visit with Test Patient happen? Start it or mark it completed, otherwise the patient sees it as no response.",
       "refType": "SESSION",
       "refId": "session-1"
     }
