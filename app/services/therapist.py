@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 from prisma import Prisma
 
-from app.clock import nepal_now
+from app.clock import is_no_response, nepal_now
 
 from app.media import first_photo_url, thumb_url
 from app.services.payout_retention import prepare_therapist_deletion
@@ -259,6 +259,7 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
                 "longitude": getattr(s, "longitude", None),
                 "landmark": getattr(s, "landmark", None),
                 "outsideServiceArea": bool(getattr(s, "outsideServiceArea", False)),
+                "noResponse": is_no_response(s),
                 "type": s.type,
                 # Display label; the raw code below drives the timer UI.
                 "status": (

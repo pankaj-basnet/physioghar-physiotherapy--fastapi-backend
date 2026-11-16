@@ -1,5 +1,6 @@
 from datetime import datetime
-from pydantic import BaseModel, Field
+
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 
 class ReportCreate(BaseModel):
@@ -17,6 +18,25 @@ class ReportUpdate(BaseModel):
     fileUrl: str | None = Field(default=None, max_length=4000)
 
 
+class ReportTherapist(BaseModel):
+    """Who filed a report, as the patient reads it on the card viewer."""
+
+    name: str = ""
+    # `Therapist.licenseNumber`; null when the therapist has none on file.
+    nmcNumber: str | None = Field(
+        default=None, validation_alias=AliasChoices("nmcNumber", "licenseNumber")
+    )
+
+    @field_validator("nmcNumber")
+    @classmethod
+    def _blank_is_none(cls, value):
+        value = (value or "").strip()
+        return value or None
+
+    class Config:
+        from_attributes = True
+
+
 class ReportResponse(BaseModel):
     id: str
     patientId: str
@@ -25,6 +45,13 @@ class ReportResponse(BaseModel):
     title: str
     content: str
     fileUrl: str | None = None
+    # PROGRESS_CARD, NOTE or FILE (a report filed before progress cards).
+    kind: str = "FILE"
+    sharedWithPatient: bool = True
+    fileName: str | None = None
+    fileSize: int | None = None
+    # Filled by the list endpoints, which load the relation; null elsewhere.
+    therapist: ReportTherapist | None = None
     createdAt: datetime
     updatedAt: datetime
 

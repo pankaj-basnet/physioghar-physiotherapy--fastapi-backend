@@ -218,9 +218,15 @@ class TestGetSession:
         assert response.status_code == 404
 
 
+def _upcoming():
+    """MOCK_SESSION as a live booking: its own date is in 2024, which the real
+    clock now reads as a visit long past with no response (SCRUM-126)."""
+    return SimpleNamespace(**{**vars(MOCK_SESSION), "date": datetime(2099, 7, 1)})
+
+
 class TestUpdateSession:
     def test_update_by_patient(self, patient_client, mock_db):
-        mock_db.session.find_unique.return_value = MOCK_SESSION
+        mock_db.session.find_unique.return_value = _upcoming()
         mock_db.session.update.return_value = MOCK_SESSION
 
         response = patient_client.put(
@@ -269,7 +275,7 @@ class TestUpdateSession:
         ones that must reach the admin notification.
         """
         # The lookup carries no relations (the bug's trigger) ...
-        mock_db.session.find_unique.return_value = MOCK_SESSION
+        mock_db.session.find_unique.return_value = _upcoming()
         # ... but the update returns the fully-enriched row.
         fields = vars(MOCK_SESSION).copy()
         fields.update(
@@ -434,7 +440,7 @@ class TestResolveRequest:
 
 class TestDeleteSession:
     def test_delete_by_patient(self, patient_client, mock_db):
-        mock_db.session.find_unique.return_value = MOCK_SESSION
+        mock_db.session.find_unique.return_value = _upcoming()
 
         response = patient_client.delete("/api/v1/sessions/session-1")
 
@@ -641,6 +647,350 @@ class TestRescheduleCutoff:
 
         response = patient_client.put(
             "/api/v1/sessions/session-1", json={"status": "RESCHEDULE_REQUESTED"}
+        )
+
+        assert response.status_code == 200
+
+
+class TestNoResponse:
+    """A visit still SCHEDULED an hour after its start has had no answer from
+    the therapist (SCRUM-126): derived flag on every response, and the patient
+    can no longer cancel or move it themselves."""
+
+    SLOT = datetime(2099, 7, 1)  # slot: 2099-07-01 10:00
+    MESSAGE = (
+        "This appointment has passed with no response from your therapist, so "
+        "it cannot be cancelled. Please contact support."
+    )
+    #: Past the one-hour grace / still inside it.
+    AFTER_GRACE = (2099, 7, 1, 11, 1)
+    INSIDE_GRACE = (2099, 7, 1, 10, 30)
+
+    def _freeze(self, monkeypatch, *now):
+        for target in ("app.clock.nepal_now", "app.services.session.nepal_now"):
+            monkeypatch.setattr(target, lambda: datetime(*now))
+
+    def _row(self, status="SCHEDULED", **over):
+        return SimpleNamespace(
+            **{
+                **vars(MOCK_SESSION),
+                "status": status,
+                "date": self.SLOT,
+                "therapist": MOCK_THERAPIST_PROFILE,
+                "patient": MOCK_PATIENT,
+                **over,
+            }
+        )
+
+    # -- the rule -------------------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "now,expected",
+        [
+            ((2099, 7, 1, 9, 0), False),  # before the slot
+            ((2099, 7, 1, 10, 0), False),  # exactly at start
+            ((2099, 7, 1, 10, 59), False),  # start + 59 min
+            ((2099, 7, 1, 11, 0), False),  # start + 60 min
+            ((2099, 7, 1, 11, 1), True),  # start + 61 min
+            ((2099, 7, 2, 10, 0), True),  # a day later
+        ],
+    )
+    def test_the_grace_is_sixty_minutes_from_the_start(self, now, expected):
+        from app.clock import is_no_response
+
+        assert is_no_response(self._row(), datetime(*now)) is expected
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            "IN_PROGRESS",
+            "COMPLETED",
+            "CANCELLED",
+            "PENDING_HOLD",
+            "RESCHEDULE_REQUESTED",
+            "DECLINE_REQUESTED",
+        ],
+    )
+    def test_only_a_scheduled_visit_can_be_no_response(self, status):
+        from app.clock import is_no_response
+
+        assert is_no_response(self._row(status), datetime(2099, 7, 3)) is False
+
+    def test_it_reads_a_dict_a_string_date_and_a_bad_slot(self):
+        from app.clock import is_no_response
+
+        late = datetime(2099, 7, 2)
+        assert is_no_response({"status": "SCHEDULED", "date": self.SLOT, "time": "10:00"}, late)
+        assert is_no_response({"status": "SCHEDULED", "date": "2099-07-01", "time": "10:00"}, late)
+        assert not is_no_response({"status": "SCHEDULED", "date": self.SLOT, "time": "soon"}, late)
+        assert not is_no_response({"status": "SCHEDULED", "date": None, "time": "10:00"}, late)
+
+    def test_it_follows_nepal_time_not_the_servers(self, monkeypatch):
+        from datetime import timezone
+
+        from app.clock import NEPAL, is_no_response
+        import app.clock as clock
+
+        class FakeDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                # 04:50 UTC is 10:35 in Kathmandu on the slot day: inside grace.
+                return datetime(2099, 7, 1, 4, 50, tzinfo=timezone.utc).astimezone(tz)
+
+        monkeypatch.setattr(clock, "datetime", FakeDateTime)
+        assert is_no_response(self._row()) is False
+        assert NEPAL.utcoffset(None).total_seconds() == 5 * 3600 + 45 * 60
+
+    # -- the flag on every response ----------------------------------------------
+
+    def test_detail_carries_the_flag(self, patient_client, mock_db, monkeypatch):
+        mock_db.session.find_unique.return_value = self._row()
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+        assert patient_client.get("/api/v1/sessions/session-1").json()["noResponse"] is True
+
+        mock_db.session.find_unique.return_value = self._row()
+        self._freeze(monkeypatch, *self.INSIDE_GRACE)
+        assert patient_client.get("/api/v1/sessions/session-1").json()["noResponse"] is False
+
+    def test_status_is_left_as_it_was(self, patient_client, mock_db, monkeypatch):
+        mock_db.session.find_unique.return_value = self._row()
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+        body = patient_client.get("/api/v1/sessions/session-1").json()
+        assert body["status"] == "SCHEDULED" and body["noResponse"] is True
+
+    def test_every_list_carries_the_flag(
+        self, patient_client, therapist_client, admin_client, mock_db, monkeypatch
+    ):
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.count.return_value = 2
+        for client in (patient_client, therapist_client, admin_client):
+            mock_db.session.find_many.return_value = [
+                self._row(),
+                self._row("COMPLETED", id="session-2"),
+            ]
+            rows = client.get("/api/v1/sessions").json()["sessions"]
+            assert [r["noResponse"] for r in rows] == [True, False]
+
+    def test_the_created_booking_carries_it_false(self, patient_client, mock_db, monkeypatch):
+        self._freeze(monkeypatch, 2099, 6, 1)
+        mock_db.session.count.return_value = 0
+        mock_db.session.create.return_value = self._row()
+        response = patient_client.post("/api/v1/sessions", json=SESSION_CREATE_DATA)
+        assert response.status_code == 201, response.text
+        assert response.json()["noResponse"] is False
+
+    def test_the_payment_response_carries_it(self, patient_client, mock_db, monkeypatch):
+        from .test_cash_on_visit import BOOKING, _payment
+
+        self._freeze(monkeypatch, 2099, 6, 1)
+        mock_db.familymember.find_unique.return_value = None
+        mock_db.session.count.return_value = 0
+        mock_db.session.find_many.return_value = []
+        mock_db.session.create.return_value = self._row()
+        mock_db.payment.create.side_effect = lambda data: _payment(
+            status=data["status"], method=data["method"]
+        )
+        mock_db.payment.find_unique.return_value = _payment()
+        response = patient_client.post(
+            "/api/v1/payments/process", json={**BOOKING, "paymentMethod": "CASH"}
+        )
+        assert response.status_code in (200, 201), response.text
+        assert response.json()["session"]["noResponse"] is False
+
+    def test_the_payment_session_model_carries_it(self, monkeypatch):
+        from app.models.payment import SessionPaymentResponse
+        from app.services.session import _enrich_session
+
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+        model = SessionPaymentResponse.model_validate(_enrich_session(self._row()))
+        assert model.noResponse is True
+        self._freeze(monkeypatch, *self.INSIDE_GRACE)
+        model = SessionPaymentResponse.model_validate(_enrich_session(self._row()))
+        assert model.noResponse is False
+
+    def test_admin_bookings_carry_it(self, admin_client, mock_db, monkeypatch):
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+        keys = ("id", "patientId", "therapistId", "date", "time", "type", "status",
+                "address", "fee", "notes", "createdAt", "updatedAt")
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(
+                **{
+                    **{k: getattr(self._row(), k) for k in keys},
+                    "patient": SimpleNamespace(id="patient-1", name="John", phone="9800000001"),
+                    "therapist": SimpleNamespace(
+                        id="therapist-1",
+                        name="Dr. Jane",
+                        user=SimpleNamespace(name="Dr. Jane", phone="9800000002"),
+                    ),
+                }
+            )
+        ]
+        mock_db.session.count.return_value = 1
+
+        item = admin_client.get("/api/v1/admin/bookings").json()["items"][0]
+
+        assert item["noResponse"] is True
+        assert item["status"] != ""  # the status is not rewritten
+
+    def test_the_therapists_today_list_carries_it(
+        self, therapist_client, mock_db, monkeypatch
+    ):
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+        mock_db.user.find_unique.return_value = SimpleNamespace(
+            id="therapist-user-1", name="Dr. T", referralCode="SAHA-1"
+        )
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(
+            id="therapist-1", name="Dr. T", specialty="Sports", experience=5,
+            rating=4.5, reviews=2,
+        )
+        mock_db.session.count.return_value = 0
+        today = datetime(2099, 7, 1, 9, 0)
+
+        async def sessions(**kwargs):
+            where = kwargs.get("where", {})
+            if "date" in where and "status" in where:
+                return [
+                    SimpleNamespace(
+                        id="s1", time="10:00", patientId="patient-1",
+                        patient=SimpleNamespace(name="Asha Rai"), address="Lalitpur",
+                        type="HOME_VISIT", status="SCHEDULED", date=today, fee=1500.0,
+                    ),
+                    SimpleNamespace(
+                        id="s2", time="12:00", patientId="patient-1",
+                        patient=SimpleNamespace(name="Asha Rai"), address="Lalitpur",
+                        type="HOME_VISIT", status="SCHEDULED", date=today, fee=1500.0,
+                    ),
+                ]
+            return []
+
+        mock_db.session.find_many.side_effect = sessions
+        mock_db.report.find_many.return_value = []
+        mock_db.patientprofile.find_many.return_value = []
+        mock_db.review.find_many.return_value = []
+
+        rows = therapist_client.get("/api/v1/therapists/me/dashboard").json()["todaySessions"]
+
+        assert [r["noResponse"] for r in rows] == [True, False]  # 10:00 is over, 12:00 is not
+
+    # -- the patient can no longer cancel or move it ------------------------------
+
+    def _therapist_put(self, therapist_client, payload):
+        from unittest.mock import AsyncMock, patch
+
+        with patch(
+            "app.routers.sessions.get_therapist_by_user",
+            new=AsyncMock(return_value=MOCK_THERAPIST_PROFILE),
+        ):
+            return therapist_client.put("/api/v1/sessions/session-1", json=payload)
+
+    def test_patient_cancel_is_refused_and_nothing_is_changed(
+        self, patient_client, mock_db, monkeypatch
+    ):
+        mock_db.session.find_unique.return_value = self._row()
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+
+        response = patient_client.put(
+            "/api/v1/sessions/session-1", json={"status": "CANCELLED"}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == self.MESSAGE
+        mock_db.session.update.assert_not_awaited()
+
+    @pytest.mark.parametrize("status", ["RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"])
+    def test_nor_can_they_ask_to_move_or_drop_it(
+        self, patient_client, mock_db, monkeypatch, status
+    ):
+        mock_db.session.find_unique.return_value = self._row()
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+
+        response = patient_client.put("/api/v1/sessions/session-1", json={"status": status})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == self.MESSAGE
+        mock_db.session.update.assert_not_awaited()
+
+    def test_patient_delete_is_refused_and_nothing_is_deleted(
+        self, patient_client, mock_db, monkeypatch
+    ):
+        mock_db.session.find_unique.return_value = self._row()
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+
+        response = patient_client.delete("/api/v1/sessions/session-1")
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == self.MESSAGE
+        mock_db.session.delete.assert_not_awaited()
+        mock_db.session.update.assert_not_awaited()
+
+    def test_patient_reschedule_is_refused(self, patient_client, mock_db, monkeypatch):
+        mock_db.session.find_unique.return_value = self._row()
+        mock_db.session.find_first.return_value = None
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+
+        response = patient_client.patch(
+            "/api/v1/sessions/session-1/reschedule",
+            json={"newDate": "2099-07-05", "newTime": "11:00"},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == self.MESSAGE
+        mock_db.session.update.assert_not_awaited()
+
+    def test_cancel_inside_the_grace_still_works(self, patient_client, mock_db, monkeypatch):
+        mock_db.session.find_unique.return_value = self._row()
+        mock_db.session.update.return_value = self._row("CANCELLED")
+        self._freeze(monkeypatch, 2099, 7, 1, 11, 0)  # start + 60 min
+
+        response = patient_client.put(
+            "/api/v1/sessions/session-1", json={"status": "CANCELLED"}
+        )
+
+        assert response.status_code == 200
+        mock_db.session.update.assert_awaited()
+
+    def test_delete_inside_the_grace_still_works(self, patient_client, mock_db, monkeypatch):
+        mock_db.session.find_unique.return_value = self._row()
+        self._freeze(monkeypatch, *self.INSIDE_GRACE)
+
+        assert patient_client.delete("/api/v1/sessions/session-1").status_code == 204
+
+    def test_therapist_cancel_after_the_grace_still_works(
+        self, therapist_client, mock_db, monkeypatch
+    ):
+        mock_db.session.find_unique.return_value = self._row()
+        mock_db.session.update.return_value = self._row("CANCELLED")
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+
+        response = self._therapist_put(therapist_client, {"status": "CANCELLED"})
+
+        assert response.status_code == 200
+        mock_db.session.update.assert_awaited()
+
+    def test_admin_cancel_and_delete_after_the_grace_still_work(
+        self, admin_client, mock_db, monkeypatch
+    ):
+        mock_db.session.find_unique.return_value = self._row()
+        mock_db.session.update.return_value = self._row("CANCELLED")
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+
+        put = admin_client.put("/api/v1/sessions/session-1", json={"status": "CANCELLED"})
+        assert put.status_code == 200
+
+        mock_db.session.find_unique.return_value = self._row()
+        assert admin_client.delete("/api/v1/sessions/session-1").status_code == 204
+
+    def test_a_visit_that_is_not_scheduled_is_not_held(
+        self, patient_client, mock_db, monkeypatch
+    ):
+        # The therapist answered (asked to reschedule): nothing is "no response".
+        mock_db.session.find_unique.return_value = self._row("RESCHEDULE_REQUESTED")
+        mock_db.session.update.return_value = self._row("CANCELLED")
+        self._freeze(monkeypatch, *self.AFTER_GRACE)
+
+        response = patient_client.put(
+            "/api/v1/sessions/session-1", json={"status": "CANCELLED"}
         )
 
         assert response.status_code == 200

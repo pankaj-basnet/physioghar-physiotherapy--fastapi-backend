@@ -37,9 +37,15 @@ from app import (
     update_session,
 )
 
-from app.clock import nepal_now
+from app.clock import is_no_response, nepal_now
+from app.services.report import attach_report_flags
 from app.services.service_area_check import ServiceAreaError, outside_area_detail
-from app.services.session import RESCHEDULE_TOO_LATE, RESCHEDULE_TOO_LATE_MESSAGE
+from app.services.session import (
+    NO_RESPONSE,
+    NO_RESPONSE_MESSAGE,
+    RESCHEDULE_TOO_LATE,
+    RESCHEDULE_TOO_LATE_MESSAGE,
+)
 from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 #: What a patient may set on their own session: call it off, or ask the
@@ -196,6 +202,14 @@ def _check_status_change(role, session, new_status) -> None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only your therapist can change a visit to that status.",
+        )
+    # The patient's cancel (the app cancels with this PUT) and their requests to
+    # move or drop a visit all go to a therapist who never answered this one;
+    # it is support's to settle (SCRUM-126). Therapist and admin are not held.
+    if role == Role.PATIENT and new != current and is_no_response(session):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=NO_RESPONSE_MESSAGE,
         )
     if new == "COMPLETED":
         d = getattr(session, "date", None)
@@ -384,6 +398,11 @@ async def reschedule_session_by_id(
             status_code=status.HTTP_409_CONFLICT,
             detail="That slot was just booked — please choose another.",
         )
+    if error == NO_RESPONSE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=NO_RESPONSE_MESSAGE,
+        )
     if error == RESCHEDULE_TOO_LATE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -434,6 +453,7 @@ async def list_sessions(
         sessions, total = await get_sessions_for_therapist(
             db, therapist.id, **pagination, **range_kwargs
         )
+        await attach_report_flags(db, sessions)
     elif current_user.role == Role.ADMIN:
         sessions, total = await get_all_sessions(db, **pagination)
     else:
@@ -605,6 +625,11 @@ async def cancel_session(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A completed visit cannot be deleted.",
+        )
+    if current_user.role == Role.PATIENT and is_no_response(session):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=NO_RESPONSE_MESSAGE,
         )
     await notify_session_cancelled(db, session_id, actor_user_id=current_user.id)
     # The payment and any points spent go with it -- the row is about to be

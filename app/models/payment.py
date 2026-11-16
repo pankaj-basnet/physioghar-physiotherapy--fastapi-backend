@@ -115,6 +115,8 @@ class SessionPaymentResponse(BaseModel):
     longitude: float | None = None
     landmark: str | None = None
     outsideServiceArea: bool = False
+    # Derived (SCRUM-126), see Session.noResponse.
+    noResponse: bool = False
     fee: float
     notes: str | None = None
     healthCondition: str | None = None

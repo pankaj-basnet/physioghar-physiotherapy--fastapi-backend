@@ -40,6 +40,12 @@ SESSION_WITH_PARTIES = SimpleNamespace(
     patient=MOCK_PATIENT,
 )
 
+#: The same visit, but upcoming: a patient's own cancel or request on one whose
+#: slot is long past is refused as "no response" (SCRUM-126).
+SESSION_UPCOMING = SimpleNamespace(
+    **{**vars(SESSION_WITH_PARTIES), "date": datetime(2099, 6, 15)}
+)
+
 #: The same visit once the therapist has tapped Start. Ending is now the only
 #: way a therapist completes a visit, so completion tests serve this row.
 SESSION_RUNNING = SimpleNamespace(
@@ -355,8 +361,8 @@ def _updated(status_value):
 
 class TestStatusTransitions:
     def test_cancelling_tells_both_sides(self, patient_client, mock_db):
-        session_feed_ready(mock_db)
-        mock_db.session.update.return_value = SESSION_WITH_PARTIES
+        session_feed_ready(mock_db, SESSION_UPCOMING)
+        mock_db.session.update.return_value = SESSION_UPCOMING
 
         response = patient_client.put(
             "/api/v1/sessions/session-1", json={"status": "CANCELLED"}
@@ -371,8 +377,8 @@ class TestStatusTransitions:
     def test_the_canceller_is_addressed_differently_from_the_other_side(
         self, patient_client, mock_db
     ):
-        session_feed_ready(mock_db)
-        mock_db.session.update.return_value = SESSION_WITH_PARTIES
+        session_feed_ready(mock_db, SESSION_UPCOMING)
+        mock_db.session.update.return_value = SESSION_UPCOMING
 
         patient_client.put(
             "/api/v1/sessions/session-1", json={"status": "CANCELLED"}
@@ -459,8 +465,8 @@ class TestStatusTransitions:
     def test_a_reschedule_request_goes_to_the_other_side(
         self, patient_client, mock_db
     ):
-        session_feed_ready(mock_db)
-        mock_db.session.update.return_value = SESSION_WITH_PARTIES
+        session_feed_ready(mock_db, SESSION_UPCOMING)
+        mock_db.session.update.return_value = SESSION_UPCOMING
 
         patient_client.put(
             "/api/v1/sessions/session-1",
@@ -540,8 +546,8 @@ class TestStatusTransitions:
     def test_the_status_write_still_succeeds_when_the_feed_is_down(
         self, patient_client, mock_db
     ):
-        session_feed_ready(mock_db)
-        mock_db.session.update.return_value = SESSION_WITH_PARTIES
+        session_feed_ready(mock_db, SESSION_UPCOMING)
+        mock_db.session.update.return_value = SESSION_UPCOMING
         explode(mock_db)
 
         response = patient_client.put(
@@ -579,7 +585,7 @@ class TestHardDelete:
     def test_deleting_a_booking_tells_both_sides_before_the_row_goes(
         self, patient_client, mock_db
     ):
-        session_feed_ready(mock_db)
+        session_feed_ready(mock_db, SESSION_UPCOMING)
 
         response = patient_client.delete("/api/v1/sessions/session-1")
 
@@ -592,7 +598,7 @@ class TestHardDelete:
     def test_delete_still_succeeds_when_the_feed_is_down(
         self, patient_client, mock_db
     ):
-        session_feed_ready(mock_db)
+        session_feed_ready(mock_db, SESSION_UPCOMING)
         explode(mock_db)
 
         response = patient_client.delete("/api/v1/sessions/session-1")

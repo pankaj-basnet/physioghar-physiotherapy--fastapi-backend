@@ -4,9 +4,11 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
 from app.media import first_photo_url, thumb_url
-from app.clock import nepal_now, slot_is_past
+from app.clock import is_no_response, nepal_now, slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
 from app.services.service_area_check import ensure_in_service_area
+
+from datetime import datetime, date, timedelta
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,11 @@ def _enrich_session(s, payment=None):
         d["familyMemberId"] = getattr(s, "familyMemberId", None)
         # Old rows and bare mocks have no flag: that reads as "in the area".
         d["outsideServiceArea"] = bool(d.get("outsideServiceArea", False))
+        # Derived for every role from the row's own status and slot (SCRUM-126).
+        d["noResponse"] = is_no_response(d)
+        # Filled by the therapist's list (`attach_report_flags`), false elsewhere.
+        d["hasNotes"] = False
+        d["hasProgressCard"] = False
         # Someone booked for without being saved as a family member reads the
         # same way everywhere a session says who it is for.
         d["familyMemberName"] = (
@@ -169,6 +176,16 @@ async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
         )
 
 
+def _starts_within_two_hours(date_value: date | datetime, time_str: str) -> bool:
+
+    session_date = (date_value.date() if isinstance(date_value, datetime) else date_value)
+
+    session_time = datetime.strptime(time_str, "%H:%M").time()
+    selected_datetime = datetime.combine(session_date, session_time)
+
+    return selected_datetime < nepal_now() + timedelta(hours=2)
+
+
 def _starts_in_past(date_value, time_str: str) -> bool:
     from datetime import datetime as dt
 
@@ -213,6 +230,13 @@ async def create_session(db: Prisma, data: dict):
     # or a direct call can still send one.
     if _starts_in_past(data["date"], data["time"]):
         raise ValueError("That time has already passed — please choose a later one.")
+
+    if data.get("type", "HOME_VISIT") == "HOME_VISIT" and _starts_within_two_hours(
+        data["date"], data["time"]):
+        raise ValueError(
+            "Home visits must be booked at least 2 hours in advance. "
+            "Please choose a later time."
+        )
 
     family_member = await validate_family_member(
         db, data.get("patientId"), data.get("familyMemberId")
@@ -831,6 +855,15 @@ RESCHEDULE_TOO_LATE_MESSAGE = (
 )
 
 
+#: A visit the therapist never answered is a support case, not a self-service
+#: one: the patient can no longer cancel or move it (SCRUM-126).
+NO_RESPONSE = "NO_RESPONSE"
+NO_RESPONSE_MESSAGE = (
+    "This appointment has passed with no response from your therapist, so it "
+    "cannot be cancelled. Please contact support."
+)
+
+
 def _inside_reschedule_cutoff(session) -> bool:
     """Whether the session's *current* slot starts in under the cutoff, or has
     started. Slots are Nepal wall-clock, so compare with Nepal's now."""
@@ -857,6 +890,8 @@ async def reschedule_session(
         return None, "Not authorized"
     if session.status != "SCHEDULED":
         return None, "Only scheduled sessions can be rescheduled"
+    if is_no_response(session):
+        return None, NO_RESPONSE
     if _inside_reschedule_cutoff(session):
         return None, RESCHEDULE_TOO_LATE
 

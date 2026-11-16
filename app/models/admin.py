@@ -194,6 +194,7 @@ class AdminBookingData(BaseModel):
     paymentMethod: str = ""
     rawStatus: str = ""
     outsideServiceArea: bool = False
+    noResponse: bool = False
 
     class Config:
         from_attributes = True
