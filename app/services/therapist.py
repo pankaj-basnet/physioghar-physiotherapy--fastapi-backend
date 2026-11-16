@@ -10,6 +10,7 @@ from app.services.photo_policy import patient_photo_links, profile_photos
 from app.services.phone import set_user_phone
 from app.services.review import get_review_page, review_item
 from app.services.review_rules import display_name
+from app.services.session_completion import completion_fields
 from app.services.referrals import ensure_referral_code, referral_link
 
 
@@ -260,6 +261,7 @@ async def get_therapist_dashboard(db: Prisma, user_id: str):
                 "landmark": getattr(s, "landmark", None),
                 "outsideServiceArea": bool(getattr(s, "outsideServiceArea", False)),
                 "noResponse": is_no_response(s),
+                **completion_fields(s),
                 "type": s.type,
                 # Display label; the raw code below drives the timer UI.
                 "status": (

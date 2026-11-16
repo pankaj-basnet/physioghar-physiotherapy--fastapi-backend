@@ -38,6 +38,8 @@ from app import (
 )
 
 from app.clock import is_no_response, nepal_now
+from app.models.session import DisputeCompletionRequest, DisputeCompletionResponse
+from app.services.notification_events import notify_session_confirmed
 from app.services.report import attach_report_flags
 from app.services.service_area_check import ServiceAreaError, outside_area_detail
 from app.services.session import (
@@ -46,6 +48,7 @@ from app.services.session import (
     RESCHEDULE_TOO_LATE,
     RESCHEDULE_TOO_LATE_MESSAGE,
 )
+from app.services import session_completion
 from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 #: What a patient may set on their own session: call it off, or ask the
@@ -601,6 +604,82 @@ async def end_session_by_id(
         background_tasks=background_tasks,
     )
     return await _response(db, current_user, session)
+
+
+# ─── The patient's word on a completed visit (SCRUM-130) ─────────────────────
+
+COMPLETION_ERRORS = {
+    session_completion.NOT_FOUND: (status.HTTP_404_NOT_FOUND, "Session not found."),
+    session_completion.NOT_COMPLETED: (
+        status.HTTP_409_CONFLICT,
+        session_completion.NOT_COMPLETED_MESSAGE,
+    ),
+    session_completion.DISPUTED: (
+        status.HTTP_409_CONFLICT,
+        session_completion.DISPUTED_MESSAGE,
+    ),
+    session_completion.ALREADY_CONFIRMED: (
+        status.HTTP_409_CONFLICT,
+        session_completion.ALREADY_CONFIRMED_MESSAGE,
+    ),
+}
+
+
+def _require_patient(current_user, action: str) -> None:
+    if current_user.role != Role.PATIENT:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Only the patient can {action} a visit.",
+        )
+
+
+@router.post("/{session_id}/confirm-completion", response_model=SessionResponse)
+async def confirm_session_completion(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """One tap: the patient says the completed visit really happened.
+
+    Releases the therapist's earnings for it at once instead of after the hold,
+    and tells the therapist. Idempotent: confirming again keeps the first time
+    and answers 200 without telling the therapist twice.
+    """
+    _require_patient(current_user, "confirm")
+    session, error, changed = await session_completion.confirm_completion(
+        db, session_id, current_user.id
+    )
+    if error:
+        _raise_timer_error(error, COMPLETION_ERRORS)
+    if changed:
+        background_tasks.add_task(notify_session_confirmed, db, session_id)
+    return await _response(db, current_user, session)
+
+
+@router.post(
+    "/{session_id}/dispute-completion", response_model=DisputeCompletionResponse
+)
+async def dispute_session_completion(
+    session_id: str,
+    data: DisputeCompletionRequest | None = None,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    """The patient reports that the completed visit did not happen as recorded.
+
+    Files a complaint for support and keeps the therapist's earnings for the
+    visit on hold until an admin resolves it.
+    """
+    _require_patient(current_user, "report a problem with")
+    session, complaint_id, error = await session_completion.dispute_completion(
+        db, session_id, current_user.id, data.description if data else None
+    )
+    if error:
+        _raise_timer_error(error, COMPLETION_ERRORS)
+    return DisputeCompletionResponse(
+        session=await _response(db, current_user, session), complaintId=complaint_id
+    )
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

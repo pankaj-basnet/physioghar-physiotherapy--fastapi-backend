@@ -6,6 +6,7 @@ from prisma.errors import UniqueViolationError
 from app.media import first_photo_url, thumb_url
 from app.clock import is_no_response, nepal_now, slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
+from app.services.session_completion import completion_fields
 from app.services.service_area_check import ensure_in_service_area
 
 from datetime import datetime, date, timedelta
@@ -51,6 +52,8 @@ def _enrich_session(s, payment=None):
         d["outsideServiceArea"] = bool(d.get("outsideServiceArea", False))
         # Derived for every role from the row's own status and slot (SCRUM-126).
         d["noResponse"] = is_no_response(d)
+        # The patient's word on a completed visit (SCRUM-130).
+        d.update(completion_fields(d))
         # Filled by the therapist's list (`attach_report_flags`), false elsewhere.
         d["hasNotes"] = False
         d["hasProgressCard"] = False
@@ -696,6 +699,10 @@ async def reset_session_to_scheduled(
         "endedAt": None,
         "durationMinutes": None,
         "plannedMinutes": None,
+        # The reopened visit did not count, so neither does what the patient
+        # said about it; the next completion asks again (SCRUM-130).
+        "patientConfirmedAt": None,
+        "completionDisputedAt": None,
     }
     updated = await db.session.update(
         where={"id": session_id},

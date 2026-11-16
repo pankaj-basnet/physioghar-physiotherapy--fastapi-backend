@@ -68,6 +68,12 @@ class SessionResponse(BaseModel):
     # Derived, not stored: still SCHEDULED an hour after its start with no word
     # from the therapist (SCRUM-126). The status itself is left as it is.
     noResponse: bool = False
+    # SCRUM-130: the patient's word on a completed visit. `awaitingConfirmation`
+    # is completed + no answer yet, and is what the "Did your visit happen?"
+    # card keys on. Cash visits carry it too (tracking only, no payout effect).
+    patientConfirmedAt: datetime | None = None
+    completionDisputed: bool = False
+    awaitingConfirmation: bool = False
     fee: float
     notes: str | None = None
     healthCondition: str | None = None
@@ -111,6 +117,19 @@ class SessionResponse(BaseModel):
 class SessionListResponse(BaseModel):
     sessions: list[SessionResponse]
     total: int
+
+
+class DisputeCompletionRequest(BaseModel):
+    """Body of `POST /sessions/{id}/dispute-completion`; the note is optional."""
+
+    description: str | None = Field(default=None, max_length=500)
+
+
+class DisputeCompletionResponse(BaseModel):
+    session: SessionResponse
+    # The complaint filed for support; null if it could not be filed (the
+    # dispute itself is still recorded on the visit).
+    complaintId: str | None = None
 
 
 class RescheduleRequest(BaseModel):
