@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from typing import Literal, Optional, get_args
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+import re
 
 # Where a refund can be sent. Deliberately separate from the checkout methods
 # in the `payment-methods` setting: switching a method off at checkout must not
@@ -38,6 +39,13 @@ class PatientRefundClaim(BaseModel):
     #: An admin pays this number by hand, so it is always needed.
     walletMobile: str | None = Field(default=None, pattern=r"^9[678]\d{8}$")
     accountHolder: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @field_validator("walletMobile", mode="before")
+    @classmethod
+    def validate_wallet_mobile(cls, value: object) -> str:
+        if not isinstance(value, str) or re.fullmatch(r"9[678]\d{8}", value) is None:
+            raise ValueError("Please enter a valid number.")
+        return value
 
 
 class PayoutDetails(BaseModel):
