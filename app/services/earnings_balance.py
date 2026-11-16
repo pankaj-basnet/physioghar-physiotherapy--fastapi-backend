@@ -18,6 +18,14 @@ and to no single visit. Each completed visit of an online-paid package earns its
 own fee. Cancelling a package refunds only the visits not yet done, so that
 refund never reduces a completed visit's share.
 
+A completed visit is *released* (counts toward `total_earned`, can be withdrawn)
+when the patient confirmed it, or when the hold has elapsed and the patient did
+not dispute it (SCRUM-130). A confirmation releases it at once, before the hold
+ends, and beats a dispute an admin later overrode. A disputed visit that was
+never confirmed stays on hold however long it waits, until an admin resolves
+it. A visit with neither answer (every one completed before that feature
+shipped) is released after the hold exactly as it always was.
+
 Bonuses (`TherapistBonus`, e.g. points redeemed into earnings) are added on top: an ACTIVE
 bonus is on hold until its `releaseAt`, then counts toward `total_earned`. A
 REVERSED one never counts (the loader does not even fetch it).
@@ -47,6 +55,10 @@ class EarnedSession:
     amount: Decimal
     ended_at: datetime  # Nepal wall-clock
     released: bool
+    # Nepal wall-clock moment the money became (or becomes) available: the
+    # patient's confirmation when that came first, else the end of the hold.
+    # None while it is on hold with no way out but an admin (a dispute).
+    released_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +134,27 @@ def _share(session, payment) -> Decimal:
     return _quantize(fee * kept / paid)
 
 
+def _stamp(session, name: str) -> datetime | None:
+    """A stored instant in Nepal time, or None when unset (anything that is not
+    a datetime, such as a bare mock attribute, reads as unset)."""
+    value = getattr(session, name, None)
+    return to_nepal(value) if isinstance(value, datetime) else None
+
+
+def _release(session, ended: datetime, release_line: datetime, hold: timedelta):
+    """``(released, released_at)`` for one earned session at this moment."""
+    confirmed = _stamp(session, "patientConfirmedAt")
+    disputed = _stamp(session, "completionDisputedAt") is not None
+    if confirmed is not None:
+        # The confirmation is the release moment: early on purpose. Without a
+        # dispute the hold would have released it anyway, so a confirmation
+        # that came after the hold ended changes nothing.
+        return True, confirmed if disputed else min(confirmed, ended + hold)
+    if disputed:
+        return False, None
+    return ended <= release_line, ended + hold
+
+
 def _visit_end(session) -> datetime:
     """When the visit ended in Nepal time; its date for one never ended."""
     return to_nepal(session.endedAt or session.date)
@@ -133,7 +166,8 @@ def earned_sessions(sessions, payments, now: datetime, hold_days: int) -> list[E
     package_payment_of = _latest_online_payments(
         payments, lambda p: getattr(p, "packagePurchaseId", None)
     )
-    release_line = to_nepal(now) - timedelta(days=hold_days)
+    hold = timedelta(days=hold_days)
+    release_line = to_nepal(now) - hold
     earned = []
     for session in sessions:
         payment = payment_of.get(session.id)
@@ -143,12 +177,14 @@ def earned_sessions(sessions, payments, now: datetime, hold_days: int) -> list[E
         if session.status != "COMPLETED" or payment is None:
             continue
         ended = _visit_end(session)
+        released, released_at = _release(session, ended, release_line, hold)
         earned.append(
             EarnedSession(
                 session_id=session.id,
                 amount=_share(session, payment),
                 ended_at=ended,
-                released=ended <= release_line,
+                released=released,
+                released_at=released_at,
             )
         )
     return earned
