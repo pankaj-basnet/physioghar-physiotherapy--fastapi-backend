@@ -8,6 +8,8 @@ from app.clock import is_no_response, nepal_now, slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
 from app.services.service_area_check import ensure_in_service_area
 
+from datetime import datetime, date, timedelta
+
 logger = logging.getLogger(__name__)
 
 
@@ -174,6 +176,16 @@ async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
         )
 
 
+def _starts_within_two_hours(date_value: date | datetime, time_str: str) -> bool:
+
+    session_date = (date_value.date() if isinstance(date_value, datetime) else date_value)
+
+    session_time = datetime.strptime(time_str, "%H:%M").time()
+    selected_datetime = datetime.combine(session_date, session_time)
+
+    return selected_datetime < nepal_now() + timedelta(hours=2)
+
+
 def _starts_in_past(date_value, time_str: str) -> bool:
     from datetime import datetime as dt
 
@@ -218,6 +230,13 @@ async def create_session(db: Prisma, data: dict):
     # or a direct call can still send one.
     if _starts_in_past(data["date"], data["time"]):
         raise ValueError("That time has already passed — please choose a later one.")
+
+    if data.get("type", "HOME_VISIT") == "HOME_VISIT" and _starts_within_two_hours(
+        data["date"], data["time"]):
+        raise ValueError(
+            "Home visits must be booked at least 2 hours in advance. "
+            "Please choose a later time."
+        )
 
     family_member = await validate_family_member(
         db, data.get("patientId"), data.get("familyMemberId")
