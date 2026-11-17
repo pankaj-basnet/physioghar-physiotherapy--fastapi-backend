@@ -63,6 +63,7 @@ class NotificationType(StrEnum):
     SESSION_RATE_REQUEST = "SESSION_RATE_REQUEST"
     SESSION_CONFIRM_REQUEST = "SESSION_CONFIRM_REQUEST"
     SESSION_CONFIRMED = "SESSION_CONFIRMED"
+    PACKAGE_EXPIRED = "PACKAGE_EXPIRED"
 
     # -- Money --
     PAYMENT_RECEIVED = "PAYMENT_RECEIVED"
@@ -111,6 +112,7 @@ class RefType(StrEnum):
     REFERRAL = "REFERRAL"
     POINTS = "POINTS"
     PAYOUT = "PAYOUT"
+    PACKAGE = "PACKAGE"
 
 
 class NotificationCategory(StrEnum):
@@ -148,6 +150,7 @@ _BOOKINGS = (
     NotificationType.SESSION_RATE_REQUEST,
     NotificationType.SESSION_CONFIRM_REQUEST,
     NotificationType.SESSION_CONFIRMED,
+    NotificationType.PACKAGE_EXPIRED,
 )
 _PAYMENTS = (
     NotificationType.PAYMENT_RECEIVED,
@@ -1252,6 +1255,33 @@ async def notify_referral_rewarded(
         values={"points": str(points)},
         ref_type=RefType.REFERRAL,
         ref_id=transaction_id,
+    )
+
+
+async def notify_package_expired(db: Prisma, purchase, *, unused: int) -> None:
+    """A package passed its validity date; its unused sessions are forfeited.
+
+    Naturally once per purchase: expiry flips ACTIVE to EXPIRED under a
+    compare-and-set, and the purchase id is the dedupe key besides.
+    """
+    expires = getattr(purchase, "expiresAt", None)
+    await _announce(
+        db,
+        purchase.userId,
+        type=NotificationType.PACKAGE_EXPIRED,
+        values={
+            "package_name": purchase.packageName,
+            "date": expires.strftime("%d %b %Y") if expires else "",
+            "unused_note": (
+                f"{unused} unused session{'s' if unused != 1 else ''} can no "
+                "longer be booked."
+                if unused > 0
+                else "Every session in it was used."
+            ),
+        },
+        ref_type=RefType.PACKAGE,
+        ref_id=purchase.id,
+        audience=Audience.PATIENT,
     )
 
 

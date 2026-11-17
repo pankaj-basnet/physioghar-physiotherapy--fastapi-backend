@@ -30,6 +30,12 @@ Bonuses (`TherapistBonus`, e.g. points redeemed into earnings) are added on top:
 bonus is on hold until its `releaseAt`, then counts toward `total_earned`. A
 REVERSED one never counts (the loader does not even fetch it).
 
+Cash (and manual) visits: a COMPLETED session with no qualifying online
+payment is money the therapist already collected in hand. It counts as
+`cash_earned` (its fee, no hold) and shows in the monthly chart, but it is never
+part of `total_earned`, so it can never be withdrawn. A visit whose payment was
+fully refunded is left out.
+
 Known gap: a refund after money was withdrawn can push `total_earned` below
 `withdrawn`. `available` clamps at zero; nothing claws the difference back.
 """
@@ -40,6 +46,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from app.clock import to_nepal
 from app.services.payments.registry import is_cash
+from app.services.payments.revenue import fully_refunded_sessions
 
 CENT = Decimal("0.01")
 CHART_MONTHS = 6
@@ -67,6 +74,7 @@ class MonthTotal:
     amount: Decimal  # sessions + bonuses
     partial: bool
     bonus: Decimal = Decimal("0.00")  # the bonus part of `amount`
+    cash: Decimal = Decimal("0.00")  # the cash-collected part of `amount`
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,15 @@ class EarningsBalance:
     # The bonus parts of total_earned and on_hold.
     bonus_earned: Decimal = Decimal("0.00")
     bonus_on_hold: Decimal = Decimal("0.00")
+    # Fees of completed visits paid in cash/manually. Not withdrawable, not in total_earned.
+    cash_earned: Decimal = Decimal("0.00")
+
+
+@dataclass(frozen=True)
+class CashSession:
+    session_id: str
+    amount: Decimal
+    ended_at: datetime  # Nepal wall-clock
 
 
 def _money(value) -> Decimal:
@@ -190,6 +207,19 @@ def earned_sessions(sessions, payments, now: datetime, hold_days: int) -> list[E
     return earned
 
 
+def cash_sessions(sessions, payments, earned: list[EarnedSession]) -> list[CashSession]:
+    """Completed visits the therapist was paid for outside the platform."""
+    online = {e.session_id for e in earned}
+    refunded = fully_refunded_sessions(payments)
+    return [
+        CashSession(session.id, _quantize(_money(session.fee or 0)), _visit_end(session))
+        for session in sessions
+        if session.status == "COMPLETED"
+        and session.id not in online
+        and session.id not in refunded
+    ]
+
+
 def _chart_months(now: datetime) -> list[str]:
     today = to_nepal(now)
     year, month = today.year, today.month
@@ -213,7 +243,7 @@ def _bonus_released(bonus, now: datetime) -> bool:
 
 
 def monthly_series(
-    earned: list[EarnedSession], now: datetime, bonuses=()
+    earned: list[EarnedSession], now: datetime, bonuses=(), cash: list[CashSession] = ()
 ) -> list[MonthTotal]:
     """The last six Nepal-time months, oldest first; the current one is partial.
 
@@ -223,6 +253,12 @@ def monthly_series(
     months = _chart_months(now)
     totals = {month: _ZERO for month in months}
     bonus_totals = {month: _ZERO for month in months}
+    cash_totals = {month: _ZERO for month in months}
+    for item in cash:
+        key = _month_key(item.ended_at)
+        if key in totals:
+            totals[key] += item.amount
+            cash_totals[key] += item.amount
     for item in earned:
         key = _month_key(item.ended_at)
         if key in totals:
@@ -234,7 +270,9 @@ def monthly_series(
             totals[key] += amount
             bonus_totals[key] += amount
     return [
-        MonthTotal(m, totals[m], partial=(m == months[-1]), bonus=bonus_totals[m])
+        MonthTotal(
+            m, totals[m], partial=(m == months[-1]), bonus=bonus_totals[m], cash=cash_totals[m]
+        )
         for m in months
     ]
 
@@ -248,6 +286,7 @@ def compute_earnings(
     clamp at zero applies (see the module note on refunds after a withdrawal).
     """
     earned = earned_sessions(sessions, payments, now, hold_days)
+    cash = cash_sessions(sessions, payments, earned)
     total_earned = sum((e.amount for e in earned if e.released), _ZERO)
     on_hold = sum((e.amount for e in earned if not e.released), _ZERO)
     active = _active_bonuses(bonuses)
@@ -267,7 +306,8 @@ def compute_earnings(
         withdrawn=withdrawn,
         in_progress=in_progress,
         available=max(_ZERO, total_earned - withdrawn - in_progress),
-        monthly=monthly_series(earned, now, active),
+        monthly=monthly_series(earned, now, active, cash),
         bonus_earned=bonus_earned,
         bonus_on_hold=bonus_on_hold,
+        cash_earned=sum((c.amount for c in cash), _ZERO),
     )

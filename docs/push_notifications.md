@@ -155,6 +155,7 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `SESSION_RATE_REQUEST` | PATIENT | `{therapist_name}` |
 | `SESSION_CONFIRM_REQUEST` | PATIENT | `{therapist_name}` |
 | `SESSION_CONFIRMED` | THERAPIST | `{patient_name}` |
+| `PACKAGE_EXPIRED` | PATIENT | `{package_name}`, `{date}`, `{unused_note}` |
 | `PAYMENT_RECEIVED` | PATIENT | `{method}`, `{amount}`, `{visit_details}` |
 | `REFUND_REQUESTED` | PATIENT | `{amount}`, `{booking_suffix}` |
 | `REFUND_APPROVED` | PATIENT | `{amount}` |

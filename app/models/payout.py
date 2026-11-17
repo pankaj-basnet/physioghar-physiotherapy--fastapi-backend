@@ -120,6 +120,8 @@ class MonthlyEarnings(BaseModel):
     partial: bool
     #: The referral-bonus part of `amount`.
     bonus: float = 0.0
+    #: The cash-collected part of `amount`.
+    cash: float = 0.0
 
 
 class EarningsSummary(BaseModel):
@@ -131,6 +133,9 @@ class EarningsSummary(BaseModel):
     #: The referral-bonus parts of `totalEarned` and `onHold`.
     bonusEarned: float = 0.0
     bonusOnHold: float = 0.0
+    #: Fees of completed visits paid in cash/manually, included in `totalEarned`.
+    #: Already in the therapist's hand, so never part of `available`.
+    cashEarned: float = 0.0
     holdDays: int
     limits: PayoutLimits
     monthly: list[MonthlyEarnings]

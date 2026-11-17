@@ -35,6 +35,10 @@ Computed on the fly from sessions, payments and payout requests; nothing is cach
   session with neither (everything completed before that shipped) is released
   after the hold as above. A confirmation never revives a cash or refunded
   visit: only the qualifying-payment rules above decide whether a session earns.
+- Cash/manual visits (COMPLETED, no qualifying online payment, not fully refunded)
+  count their fee as `cashEarned`: no hold, never withdrawable. The summary's
+  `totalEarned` and `monthly` include it (`monthly[].cash` is that part); the
+  payout ledger below and the admin `therapistBalance` do not.
 - `totalEarned` = released earned; `withdrawn` = PAID requests; `inProgress` =
   REQUESTED + APPROVED requests; `available = max(0, totalEarned - withdrawn -
   inProgress)`. So `totalEarned = withdrawn + inProgress + available`. A REJECTED
@@ -66,7 +70,7 @@ at most 2 decimals.
 
 | Method + path | Notes |
 |---|---|
-| `GET /therapist/earnings/summary` | `{available, totalEarned, withdrawn, inProgress, onHold, bonusEarned, bonusOnHold, holdDays, limits:{min,max}, monthly:[{month:"2026-06", amount, partial, bonus}], recentPayouts:[PayoutOut x3]}` |
+| `GET /therapist/earnings/summary` | `{available, totalEarned, withdrawn, inProgress, onHold, bonusEarned, bonusOnHold, cashEarned, holdDays, limits:{min,max}, monthly:[{month:"2026-06", amount, partial, bonus, cash}], recentPayouts:[PayoutOut x3]}` |
 | `GET /therapist/payout-accounts` | Active accounts, numbers masked. |
 | `POST /therapist/payout-accounts` | `{type: ESEWA\|KHALTI\|BANK, number, bankName?}` -> 201. 422 invalid; 409 duplicate or already five. |
 | `DELETE /therapist/payout-accounts/{id}` | 204 (soft delete); 404; 409 while a REQUESTED or APPROVED payout uses it. |

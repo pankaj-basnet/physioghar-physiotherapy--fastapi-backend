@@ -1075,6 +1075,9 @@ model Package {
   /// Therapist specialties qualified to deliver this package (matched against
   /// Therapist.specialty, case-insensitive). Empty = any bookable therapist.
   specialties     String[] @default([])
+  /// Months a purchase stays usable, counted from the moment it is paid for.
+  /// Sessions not used by then are forfeited.
+  validityMonths  Int      @default(2)
   purchases PackagePurchase[]
   featured  Boolean  @default(false)
   sortOrder Int      @default(0)
@@ -1248,7 +1251,7 @@ model PackagePurchase {
   price           Int
   discount        Int       @default(0)
   amount          Int
-  /// CART, PENDING_PAYMENT, ACTIVE, COMPLETED or CANCELLED.
+  /// CART, PENDING_PAYMENT, ACTIVE, COMPLETED, CANCELLED or EXPIRED.
   status          String    @default("CART")
   paymentId       String?
   paymentMethod   String?
@@ -1256,6 +1259,9 @@ model PackagePurchase {
   voucherTitle    String?
   holdExpiresAt   DateTime?
   purchasedAt     DateTime?
+  /// purchasedAt + the package's validityMonths, fixed when it is paid for.
+  /// After this the unused sessions are forfeited and the purchase is EXPIRED.
+  expiresAt       DateTime?
   therapistId     String?
   therapist       Therapist? @relation(fields: [therapistId], references: [id], onDelete: SetNull)
   startDate       DateTime?
@@ -1270,6 +1276,7 @@ model PackagePurchase {
 
   @@index([userId, status])
   @@index([status, holdExpiresAt])
+  @@index([status, expiresAt])
 }
 
 /// A reward a patient has redeemed, or been given, and not yet spent.

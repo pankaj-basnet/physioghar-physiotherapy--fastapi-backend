@@ -343,6 +343,21 @@ _DEFS: tuple[TemplateDef, ...] = (
         "Visit confirmed",
         "{patient_name} confirmed your visit. Your payment is released.",
     ),
+    TemplateDef(
+        _N.PACKAGE_EXPIRED,
+        _P,
+        "A therapy package passed its validity date. Unused sessions are "
+        "forfeited and visits booked after that date are cancelled.",
+        (
+            Placeholder("package_name", "Knee Replacement Therapy"),
+            Placeholder("date", "17 Jan 2027"),
+            Placeholder(
+                "unused_note", "2 unused sessions can no longer be booked."
+            ),
+        ),
+        "Your package has expired",
+        "{package_name} expired on {date}. {unused_note}",
+    ),
     # -- Money --
     TemplateDef(
         _N.PAYMENT_RECEIVED,
