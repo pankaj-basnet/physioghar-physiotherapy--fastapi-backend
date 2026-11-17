@@ -153,6 +153,8 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `SESSION_COMPLETED` | PATIENT | `{therapist_name}`, `{when}` |
 | `SESSION_COMPLETED` | THERAPIST | `{patient_name}`, `{when}`, `{fee}` |
 | `SESSION_RATE_REQUEST` | PATIENT | `{therapist_name}` |
+| `SESSION_CONFIRM_REQUEST` | PATIENT | `{therapist_name}` |
+| `SESSION_CONFIRMED` | THERAPIST | `{patient_name}` |
 | `PACKAGE_EXPIRED` | PATIENT | `{package_name}`, `{date}`, `{unused_note}` |
 | `PAYMENT_RECEIVED` | PATIENT | `{method}`, `{amount}`, `{visit_details}` |
 | `REFUND_REQUESTED` | PATIENT | `{amount}`, `{booking_suffix}` |
@@ -181,6 +183,7 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `SESSION_REMINDER_24H` | THERAPIST | `{patient_name}`, `{when}` |
 | `SESSION_REMINDER_1H` | PATIENT | `{therapist_name}`, `{verb}`, `{when}` |
 | `SESSION_REMINDER_1H` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_COMPLETE_REMINDER` | THERAPIST | `{patient_name}` |
 <!-- placeholders:end -->
 
 A test (`test_notification_template_docs.py`) fails when this table drifts from
@@ -260,6 +263,16 @@ another process claimed it first and the reminder is skipped. Because the claim 
 database, several API processes can run the loop and a restart cannot repeat a
 reminder. `slotKey` is `<date>T<HH:MM>`, so a rescheduled visit is a new slot and
 is reminded again.
+
+**Completion nudge (SCRUM-130).** The same loop runs a second pass,
+`run_completion_reminder_pass`, once a minute (its own `try`, so neither pass
+can stop the other). It sends `SESSION_COMPLETE_REMINDER` to the **therapist
+only** for a visit that is still `SCHEDULED` at least 30 minutes after its
+start (and not more than 24 hours after it, so a deploy does not nudge months of
+old visits), or `IN_PROGRESS` with a `startedAt` more than 4 hours ago. It
+claims through the same `SessionReminder` table with kind `COMPLETE` and the
+fixed slot key `COMPLETE`, so it is sent at most once per session whatever
+happens to the slot. The category is `REMINDERS`.
 
 **Housekeeping.** The pass deletes claims older than 7 days, at most once an
 hour, so the table stays small.

@@ -229,6 +229,10 @@ class TodaySessionData(BaseModel):
     landmark: str | None = None
     outsideServiceArea: bool = False
     noResponse: bool = False
+    # SCRUM-130, see SessionResponse.
+    patientConfirmedAt: datetime | None = None
+    completionDisputed: bool = False
+    awaitingConfirmation: bool = False
     type: str
     status: str
     # The raw SessionStatus alongside the display label above, so the therapist

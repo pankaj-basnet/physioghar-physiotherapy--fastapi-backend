@@ -24,6 +24,7 @@ from app.services.auth import set_temporary_password
 from app.models.admin import (
     AdminBookingData,
     AdminBookingListResponse,
+    AdminCompletionUpdate,
     AdminCreateTherapistRequest,
     AdminDashboardStats,
     AdminEarningsResponse,
@@ -93,6 +94,7 @@ from app.services.admin import (
     update_admin_therapist,
 )
 from app.services.session import reset_session_to_scheduled
+from app.services import session_completion
 from app.services.complaint import (
     assign_complaint,
     create_complaint,
@@ -588,6 +590,32 @@ async def list_running_visits(
     await expire_stale_running_sessions(db)
     items = await get_admin_running_visits(db)
     return AdminRunningVisitListResponse(items=items, total=len(items))
+
+
+@router.put("/bookings/{session_id}/completion", response_model=SessionResponse)
+async def set_booking_completion(
+    session_id: str,
+    data: AdminCompletionUpdate,
+    admin_user=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    """Admin: settle a completed visit the patient disputed or never answered.
+
+    `confirmed: true` records the patient's confirmation (which releases the
+    therapist's earnings) and leaves any dispute standing as history.
+    `confirmed: false` changes nothing: the dispute stays open.
+    """
+    session, error = await session_completion.admin_set_completion(
+        db, session_id, data.confirmed, admin_user.id
+    )
+    if error == session_completion.NOT_FOUND:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
+    if error == session_completion.NOT_COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=session_completion.NOT_COMPLETED_MESSAGE,
+        )
+    return SessionResponse.model_validate(session)
 
 
 @router.post("/sessions/{session_id}/reset", response_model=SessionResponse)

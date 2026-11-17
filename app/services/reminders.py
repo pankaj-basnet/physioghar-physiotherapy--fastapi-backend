@@ -17,6 +17,14 @@ is that a failure after the claim loses that reminder rather than repeating it;
 the exception is a shutdown cancel, which gives the claim back so a later pass
 can send it.
 
+A third, different reminder runs from the same scheduler (SCRUM-130): the
+therapist who never marked a visit done. `run_completion_reminder_pass` finds a
+visit still `SCHEDULED` 30 minutes after its start (and for no longer than a
+day: this is a nudge, not a back-catalogue of old visits), or `IN_PROGRESS` for
+more than four hours, and tells the therapist once. It claims through the same
+`SessionReminder` table under the kind `COMPLETE` with a fixed slot key, so a
+session is nudged at most once however often it is moved or the pass repeats.
+
 A visit first seen inside a window is reminded on the next pass, however late in
 the window it was booked, so a visit booked 45 minutes ahead gets its booking
 confirmation and then the 1H reminder. Moving a visit changes its `slotKey`, so
@@ -25,15 +33,16 @@ the new slot is reminded afresh.
 
 import asyncio
 import logging
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from enum import StrEnum
 
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
 
-from app.clock import NEPAL, nepal_now
+from app.clock import NEPAL, nepal_now, to_nepal
 from app.services.notification_events import (
     NotificationType,
+    notify_complete_reminder,
     notify_session_reminder,
 )
 
@@ -49,6 +58,9 @@ _last_purge: datetime | None = None
 class ReminderKind(StrEnum):
     H24 = "H24"
     H1 = "H1"
+    # The therapist's "did this visit happen?" nudge. Not a window before the
+    # visit, so `WINDOWS` and `due_kind` never produce it.
+    COMPLETE = "COMPLETE"
 
 
 # (kind, lower bound exclusive, upper bound inclusive) on the time to the visit.
@@ -60,7 +72,18 @@ WINDOWS = (
 TYPE_BY_KIND = {
     ReminderKind.H24: NotificationType.SESSION_REMINDER_24H,
     ReminderKind.H1: NotificationType.SESSION_REMINDER_1H,
+    ReminderKind.COMPLETE: NotificationType.SESSION_COMPLETE_REMINDER,
 }
+
+# A visit still SCHEDULED this long after its start has had no word from the
+# therapist; the nudge goes out, and stops being sent after the other bound.
+COMPLETE_SCHEDULED_AFTER = timedelta(minutes=30)
+COMPLETE_SCHEDULED_UNTIL = timedelta(hours=24)
+# A visit running this long is probably one the therapist forgot to end (the
+# sweep closes it at eight hours).
+COMPLETE_RUNNING_AFTER = timedelta(hours=4)
+# One nudge per session, ever, whatever slot it is moved to.
+COMPLETE_SLOT_KEY = "COMPLETE"
 
 
 def _day(date_value: date | datetime) -> date:
@@ -117,19 +140,28 @@ async def _existing_claims(
     return {(row.sessionId, row.kind, row.slotKey) for row in rows}
 
 
+def _claim_key(session, kind: ReminderKind) -> str:
+    if kind is ReminderKind.COMPLETE:
+        return COMPLETE_SLOT_KEY
+    return slot_key(session.date, session.time)
+
+
 async def _remind(db: Prisma, session, kind: ReminderKind) -> bool:
     """Claim and send one reminder. False when it was already claimed."""
     claim = {
         "sessionId": session.id,
         "kind": kind.value,
-        "slotKey": slot_key(session.date, session.time),
+        "slotKey": _claim_key(session, kind),
     }
     try:
         await db.sessionreminder.create(data=claim)
     except UniqueViolationError:
         return False
     try:
-        await notify_session_reminder(db, session.id, TYPE_BY_KIND[kind])
+        if kind is ReminderKind.COMPLETE:
+            await notify_complete_reminder(db, session.id)
+        else:
+            await notify_session_reminder(db, session.id, TYPE_BY_KIND[kind])
     except asyncio.CancelledError:
         # Shutting down mid-send: give the claim back so a later pass sends it.
         try:
@@ -176,4 +208,59 @@ async def run_reminder_pass(db: Prisma, now: datetime | None = None) -> int:
             logger.exception("Reminder failed", extra={"sessionId": session.id})
 
     await _purge_old_claims(db, now)
+    return sent
+
+
+async def run_completion_reminder_pass(db: Prisma, now: datetime | None = None) -> int:
+    """Nudge therapists about visits nobody marked done; return how many went out.
+
+    Two kinds of visit are picked, each at most once per session (the claim in
+    `SessionReminder` is the guard, as for the visit reminders):
+
+    * still ``SCHEDULED`` at least 30 minutes after its start (not older than a
+      day), so the therapist can start it or mark it before the patient reads
+      it as no response;
+    * ``IN_PROGRESS`` for more than four hours.
+
+    `now` is Nepal wall-clock and defaults to the current time. One session's
+    failure is logged and does not stop the rest.
+    """
+    now = now or nepal_now()
+    today = datetime.combine(now.date(), time.min)
+
+    scheduled = await db.session.find_many(
+        where={
+            "status": "SCHEDULED",
+            "date": {"gte": today - timedelta(days=1), "lt": today + timedelta(days=1)},
+        }
+    )
+    due = []
+    for session in scheduled:
+        start = slot_start(session.date, session.time)
+        if start and start + COMPLETE_SCHEDULED_AFTER <= now < start + COMPLETE_SCHEDULED_UNTIL:
+            due.append(session)
+
+    running_cutoff = now.replace(tzinfo=NEPAL).astimezone(timezone.utc) - COMPLETE_RUNNING_AFTER
+    running = await db.session.find_many(
+        where={"status": "IN_PROGRESS", "startedAt": {"lt": running_cutoff}}
+    )
+    for session in running:
+        started = getattr(session, "startedAt", None)
+        # A row with no start instant has no clock to measure from.
+        if isinstance(started, datetime) and to_nepal(started) <= (
+            now - COMPLETE_RUNNING_AFTER
+        ):
+            due.append(session)
+
+    claimed = await _existing_claims(db, [session.id for session in due])
+
+    sent = 0
+    for session in due:
+        try:
+            key = (session.id, ReminderKind.COMPLETE.value, COMPLETE_SLOT_KEY)
+            if key not in claimed and await _remind(db, session, ReminderKind.COMPLETE):
+                claimed.add(key)
+                sent += 1
+        except Exception:
+            logger.exception("Completion reminder failed", extra={"sessionId": session.id})
     return sent

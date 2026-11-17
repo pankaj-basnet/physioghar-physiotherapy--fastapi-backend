@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.services.phone import validate_phone_input
@@ -195,9 +197,19 @@ class AdminBookingData(BaseModel):
     rawStatus: str = ""
     outsideServiceArea: bool = False
     noResponse: bool = False
+    # SCRUM-130, see SessionResponse.
+    patientConfirmedAt: datetime | None = None
+    completionDisputed: bool = False
+    awaitingConfirmation: bool = False
 
     class Config:
         from_attributes = True
+
+
+class AdminCompletionUpdate(BaseModel):
+    """Body of `PUT /admin/bookings/{id}/completion`."""
+
+    confirmed: bool
 
 
 class AdminBookingListResponse(BaseModel):
