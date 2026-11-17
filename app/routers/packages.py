@@ -76,13 +76,13 @@ def _purchase_response(purchase) -> PackagePurchaseResponse:
                 "id", "packageId", "packageName", "weeks", "sessionsTotal",
                 "sessionsPerWeek", "price", "discount", "amount", "status",
                 "paymentId", "paymentMethod", "voucherCode", "voucherTitle",
-                "holdExpiresAt", "purchasedAt", "therapistId", "startDate",
+                "holdExpiresAt", "purchasedAt", "expiresAt", "therapistId", "startDate",
                 "endDate", "visitTime",
             )
         },
         weekdays=purchase.weekdays or [],
         therapistName=therapist.name if therapist else None,
-        sessionsToSchedule=purchases.remaining_to_schedule(purchase),
+        sessionsToSchedule=purchases.schedulable_count(purchase),
         sessionsCompleted=sum(1 for s in sessions if str(s.status) == "COMPLETED"),
         sessions=[
             {"id": s.id, "date": s.date, "time": s.time, "status": str(s.status)}
@@ -156,6 +156,7 @@ async def remove_from_cart(
 @router.get("/me/purchases", response_model=PackagePurchaseListResponse)
 async def my_purchases(user=Depends(_patient), db: Prisma = Depends(get_db)):
     await purchases.expire_stale_holds(db)
+    await purchases.expire_overdue_packages(db)
     rows = await purchases.list_purchases(db, user.id)
     return PackagePurchaseListResponse(purchases=[_purchase_response(p) for p in rows])
 
@@ -239,7 +240,11 @@ async def checkout(
             "voucherCode": voucher.code if voucher else None,
             "voucherTitle": voucher.title if voucher else None,
             "holdExpiresAt": now + timedelta(minutes=purchases.HOLD_MINUTES) if is_gateway else None,
-            "purchasedAt": None if is_gateway else now,
+            **(
+                {"purchasedAt": None, "expiresAt": None}
+                if is_gateway
+                else await purchases.paid_fields(db, purchase, now)
+            ),
         },
     )
 

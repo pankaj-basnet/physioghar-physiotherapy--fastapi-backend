@@ -28,6 +28,9 @@ class PackageCreate(BaseModel):
     durationOptions: list[PackageDuration] = []
     weeklyPlan: list[PackagePlanStage] = []
     specialties: list[str] = Field(default=[], max_length=20)
+    #: Months a purchase stays usable after payment; unused sessions are
+    #: forfeited after that.
+    validityMonths: int = Field(default=2, ge=1, le=24)
     featured: bool = False
     sortOrder: int = 0
     isActive: bool = True
@@ -44,6 +47,7 @@ class PackageUpdate(BaseModel):
     durationOptions: list[PackageDuration] | None = None
     weeklyPlan: list[PackagePlanStage] | None = None
     specialties: list[str] | None = Field(default=None, max_length=20)
+    validityMonths: int | None = Field(default=None, ge=1, le=24)
     featured: bool | None = None
     sortOrder: int | None = None
     isActive: bool | None = None
@@ -61,6 +65,7 @@ class PackageResponse(BaseModel):
     durationOptions: list[PackageDuration] = []
     weeklyPlan: list[PackagePlanStage] = []
     specialties: list[str] = []
+    validityMonths: int = 2
     featured: bool
     sortOrder: int
     isActive: bool
@@ -114,6 +119,8 @@ class PackagePurchaseResponse(BaseModel):
     voucherTitle: str | None = None
     holdExpiresAt: datetime | None = None
     purchasedAt: datetime | None = None
+    #: When unused sessions are forfeited. Set once the package is paid for.
+    expiresAt: datetime | None = None
     therapistId: str | None = None
     therapistName: str | None = None
     startDate: datetime | None = None

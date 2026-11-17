@@ -17,7 +17,8 @@ from app.services.earnings_balance import EarningsBalance, compute_earnings
 from app.services.notification import log_admin_notification
 from app.services.payout_accounts import account_label, lock_therapist_payouts
 
-_PAYING_STATUSES = ["COMPLETED", "REFUND_PENDING", "PARTIALLY_REFUNDED"]
+# REFUNDED is loaded too, so a fully refunded cash/manual visit is not counted as cash earned.
+_PAYING_STATUSES = ["COMPLETED", "REFUND_PENDING", "PARTIALLY_REFUNDED", "REFUNDED"]
 
 
 async def _paying_payments(db: Prisma, sessions) -> list:
