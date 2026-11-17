@@ -91,6 +91,7 @@ model User {
   gender        String?
   dob           DateTime?
   city          String?
+  address       String?
   phone         String?
   /// `phone` in E.164 (`+97798XXXXXXXX`); null when `phone` is empty or not a
   /// Nepali mobile. Verified numbers are unique: partial index

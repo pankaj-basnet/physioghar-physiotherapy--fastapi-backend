@@ -50,6 +50,7 @@ async def upsert_patient_profile(db: Prisma, user_id: str, data: dict):
             "phone": user.phone if user and user.phone else "",
             "city": filtered.get("city") or (user.city if user and user.city else "Kathmandu"),
             "gender": filtered.get("gender") or "Any",
+            "address": filtered.get("address")
         }
         if "address" in filtered:
             create_data["address"] = filtered["address"]
