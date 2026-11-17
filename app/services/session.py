@@ -105,6 +105,35 @@ async def validate_family_member(db: Prisma, user_id: str, family_member_id: str
         return None
     return member
 
+async def is_patient_slot_booked(
+    db: Prisma,
+    patient_id: str,
+    date_obj,
+    time_str: str,
+    exclude_session_id: str | None = None,
+) -> bool:
+    from datetime import datetime as dt
+
+    if isinstance(date_obj, str):
+        try:
+            date_obj = dt.fromisoformat(date_obj)
+        except ValueError:
+            date_obj = dt.strptime(date_obj, "%Y-%m-%d")
+
+    day_start = date_obj.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = date_obj.replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    where: dict = {
+        "patientId": patient_id,
+        "date": {"gte": day_start, "lte": day_end},
+        "time": time_str,
+        "status": {"in": ["SCHEDULED", "IN_PROGRESS", "PENDING_HOLD"]},
+    }
+    if exclude_session_id:
+        where["id"] = {"not": exclude_session_id}
+
+    return await db.session.count(where=where) > 0
+
 
 async def is_slot_booked(
     db: Prisma,
@@ -243,8 +272,13 @@ async def create_session(db: Prisma, data: dict):
     )
     if data.get("familyMemberId") and not family_member:
         raise ValueError("Invalid family member")
+    
     if await is_slot_booked(db, data["therapistId"], data["date"], data["time"]):
         raise ValueError("CONFLICT")
+
+    if await is_patient_slot_booked(db, data["patientId"], data["date"], data["time"]):
+        raise ValueError("This time is already booked by you..")
+    
     create_data = {
         "therapistId": data["therapistId"],
         "patientId": data["patientId"],

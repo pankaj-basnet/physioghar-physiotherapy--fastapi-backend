@@ -18,6 +18,21 @@ SESSION_CREATE_DATA = {
 
 
 class TestCreateSession:
+
+    def test_create_conflict_when_patient_has_same_time_booking(self, patient_client, mock_db):
+
+        mock_db.session.count.side_effect = [0, 1]
+
+        response = patient_client.post(
+            "/api/v1/sessions",
+            json={**SESSION_CREATE_DATA, "therapistId": "therapist-2"},
+        )
+
+        assert response.status_code == 409
+        assert "booked" in response.json()["detail"].lower()
+        mock_db.session.create.assert_not_awaited()
+
+
     def test_create_by_patient(self, patient_client, mock_db):
         mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
