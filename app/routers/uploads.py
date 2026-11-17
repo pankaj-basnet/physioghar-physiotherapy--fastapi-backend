@@ -41,6 +41,8 @@ PRESCRIPTIONS_ROOT = UPLOAD_ROOT / "Prescriptions"
 MAX_PRESCRIPTIONS_PER_PATIENT = 100
 
 ALLOWED_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+MAX_SIZE = 5 * 1024 * 1024
+
 
 
 def _sanitize_id(value: str) -> str:
@@ -699,74 +701,98 @@ async def serve_patient_file(
 # ---------------------------------------------------------------------------
 # Complaint evidence uploads — session-based, same pattern as therapist-application
 # ---------------------------------------------------------------------------
-
 @router.post("/complaint-evidence")
 async def upload_complaint_evidence(
-    files: list[UploadFile] = File(...),
-    session: str = Form(""),
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
 ):
-    """Public endpoint — upload evidence files before complaint creation.
-    Files are stored under a client-generated session key and returned as
-    real URLs to embed in the complaint payload."""
-    session = _validate_application_session(session or "complaint-evidence")
-
-    evidence_dir = EVIDENCE_ROOT / session
-    evidence_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-
-    if evidence_dir.is_dir() and sum(1 for _ in evidence_dir.iterdir()) >= 20:
-        raise HTTPException(status_code=429, detail="Too many uploads for this session")
-
-    uploaded: list[dict] = []
-    for f in files:
-        content = await f.read()
-        ext, content = validate_upload_file(f.filename or "file", content)
-        filename = f"{uuid.uuid4().hex}{ext}"
-        dest = evidence_dir / filename
-
-        write_upload_file(dest, content)
-
-        uploaded.append(
-            {
-                "url": f"/api/v1/uploads/evidence/{session}/{filename}",
-                "fileName": f.filename or f"file{ext}",
-                "fileSize": len(content),
-            }
+    if current_user.role != Role.PATIENT:
+        raise HTTPException(
+            status_code=403,
+            detail="Only patients can upload refund evidence",
         )
 
-    return {"urls": uploaded}
+    name = file.filename or "evidence"
+    if Path(name).suffix.lower() not in ALLOWED_PHOTO_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload a JPG, PNG or PDF file",
+        )
 
+    content = await file.read()
+    if len(content) > MAX_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail="The file must be 5 MB or smaller",
+        )
 
-@router.get("/evidence/{session}/{filename}")
+    ext, content = validate_upload_file(name, content)
+
+    # The GET route uses this path segment as the evidence folder.
+    owner_id = _validate_application_session(current_user.id)
+    evidence_dir = EVIDENCE_ROOT / owner_id
+    evidence_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    if sum(1 for _ in evidence_dir.iterdir()) >= 20:
+        raise HTTPException(status_code=429, detail="Too many evidence files uploaded")
+
+    filename = f"{uuid.uuid4().hex}{ext}"
+    write_upload_file(evidence_dir / filename, content)
+
+    return {
+        "url": f"/api/v1/uploads/evidence/{owner_id}/{filename}",
+        "fileName": name[:255],
+        "fileSize": len(content),
+    }
+
+@router.get("/evidence/{owner_id}/{filename}")
 async def serve_evidence_file(
-    session: str,
+    owner_id: str,
     filename: str,
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
-    """Serve complaint evidence files (authenticated)."""
-    session = _validate_application_session(session)
-    file_path = (EVIDENCE_ROOT / session / filename).resolve()
+    
+    owner_id = _validate_application_session(owner_id)
+    filename = _sanitize_id(filename)
 
+    expected_url = f"/api/v1/uploads/evidence/{owner_id}/{filename}"
+
+    complaint = await db.complaint.find_first(
+        where={"evidenceUrls": {"contains": expected_url}}
+    )
+    refund = await db.refund.find_first(
+        where={"evidenceUrl": expected_url}
+    )
+
+    is_patient_owner = (
+        current_user.role == Role.PATIENT
+        and current_user.id == owner_id
+    )
+    owns_complaint_evidence = (
+        complaint is not None
+        and complaint.complainantId == current_user.id
+    )
+    owns_refund_evidence = (
+        refund is not None
+        and refund.patientId == current_user.id
+    )
+
+    if current_user.role != Role.ADMIN and not (
+        is_patient_owner
+        or owns_complaint_evidence
+        or owns_refund_evidence
+    ):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    file_path = (EVIDENCE_ROOT / owner_id / filename).resolve()
     if not file_path.is_relative_to(EVIDENCE_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
-    # Authorization: only admins or the complaint's filer may read.
-    expected_url = f"/api/v1/uploads/evidence/{session}/{filename}"
-    complaint = await db.complaint.find_first(
-        where={"evidenceUrls": {"contains": expected_url}}
-    )
-    if complaint is not None:
-        if current_user.role != Role.ADMIN and complaint.complainantId != current_user.id:
-            raise HTTPException(status_code=403, detail="Access denied")
-    elif current_user.role != Role.ADMIN:
-        raise HTTPException(status_code=403, detail="Access denied")
-
     return serve_upload_response(file_path, filename)
-
-
 # ---------------------------------------------------------------------------
 # Prescriptions attached while booking a visit
 # ---------------------------------------------------------------------------

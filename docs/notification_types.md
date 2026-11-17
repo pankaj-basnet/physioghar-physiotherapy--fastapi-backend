@@ -59,6 +59,7 @@ rows with `readAt == null` for that user.
 | `REFERRAL` | See per-type notes | Refer & earn screen. |
 | `POINTS` | *(none — `refId` is null)* | Rewards/points screen. |
 | `PAYOUT` | `PayoutRequest.id` | The therapist's payout detail (`GET /therapist/payouts/{id}`). |
+| `PACKAGE` | `PackagePurchase.id` | The patient's package (`GET /packages/me/purchases/{id}`); My Packages on the clients. |
 
 ## The registry
 
@@ -84,6 +85,7 @@ is the unit a user will later switch push on or off. It lives in
 | `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
 | `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | A session's status moves to `COMPLETED` (`POST /sessions/{id}/end`, or an admin through `PUT /sessions/{id}`). | `SESSION` / session id |
 | `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when that session can be rated: it has no review and its rating window (14 days from the visit's end) is open. Tapping it opens the rating screen for the session. | `SESSION` / session id |
+| `PACKAGE_EXPIRED` | `BOOKINGS` | **Patient** | A paid therapy package passes its `expiresAt` (purchase + the package's `validityMonths`). Raised by the expiry pass on the scheduler tick, or lazily on `GET /packages/me/purchases`. Unused sessions are forfeited without a refund; visits booked from the expiry day on are cancelled and each gets its own `SESSION_CANCELLED`. | `PACKAGE` / purchase id |
 
 Notes:
 

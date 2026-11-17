@@ -42,17 +42,22 @@ async def get_earnings_summary(
     balance, requests = await load_earnings(db, therapist.id)
     return EarningsSummary(
         available=money(balance.available),
-        totalEarned=money(balance.total_earned),
+        totalEarned=money(balance.total_earned + balance.cash_earned),
         withdrawn=money(balance.withdrawn),
         inProgress=money(balance.in_progress),
         onHold=money(balance.on_hold),
         bonusEarned=money(balance.bonus_earned),
         bonusOnHold=money(balance.bonus_on_hold),
+        cashEarned=money(balance.cash_earned),
         holdDays=settings.payout_hold_days,
         limits=PayoutLimits(min=settings.payout_min_npr, max=settings.payout_max_npr),
         monthly=[
             MonthlyEarnings(
-                month=m.month, amount=money(m.amount), partial=m.partial, bonus=money(m.bonus)
+                month=m.month,
+                amount=money(m.amount),
+                partial=m.partial,
+                bonus=money(m.bonus),
+                cash=money(m.cash),
             )
             for m in balance.monthly
         ],

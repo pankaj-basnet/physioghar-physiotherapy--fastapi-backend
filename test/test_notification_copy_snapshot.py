@@ -180,6 +180,16 @@ async def _points_matured(db, user_id):
     await events.notify_points_matured(db, user_id, 500)
 
 
+async def _package_expired(db, unused):
+    purchase = SimpleNamespace(
+        id="purchase-1",
+        userId=PATIENT_USER_ID,
+        packageName="Knee Replacement Therapy",
+        expiresAt=datetime(2027, 1, 17, 6, 0, tzinfo=UTC),
+    )
+    await events.notify_package_expired(db, purchase, unused=unused)
+
+
 async def _payout_decided(db, decision, **overrides):
     request = SimpleNamespace(
         **{
@@ -352,6 +362,9 @@ SCENARIOS = {
     ),
     "points_matured_patient": ({}, lambda db: _points_matured(db, PATIENT_USER_ID)),
     "points_matured_therapist": ({}, lambda db: _points_matured(db, THERAPIST_USER_ID)),
+    "package_expired_with_unused": ({}, lambda db: _package_expired(db, 2)),
+    "package_expired_one_unused": ({}, lambda db: _package_expired(db, 1)),
+    "package_expired_all_used": ({}, lambda db: _package_expired(db, 0)),
     "payout_approved": ({}, lambda db: _payout_decided(db, "APPROVED")),
     "payout_paid": ({}, lambda db: _payout_decided(db, "PAID")),
     "payout_rejected": (

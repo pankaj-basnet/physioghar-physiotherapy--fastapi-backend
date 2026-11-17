@@ -278,8 +278,13 @@ class TestMonthly:
         assert result.total_earned == Decimal(1500)
         assert sum(m.amount for m in result.monthly) == 0
 
-    def test_excluded_sessions_do_not_appear_in_the_chart(self):
+    def test_cash_sessions_appear_in_the_chart_as_cash(self):
         result = balance([session()], [payment(method="CASH", provider=None)])
+        assert sum(m.amount for m in result.monthly) == Decimal(1500)
+        assert sum(m.cash for m in result.monthly) == Decimal(1500)
+
+    def test_fully_refunded_sessions_do_not_appear_in_the_chart(self):
+        result = balance([session()], [payment(status="REFUNDED", method="CASH", provider=None)])
         assert sum(m.amount for m in result.monthly) == 0
 
     def test_refunds_reduce_the_month_too(self):
@@ -389,3 +394,39 @@ class TestReferralBonuses:
         result = compute_earnings([session()], [payment()], [], NOW, HOLD)
         assert result.total_earned == Decimal("1500.00")
         assert result.bonus_earned == Decimal("0.00")
+
+
+class TestCashEarned:
+    def test_a_cash_paid_completed_session_counts_as_cash_not_withdrawable(self):
+        result = balance([session()], [payment(method="CASH", provider="manual")])
+        assert result.cash_earned == Decimal("1500.00")
+        assert result.total_earned == result.available == 0
+
+    def test_a_completed_session_with_no_payment_counts_as_cash(self):
+        assert balance([session()], []).cash_earned == Decimal("1500.00")
+
+    def test_cash_has_no_hold(self):
+        recent = session(ended_at=NOW - timedelta(days=1))
+        result = balance([recent], [payment(method="CASH", provider="manual")])
+        assert result.cash_earned == Decimal("1500.00")
+        assert result.on_hold == 0
+
+    def test_online_paid_sessions_are_not_double_counted_as_cash(self):
+        assert balance([session()], [payment()]).cash_earned == 0
+
+    def test_online_paid_sessions_still_on_hold_are_not_cash(self):
+        recent = session(ended_at=NOW - timedelta(days=1))
+        assert balance([recent], [payment()]).cash_earned == 0
+
+    def test_fully_refunded_and_unfinished_sessions_are_not_cash(self):
+        refunded = payment(status="REFUNDED", method="CASH", provider="manual")
+        assert balance([session()], [refunded]).cash_earned == 0
+        assert balance([session(status="SCHEDULED")], []).cash_earned == 0
+
+    def test_cash_does_not_change_the_withdrawable_ledger(self):
+        online = session("s1", fee=1000.0)
+        cash = session("s2", fee=500.0)
+        result = balance([online, cash], [payment("s1", amount="1000.00")], [request(400, "PAID")])
+        assert result.total_earned == Decimal("1000.00")
+        assert result.cash_earned == Decimal("500.00")
+        assert result.available == Decimal("600.00")

@@ -97,12 +97,17 @@ class TestSummary:
 
         data = therapist_client.get(PATH).json()
 
-        assert data["totalEarned"] == 15000
+        # s4 has no online payment: collected in hand, counted but never withdrawable.
+        assert data["cashEarned"] == 3000
+        assert data["totalEarned"] == 18000
         assert data["onHold"] == 2000
         assert data["withdrawn"] == 4000
         assert data["inProgress"] == 1500
         assert data["available"] == 9500
-        assert data["totalEarned"] == data["withdrawn"] + data["inProgress"] + data["available"]
+        assert (
+            data["totalEarned"] - data["cashEarned"]
+            == data["withdrawn"] + data["inProgress"] + data["available"]
+        )
 
     def test_the_chart_counts_released_and_held_money_by_nepal_month(self, therapist_client, mock_db):
         now = datetime.now(UTC)
@@ -115,7 +120,9 @@ class TestSummary:
         monthly = therapist_client.get(PATH).json()["monthly"]
 
         this_month = to_nepal(now).strftime("%Y-%m")
-        assert monthly[-1] == {"month": this_month, "amount": 1000, "partial": True, "bonus": 0}
+        assert monthly[-1] == {
+            "month": this_month, "amount": 1000, "partial": True, "bonus": 0, "cash": 0
+        }
 
     def test_amounts_are_json_numbers_with_two_decimals_at_most(self, therapist_client, mock_db):
         setup(

@@ -719,5 +719,35 @@
       "refType": "PAYOUT",
       "refId": "po-1"
     }
+  ],
+  "package_expired_with_unused": [
+    {
+      "type": "PACKAGE_EXPIRED",
+      "recipientRole": "PATIENT",
+      "title": "Your package has expired",
+      "body": "Knee Replacement Therapy expired on 17 Jan 2027. 2 unused sessions can no longer be booked.",
+      "refType": "PACKAGE",
+      "refId": "purchase-1"
+    }
+  ],
+  "package_expired_one_unused": [
+    {
+      "type": "PACKAGE_EXPIRED",
+      "recipientRole": "PATIENT",
+      "title": "Your package has expired",
+      "body": "Knee Replacement Therapy expired on 17 Jan 2027. 1 unused session can no longer be booked.",
+      "refType": "PACKAGE",
+      "refId": "purchase-1"
+    }
+  ],
+  "package_expired_all_used": [
+    {
+      "type": "PACKAGE_EXPIRED",
+      "recipientRole": "PATIENT",
+      "title": "Your package has expired",
+      "body": "Knee Replacement Therapy expired on 17 Jan 2027. Every session in it was used.",
+      "refType": "PACKAGE",
+      "refId": "purchase-1"
+    }
   ]
 }

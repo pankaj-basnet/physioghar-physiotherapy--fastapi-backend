@@ -1,5 +1,9 @@
 """Runs the reminder pass once a minute for as long as the API is up.
 
+The same tick also expires therapy packages whose validity has run out (see
+`package_purchase.expire_overdue_packages`). That pass is idempotent too: each
+purchase is claimed with a compare-and-set before anything happens to it.
+
 The loop lives inside the API process: there is no separate worker to deploy.
 That is safe with several processes because the pass claims each reminder in
 the database before sending it (see `reminders.py`); two loops just race for
@@ -18,6 +22,7 @@ from prisma import Prisma
 
 from app.config import settings
 from app.database import db
+from app.services.package_purchase import expire_overdue_packages
 from app.services.reminders import run_reminder_pass
 
 logger = logging.getLogger(__name__)
@@ -39,6 +44,12 @@ async def reminder_loop(
                 logger.info("visit reminders sent", extra={"count": sent})
         except Exception:
             logger.exception("reminder pass failed")
+        try:
+            expired = await expire_overdue_packages(database)
+            if expired:
+                logger.info("therapy packages expired", extra={"count": expired})
+        except Exception:
+            logger.exception("package expiry pass failed")
         await sleep(INTERVAL_SECONDS)
 
 

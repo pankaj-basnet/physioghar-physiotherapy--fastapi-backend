@@ -22,6 +22,13 @@ def _no_leftover_task(monkeypatch):
     monkeypatch.setattr(reminder_scheduler, "_task", None)
 
 
+@pytest.fixture(autouse=True)
+def expiry(monkeypatch):
+    run = AsyncMock(return_value=0)
+    monkeypatch.setattr(reminder_scheduler, "expire_overdue_packages", run)
+    return run
+
+
 def _sleeps_then_cancels(times):
     """A fake `asyncio.sleep` that lets `times` pauses pass, then cancels the loop."""
     slept = []
@@ -35,6 +42,28 @@ def _sleeps_then_cancels(times):
 
 
 class TestLoop:
+    async def test_each_tick_also_expires_overdue_packages(self, monkeypatch, expiry):
+        monkeypatch.setattr(reminder_scheduler, "run_reminder_pass", AsyncMock(return_value=0))
+        sleep, _ = _sleeps_then_cancels(2)
+        db = MagicMock()
+
+        with pytest.raises(asyncio.CancelledError):
+            await reminder_loop(db, sleep=sleep)
+
+        assert expiry.await_count == 2
+        expiry.assert_awaited_with(db)
+
+    async def test_a_failed_reminder_pass_does_not_skip_expiry(self, monkeypatch, expiry):
+        monkeypatch.setattr(
+            reminder_scheduler, "run_reminder_pass", AsyncMock(side_effect=RuntimeError)
+        )
+        sleep, _ = _sleeps_then_cancels(1)
+
+        with pytest.raises(asyncio.CancelledError):
+            await reminder_loop(MagicMock(), sleep=sleep)
+
+        expiry.assert_awaited_once()
+
     async def test_it_runs_a_pass_then_sleeps_a_minute_and_repeats(self, monkeypatch):
         run = AsyncMock(side_effect=[1, 0, 2])
         monkeypatch.setattr(reminder_scheduler, "run_reminder_pass", run)

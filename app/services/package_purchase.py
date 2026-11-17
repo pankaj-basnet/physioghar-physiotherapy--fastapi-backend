@@ -4,6 +4,11 @@ A purchase moves CART -> PENDING_PAYMENT -> ACTIVE -> COMPLETED. It goes back to
 CART if its gateway payment fails, so the patient can simply try again. Cash is
 ACTIVE at once and collected at the first visit, like a cash booking. An admin
 can move an ACTIVE purchase to CANCELLED, which refunds its unused visits.
+
+Each paid purchase carries `expiresAt`: the purchase moment plus the package's
+`validityMonths`. Once that passes, an ACTIVE purchase becomes EXPIRED. Its
+sessions not yet used are forfeited without a refund and visits booked from the
+expiry day on are called off (see `expire_overdue_packages`).
 """
 
 import logging
@@ -24,6 +29,9 @@ PENDING_PAYMENT = "PENDING_PAYMENT"
 ACTIVE = "ACTIVE"
 COMPLETED = "COMPLETED"
 CANCELLED = "CANCELLED"
+EXPIRED = "EXPIRED"
+
+DEFAULT_VALIDITY_MONTHS = 2
 
 VOUCHER_REF = "PACKAGE_PURCHASE"
 HOLD_MINUTES = 10
@@ -67,6 +75,52 @@ def _active_sessions(purchase) -> list:
 
 def remaining_to_schedule(purchase) -> int:
     return max(purchase.sessionsTotal - len(_active_sessions(purchase)), 0)
+
+
+def add_months(moment: datetime, months: int) -> datetime:
+    """`moment` moved on by calendar months, clamped to the month's last day
+    (31 Jan + 1 month is 28 or 29 Feb)."""
+    index = moment.month - 1 + months
+    year, month = moment.year + index // 12, index % 12 + 1
+    next_month = date(year + month // 12, month % 12 + 1, 1)
+    last_day = (next_month - timedelta(days=1)).day
+    return moment.replace(year=year, month=month, day=min(moment.day, last_day))
+
+
+async def validity_months(db: Prisma, purchase) -> int:
+    """The package's validity, or the default once its catalogue row is gone."""
+    package_id = getattr(purchase, "packageId", None)
+    if package_id:
+        package = await db.package.find_unique(where={"id": package_id})
+        months = getattr(package, "validityMonths", None) if package else None
+        if months:
+            return int(months)
+    return DEFAULT_VALIDITY_MONTHS
+
+
+async def paid_fields(db: Prisma, purchase, now: datetime) -> dict:
+    """What a purchase gets the moment it is paid for: its purchase time and
+    the expiry that follows from it."""
+    return {
+        "purchasedAt": now,
+        "expiresAt": add_months(now, await validity_months(db, purchase)),
+    }
+
+
+def is_past_expiry(purchase, now: datetime | None = None) -> bool:
+    expires = getattr(purchase, "expiresAt", None)
+    if expires is None:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires <= (now or datetime.now(timezone.utc))
+
+
+def schedulable_count(purchase, now: datetime | None = None) -> int:
+    """Sessions the patient can still put dates on: none once it has expired."""
+    if purchase.status != ACTIVE or is_past_expiry(purchase, now):
+        return 0
+    return remaining_to_schedule(purchase)
 
 
 async def find_owned(db: Prisma, user_id: str, purchase_id: str):
@@ -170,7 +224,7 @@ async def activate_after_payment(db: Prisma, payment):
             data={
                 "status": ACTIVE,
                 "holdExpiresAt": None,
-                "purchasedAt": datetime.now(timezone.utc),
+                **await paid_fields(db, purchase, datetime.now(timezone.utc)),
             },
         )
         return "COMPLETED"
@@ -216,6 +270,80 @@ async def expire_stale_holds(db: Prisma) -> None:
             await cancel_pending_payment(db, purchase)
     except Exception:
         logger.exception("Could not sweep expired package holds")
+
+
+async def expire_overdue_packages(db: Prisma, now: datetime | None = None) -> int:
+    """Close every ACTIVE purchase whose `expiresAt` has passed. Returns how many
+    were expired. Never raises: it runs on a timer and inside requests.
+
+    Unused sessions are forfeited, with no refund. Visits booked from the expiry
+    day on are called off; earlier ones that were never closed are left for the
+    therapist to complete or cancel, since they may well have happened. A cash
+    payment still waiting to be collected is cancelled when no visit was ever
+    completed, because no money changed hands.
+    """
+    from app.services.notification_events import (
+        notify_package_expired,
+        notify_session_cancelled,
+    )
+    from app.services.payments.gateway import CANCELLED as PAYMENT_CANCELLED
+    from app.services.payments.gateway import PENDING as PAYMENT_PENDING
+    from app.services.payments.state import InvalidTransition, status_of, transition_payment
+    from app.services.session_lifecycle import after_status_change
+
+    now = now or datetime.now(timezone.utc)
+    expired = 0
+    try:
+        overdue = await db.packagepurchase.find_many(
+            where={"status": ACTIVE, "expiresAt": {"lte": now}}, include=_INCLUDE
+        )
+    except Exception:
+        logger.exception("Could not look up expired packages")
+        return 0
+
+    for purchase in overdue or []:
+        try:
+            # Compare-and-set, so two sweeps cannot both expire and notify.
+            claimed = await db.packagepurchase.update_many(
+                where={"id": purchase.id, "status": ACTIVE}, data={"status": EXPIRED}
+            )
+            if not claimed:
+                continue
+            expired += 1
+
+            expiry_day = purchase.expiresAt.date()
+            visits = purchase.sessions or []
+            for visit in visits:
+                if _visit_status(visit) not in _CANCELLABLE_VISITS:
+                    continue
+                if visit.date.date() < expiry_day:
+                    continue
+                changed = await db.session.update_many(
+                    where={"id": visit.id, "status": {"in": _CANCELLABLE_VISITS}},
+                    data={"status": "CANCELLED"},
+                )
+                if changed:
+                    await notify_session_cancelled(db, visit.id)
+                    await after_status_change(db, visit.id, "CANCELLED")
+
+            completed = sum(1 for v in visits if _visit_status(v) == "COMPLETED")
+            if completed == 0 and purchase.paymentId:
+                payment = await db.payment.find_unique(where={"id": purchase.paymentId})
+                if payment is not None and status_of(payment) == PAYMENT_PENDING:
+                    try:
+                        await transition_payment(
+                            db, payment, PAYMENT_CANCELLED, source="session",
+                            detail="package expired before its first visit",
+                        )
+                    except InvalidTransition:
+                        logger.info("Payment %s already moved on", payment.id)
+
+            await notify_package_expired(
+                db, purchase, unused=max(purchase.sessionsTotal - completed, 0)
+            )
+        except Exception:
+            logger.exception("Could not expire package purchase %s", purchase.id)
+    return expired
 
 
 async def on_visit_completed(db: Prisma, session) -> list[str]:
@@ -412,11 +540,27 @@ async def availability_summary(db: Prisma, therapist_id: str) -> dict:
     }
 
 
+def _check_fits_validity(purchase, dates: list[date]) -> None:
+    """Every visit has to fall before the package expires."""
+    expires = getattr(purchase, "expiresAt", None)
+    if expires is None or not dates:
+        return
+    if dates[-1] >= expires.date():
+        last = (expires.date() - timedelta(days=1)).strftime("%d %b %Y")
+        raise ValueError(
+            f"Your package is valid until {last}. Choose an earlier start date "
+            "so every visit fits."
+        )
+
+
 async def schedule_options(
     db: Prisma, purchase, therapist_id: str | None, start: date, weekdays: list[str]
 ) -> dict:
+    if is_past_expiry(purchase):
+        raise ValueError("This package has expired.")
     count = remaining_to_schedule(purchase)
     dates = visit_dates(start, purchase.weeks, weekdays, count)
+    _check_fits_validity(purchase, dates)
     if therapist_id:
         if not await is_eligible_therapist(db, purchase, therapist_id):
             raise ValueError("That physiotherapist doesn't deliver this package.")
@@ -447,6 +591,8 @@ async def schedule_visits(
     allow_outside_area: bool = False,
 ):
     """Book every remaining visit, or none of them."""
+    if purchase.status == EXPIRED or is_past_expiry(purchase):
+        raise ValueError("This package has expired.")
     if purchase.status != ACTIVE:
         raise ValueError("This package is not ready to be scheduled.")
     count = remaining_to_schedule(purchase)
@@ -457,6 +603,7 @@ async def schedule_visits(
     dates = visit_dates(start, purchase.weeks, weekdays, count)
     if len(dates) < count:
         raise ValueError("Those days do not fit every session in this package.")
+    _check_fits_validity(purchase, dates)
 
     if therapist_id:
         # Server-side check: the picker only lists qualified therapists, but the API must too.
