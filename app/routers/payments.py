@@ -40,6 +40,7 @@ from app import (
     update_session,
 )
 from app.models.refund import PatientRefundClaim, PayoutDetails
+from app.services.patient import missing_booking_fields, profile_incomplete_detail
 from app.services.payment_methods import is_method_enabled
 from app.services.prescriptions import is_own_prescription_url
 from app.services.rewards import (
@@ -52,6 +53,7 @@ from app.services.rewards import (
 from app.services.platform_fee import get_platform_fee_percent, platform_fee_for
 from app.services.points import award_referral_for_booking, get_config as get_points_config, redeem
 from app.services.service_area_check import ServiceAreaError, outside_area_detail
+from app.services.session import PATIENT_CONFLICT, PATIENT_CONFLICT_MESSAGE
 from app.services.session_lifecycle import after_status_change
 from app.services.cash_payments import is_cash
 from app.services.payments import COMPLETED as PAYMENT_COMPLETED
@@ -214,6 +216,13 @@ async def process_booking_payment(
         if previous:
             return await _replay_idempotent_booking(db, previous, current_user)
 
+    missing = await missing_booking_fields(db, current_user)
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=profile_incomplete_detail(missing),
+        )
+
     voucher = None
     if data.voucherCode:
         if data.pointsToUse > 0:
@@ -274,6 +283,10 @@ async def process_booking_payment(
     except ValueError as e:
         if str(e) == "CONFLICT":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_SLOT_TAKEN)
+        if str(e) == PATIENT_CONFLICT:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=PATIENT_CONFLICT_MESSAGE
+            )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     # Points come off the session fee, before anything is charged. A refusal

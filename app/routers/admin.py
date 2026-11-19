@@ -153,7 +153,12 @@ from app.services.refund import (
     update_refund,
 )
 from app.services.activity_log import log_admin_activity, get_activity_logs
-from app.services.session import list_pending_requests, resolve_session_request
+from app.services.session import (
+    PATIENT_CONFLICT,
+    PATIENT_CONFLICT_MESSAGE,
+    list_pending_requests,
+    resolve_session_request,
+)
 from app.models.verification import (
     VerificationCreate,
     VerificationListResponse,
@@ -674,6 +679,11 @@ async def resolve_reschedule_request(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="That time slot is already booked — please choose another.",
+        )
+    if error == PATIENT_CONFLICT:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The patient already has a visit at that time — please choose another.",
         )
     if error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)

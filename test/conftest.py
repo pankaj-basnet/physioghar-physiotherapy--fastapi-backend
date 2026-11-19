@@ -101,6 +101,10 @@ MOCK_PATIENT = SimpleNamespace(
     role="PATIENT",
     city="Kathmandu",
     phone="9800000001",
+    # A complete profile: booking refuses a patient without these.
+    phoneVerifiedAt=NOW,
+    dob=datetime(1990, 1, 1),
+    gender="Female",
     specialty=None,
     status="APPROVED",
     referralCode="SAHA-TEST1234",
