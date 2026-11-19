@@ -19,6 +19,7 @@ from app import (
     TherapistResponse,
     get_therapists,
 )
+from app.services.platform_fee import add_patient_prices
 
 router = APIRouter(prefix="/clinics", tags=["Clinics"])
 
@@ -39,10 +40,9 @@ async def list_therapists_for_clinic(
         **pagination,
     )
 
-    return TherapistListResponse(
-        therapists=[TherapistResponse.model_validate(t) for t in therapists],
-        total=total,
-    )
+    items = [TherapistResponse.model_validate(t) for t in therapists]
+    await add_patient_prices(db, items)
+    return TherapistListResponse(therapists=items, total=total)
 
 
 

@@ -42,6 +42,20 @@ async def set_platform_fee_percent(db: Prisma, percent: float) -> float:
     return percent
 
 
+async def add_patient_prices(db: Prisma, items) -> None:
+    """Set `platformFee` and `totalPrice` on each therapist response, so a
+    list shows the same per-session total the booking will charge (before any
+    points or voucher). The setting is read once for the whole page."""
+    percent = await get_platform_fee_percent(db)
+    for item in items:
+        price = item.price
+        if not isinstance(price, (int, float)) or price <= 0:
+            continue
+        fee = platform_fee_for(float(price), percent)
+        item.platformFee = fee
+        item.totalPrice = float(price) + fee
+
+
 def platform_fee_for(session_fee: float, percent: float, currency: str = "NPR") -> float:
     """The fee as every screen shows it, rounded half up.
 

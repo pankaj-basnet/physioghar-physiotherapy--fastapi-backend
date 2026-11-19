@@ -109,6 +109,42 @@ async def validate_family_member(db: Prisma, user_id: str, family_member_id: str
     return member
 
 
+#: Sessions that occupy a time. A PENDING_HOLD (gateway payment not yet
+#: confirmed) never does, so an abandoned payment can be retried at once.
+ACTIVE_SLOT_STATUSES = ["SCHEDULED", "IN_PROGRESS"]
+
+#: Raised / returned when the patient already has a visit at that time.
+PATIENT_CONFLICT = "PATIENT_CONFLICT"
+PATIENT_CONFLICT_MESSAGE = "You already have a visit booked at this time — please choose another."
+
+
+async def _active_session_at(
+    db: Prisma,
+    owner: dict,
+    date_obj,
+    time_str: str,
+    exclude_session_id: str | None = None,
+) -> bool:
+    """True if an active session matching `owner` (e.g. ``{"therapistId": x}``)
+    exists on that day at that time."""
+    if isinstance(date_obj, str):
+        try:
+            date_obj = datetime.fromisoformat(date_obj)
+        except ValueError:
+            date_obj = datetime.strptime(date_obj, "%Y-%m-%d")
+    day_start = date_obj.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = date_obj.replace(hour=23, minute=59, second=59, microsecond=999999)
+    where: dict = {
+        **owner,
+        "date": {"gte": day_start, "lte": day_end},
+        "time": time_str,
+        "status": {"in": ACTIVE_SLOT_STATUSES},
+    }
+    if exclude_session_id:
+        where["id"] = {"not": exclude_session_id}
+    return await db.session.count(where=where) > 0
+
+
 async def is_slot_booked(
     db: Prisma,
     therapist_id: str,
@@ -119,25 +155,24 @@ async def is_slot_booked(
     """Return True if the therapist/date/time slot is already occupied by an
     active (scheduled or in-progress) session. Used to prevent two patients
     booking the same time slot of the same therapist."""
-    from datetime import datetime as dt
+    return await _active_session_at(
+        db, {"therapistId": therapist_id}, date_obj, time_str, exclude_session_id
+    )
 
-    if isinstance(date_obj, str):
-        try:
-            date_obj = dt.fromisoformat(date_obj)
-        except ValueError:
-            date_obj = dt.strptime(date_obj, "%Y-%m-%d")
-    day_start = date_obj.replace(hour=0, minute=0, second=0, microsecond=0)
-    day_end = date_obj.replace(hour=23, minute=59, second=59, microsecond=999999)
-    where: dict = {
-        "therapistId": therapist_id,
-        "date": {"gte": day_start, "lte": day_end},
-        "time": time_str,
-        "status": {"in": ["SCHEDULED", "IN_PROGRESS"]},
-    }
-    if exclude_session_id:
-        where["id"] = {"not": exclude_session_id}
-    existing = await db.session.count(where=where)
-    return existing > 0
+
+async def is_patient_slot_booked(
+    db: Prisma,
+    patient_id: str,
+    date_obj,
+    time_str: str,
+    exclude_session_id: str | None = None,
+) -> bool:
+    """Return True if the patient already has an active session at that
+    date/time (with any therapist). Prevents a patient double-booking
+    themselves."""
+    return await _active_session_at(
+        db, {"patientId": patient_id}, date_obj, time_str, exclude_session_id
+    )
 
 
 async def expire_stale_pending_holds(db: Prisma, hold_minutes: int = 20):
@@ -248,6 +283,8 @@ async def create_session(db: Prisma, data: dict):
         raise ValueError("Invalid family member")
     if await is_slot_booked(db, data["therapistId"], data["date"], data["time"]):
         raise ValueError("CONFLICT")
+    if await is_patient_slot_booked(db, data["patientId"], data["date"], data["time"]):
+        raise ValueError(PATIENT_CONFLICT)
     create_data = {
         "therapistId": data["therapistId"],
         "patientId": data["patientId"],
@@ -831,6 +868,10 @@ async def _validate_slot_change(db: Prisma, session, new_date: str, new_time: st
     )
     if conflict:
         return "CONFLICT"
+    if await is_patient_slot_booked(
+        db, session.patientId, new_date, new_time, exclude_session_id=session.id
+    ):
+        return PATIENT_CONFLICT
 
     therapist = getattr(session, "therapist", None)
     therapist_user_id = (

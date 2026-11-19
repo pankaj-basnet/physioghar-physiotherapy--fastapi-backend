@@ -40,11 +40,14 @@ from app import (
 from app.clock import is_no_response, nepal_now
 from app.models.session import DisputeCompletionRequest, DisputeCompletionResponse
 from app.services.notification_events import notify_session_confirmed
+from app.services.patient import missing_booking_fields, profile_incomplete_detail
 from app.services.report import attach_report_flags
 from app.services.service_area_check import ServiceAreaError, outside_area_detail
 from app.services.session import (
     NO_RESPONSE,
     NO_RESPONSE_MESSAGE,
+    PATIENT_CONFLICT,
+    PATIENT_CONFLICT_MESSAGE,
     RESCHEDULE_TOO_LATE,
     RESCHEDULE_TOO_LATE_MESSAGE,
 )
@@ -341,6 +344,12 @@ async def book_session(
 ):
     if current_user.role != Role.PATIENT:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+    missing = await missing_booking_fields(db, current_user)
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=profile_incomplete_detail(missing),
+        )
     try:
         session = await create_session(
             db,
@@ -374,6 +383,10 @@ async def book_session(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="That time slot was just booked — please choose another.",
             )
+        if str(e) == PATIENT_CONFLICT:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=PATIENT_CONFLICT_MESSAGE
+            )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     # Off the response path: the patient gets their booking back even if the
@@ -400,6 +413,10 @@ async def reschedule_session_by_id(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="That slot was just booked — please choose another.",
+        )
+    if error == PATIENT_CONFLICT:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=PATIENT_CONFLICT_MESSAGE
         )
     if error == NO_RESPONSE:
         raise HTTPException(
