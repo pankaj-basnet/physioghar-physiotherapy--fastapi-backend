@@ -221,6 +221,10 @@ class TestUserResponse:
         assert "phoneVerifiedAt" not in response.json()
 
     def test_me_reports_unverified(self, patient_client):
+        patient_client.app.dependency_overrides[get_current_user_lenient] = (
+            lambda: _user(phoneVerifiedAt=None)
+        )
+
         response = patient_client.get("/api/v1/auth/me")
 
         assert response.json()["phoneVerified"] is False

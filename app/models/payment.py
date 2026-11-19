@@ -117,6 +117,10 @@ class SessionPaymentResponse(BaseModel):
     outsideServiceArea: bool = False
     # Derived (SCRUM-126), see Session.noResponse.
     noResponse: bool = False
+    # SCRUM-130, see SessionResponse.
+    patientConfirmedAt: datetime | None = None
+    completionDisputed: bool = False
+    awaitingConfirmation: bool = False
     fee: float
     notes: str | None = None
     healthCondition: str | None = None

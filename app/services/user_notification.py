@@ -80,7 +80,14 @@ async def delete_session_notifications(db: Prisma, session_id: str) -> int:
     result = await db.notification.delete_many(
         where={
             "refId": session_id,
-            "type": {"in": [NotificationType.SESSION_COMPLETED, NotificationType.SESSION_RATE_REQUEST]},
+            "type": {
+                "in": [
+                    NotificationType.SESSION_COMPLETED,
+                    NotificationType.SESSION_RATE_REQUEST,
+                    NotificationType.SESSION_CONFIRM_REQUEST,
+                    NotificationType.SESSION_CONFIRMED,
+                ]
+            },
         }
     )
     return int(result) if isinstance(result, int) else 0

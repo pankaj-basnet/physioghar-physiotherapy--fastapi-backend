@@ -17,6 +17,109 @@ SESSION_CREATE_DATA = {
 }
 
 
+def _patient_has_visit_at_that_time(where):
+    # The therapist is free; only the patient's own count finds a session.
+    return 1 if "patientId" in where else 0
+
+
+class TestPatientDoubleBooking:
+    def test_booking_returns_409(self, patient_client, mock_db):
+        mock_db.session.count.side_effect = _patient_has_visit_at_that_time
+
+        response = patient_client.post(
+            "/api/v1/sessions",
+            json={**SESSION_CREATE_DATA, "therapistId": "therapist-2"},
+        )
+
+        assert response.status_code == 409
+        assert "already have a visit" in response.json()["detail"]
+        mock_db.session.create.assert_not_awaited()
+
+    def test_payment_booking_returns_409(self, patient_client, mock_db):
+        mock_db.familymember.find_unique.return_value = None
+        mock_db.session.find_many.return_value = []
+        mock_db.session.count.side_effect = _patient_has_visit_at_that_time
+
+        response = patient_client.post(
+            "/api/v1/payments/process",
+            json={**SESSION_CREATE_DATA, "paymentMethod": "cash"},
+        )
+
+        assert response.status_code == 409
+        assert "already have a visit" in response.json()["detail"]
+        mock_db.session.create.assert_not_awaited()
+
+    async def test_pending_hold_does_not_block_the_patient(self, mock_db):
+        from app.services.session import is_patient_slot_booked
+
+        mock_db.session.count.return_value = 0
+        assert not await is_patient_slot_booked(mock_db, "p1", "2099-07-01", "10:00")
+        where = mock_db.session.count.call_args.kwargs["where"]
+        assert where["patientId"] == "p1"
+        assert "PENDING_HOLD" not in where["status"]["in"]
+
+    async def test_reschedule_onto_own_visit_is_refused(self, mock_db):
+        from app.services.session import PATIENT_CONFLICT, _validate_slot_change
+
+        session = SimpleNamespace(
+            id="session-1",
+            patientId="patient-1",
+            therapistId="therapist-1",
+            date=datetime(2099, 7, 1),
+            time="10:00",
+        )
+        mock_db.session.find_first.return_value = None
+        mock_db.session.count.side_effect = _patient_has_visit_at_that_time
+
+        error = await _validate_slot_change(mock_db, session, "2099-07-02", "11:00")
+
+        assert error == PATIENT_CONFLICT
+        where = mock_db.session.count.call_args.kwargs["where"]
+        assert where["id"] == {"not": "session-1"}
+
+
+class TestProfileRequiredForBooking:
+    @pytest.mark.parametrize(
+        "change, field",
+        [
+            ({"phoneVerifiedAt": None}, "phoneVerified"),
+            ({"phone": ""}, "phone"),
+            ({"dob": None}, "dob"),
+            ({"gender": "Any"}, "gender"),
+            ({"city": "  "}, "city"),
+        ],
+    )
+    def test_booking_is_refused_with_the_missing_fields(
+        self, patient_client, mock_db, change, field
+    ):
+        from app import get_current_user
+        from .conftest import _test_app
+
+        mock_db.patientprofile.find_unique.return_value = None
+        user = SimpleNamespace(**{**vars(MOCK_PATIENT), **change})
+        _test_app.dependency_overrides[get_current_user] = lambda: user
+
+        for path, body in (
+            ("/api/v1/sessions", SESSION_CREATE_DATA),
+            ("/api/v1/payments/process", {**SESSION_CREATE_DATA, "paymentMethod": "cash"}),
+        ):
+            response = patient_client.post(path, json=body)
+            assert response.status_code == 400, path
+            detail = response.json()["detail"]
+            assert detail["code"] == "PROFILE_INCOMPLETE"
+            assert detail["missingFields"] == [field]
+        mock_db.session.create.assert_not_awaited()
+
+    async def test_the_patient_profile_is_read_before_the_user(self, mock_db):
+        from app.services.patient import missing_booking_fields
+
+        user = SimpleNamespace(**{**vars(MOCK_PATIENT), "dob": None, "gender": None})
+        mock_db.patientprofile.find_unique.return_value = SimpleNamespace(
+            name="Test Patient", city="Pokhara", dob=datetime(1990, 1, 1), gender="Male"
+        )
+        assert await missing_booking_fields(mock_db, user) == []
+
+
 class TestCreateSession:
     def test_create_by_patient(self, patient_client, mock_db):
         mock_db.session.count.return_value = 0

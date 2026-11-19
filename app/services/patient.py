@@ -27,6 +27,56 @@ async def get_patient_profile(db: Prisma, user_id: str):
     return profile
 
 
+PROFILE_INCOMPLETE_CODE = "PROFILE_INCOMPLETE"
+PROFILE_INCOMPLETE_MESSAGE = "Please complete your profile before booking a session."
+
+
+def _filled(value) -> bool:
+    return bool(value.strip()) if isinstance(value, str) else value is not None
+
+
+async def missing_booking_fields(db: Prisma, user) -> list[str]:
+    """Profile fields a patient must fill in before they can book, in the
+    order the app shows them. Empty list when the profile is complete.
+
+    The patient profile is read first and the `User` row is the fallback,
+    matching how the profile is created (`upsert_patient_profile`). The phone
+    is always `User.phone`: the profile only mirrors it.
+    """
+    profile = await db.patientprofile.find_unique(where={"userId": user.id})
+
+    def pick(field: str):
+        value = getattr(profile, field, None) if profile else None
+        return value if _filled(value) else getattr(user, field, None)
+
+    gender = pick("gender")
+    missing = []
+    if not _filled(pick("name")):
+        missing.append("name")
+    if not _filled(getattr(user, "phone", None)):
+        missing.append("phone")
+    elif not getattr(user, "phoneVerifiedAt", None):
+        missing.append("phoneVerified")
+    if not _filled(pick("city")):
+        missing.append("city")
+    if not _filled(pick("dob")):
+        missing.append("dob")
+    # "Any" is the default a profile is created with, not a real answer.
+    if not _filled(gender) or str(gender).strip().casefold() == "any":
+        missing.append("gender")
+    return missing
+
+
+def profile_incomplete_detail(missing: list[str]) -> dict:
+    """HTTPException detail for a refused booking (same shape as
+    `outside_area_detail`: clients match `detail.code`)."""
+    return {
+        "code": PROFILE_INCOMPLETE_CODE,
+        "message": PROFILE_INCOMPLETE_MESSAGE,
+        "missingFields": missing,
+    }
+
+
 async def upsert_patient_profile(db: Prisma, user_id: str, data: dict):
     # The profile phone is not written from here: `User.phone` is the source and
     # `set_user_phone` mirrors it, so a profile is created from the user's number.
@@ -50,6 +100,7 @@ async def upsert_patient_profile(db: Prisma, user_id: str, data: dict):
             "phone": user.phone if user and user.phone else "",
             "city": filtered.get("city") or (user.city if user and user.city else "Kathmandu"),
             "gender": filtered.get("gender") or "Any",
+            "address": filtered.get("address")
         }
         if "address" in filtered:
             create_data["address"] = filtered["address"]

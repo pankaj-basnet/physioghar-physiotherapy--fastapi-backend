@@ -248,6 +248,14 @@ SCENARIOS = {
         {"session": _session(endedAt=datetime.now(UTC)), "reviewed": True},
         lambda db: events.notify_session_completed(db, "session-1"),
     ),
+    "confirmed_by_patient": (
+        {},
+        lambda db: events.notify_session_confirmed(db, "session-1"),
+    ),
+    "complete_reminder": (
+        {},
+        lambda db: events.notify_complete_reminder(db, "session-1"),
+    ),
     "payment_for_home_visit": ({"payment": _payment()}, _payment_received),
     "payment_for_clinic_visit": (
         {"session": CLINIC, "payment": _payment(method="bank_transfer")},

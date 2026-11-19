@@ -120,6 +120,7 @@ class SignupRequest(BaseModel):
     password: str | None = None
     role: Literal["PATIENT", "THERAPIST"] = "PATIENT"
     city: str | None = None
+    address: str | None = None
     phone: str | None = None
     dob: str | None = None
     specialty: str | None = None

@@ -85,10 +85,19 @@ is the unit a user will later switch push on or off. It lives in
 | `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
 | `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | A session's status moves to `COMPLETED` (`POST /sessions/{id}/end`, or an admin through `PUT /sessions/{id}`). | `SESSION` / session id |
 | `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when that session can be rated: it has no review and its rating window (14 days from the visit's end) is open. Tapping it opens the rating screen for the session. | `SESSION` / session id |
+| `SESSION_CONFIRM_REQUEST` | `BOOKINGS` | **Patient** | Same event, always (also for cash visits and for a visit that can no longer be rated): "Did your visit with {therapist} happen? Tap to confirm." Written after the completion/rating row so it sits on top of the feed. Tapping it opens the patient's past bookings, where the visit carries `awaitingConfirmation: true`. Once per session. | `SESSION` / session id |
+| `SESSION_CONFIRMED` | `BOOKINGS` | **Therapist** | `POST /sessions/{id}/confirm-completion`, the first time only (a repeat tap and an admin's `PUT /admin/bookings/{id}/completion` write nothing): "{patient} confirmed your visit. Your payment is released." | `SESSION` / session id |
 | `PACKAGE_EXPIRED` | `BOOKINGS` | **Patient** | A paid therapy package passes its `expiresAt` (purchase + the package's `validityMonths`). Raised by the expiry pass on the scheduler tick, or lazily on `GET /packages/me/purchases`. Unused sessions are forfeited without a refund; visits booked from the expiry day on are cancelled and each gets its own `SESSION_CANCELLED`. | `PACKAGE` / purchase id |
 
 Notes:
 
+* `SESSION_CONFIRM_REQUEST` and `SESSION_CONFIRMED` are the two ends of the
+  patient's completion check (SCRUM-130): the patient is asked, and their
+  answer releases the therapist's earnings early. A patient who reports a
+  problem instead (`POST /sessions/{id}/dispute-completion`) writes no
+  notification; the report becomes a complaint for admin. An admin resetting a
+  completed visit (`POST /admin/sessions/{id}/reset`) deletes both rows, with
+  the completion and rating ones.
 * `SESSION_DECLINE_REQUESTED` is an acknowledgement to the therapist, not a
   warning to the patient. The patient hears nothing until the decision lands as
   a `SESSION_CANCELLED`.
@@ -151,11 +160,15 @@ them in the template editor. Every other type pushes by default.
 |---|---|---|---|---|
 | `SESSION_REMINDER_24H` | `REMINDERS` | **Both** (separate rows, different copy) | The reminder pass finds a `SCHEDULED` session starting in the next 23 to 24 hours. Once per slot. | `SESSION` / session id |
 | `SESSION_REMINDER_1H` | `REMINDERS` | **Both** (separate rows, different copy) | The same pass, for a session starting in the next 30 to 60 minutes. Once per slot. | `SESSION` / session id |
+| `SESSION_COMPLETE_REMINDER` | `REMINDERS` | **Therapist only** | The completion pass finds a visit still `SCHEDULED` at least 30 minutes after its start (and less than 24 hours after it), or `IN_PROGRESS` for more than 4 hours: "Did your visit with {patient} happen? Start it or mark it completed, otherwise the patient sees it as no response." Once per session, ever. | `SESSION` / session id |
 
 Written by the scheduler in `app/services/reminders.py`, not by a request, and
 deduplicated by the `SessionReminder` claim table rather than `notify_once`: a
-rescheduled session is a new slot and is reminded again. `REMINDERS` is a
-category users can switch off; see [push_notifications.md](push_notifications.md).
+rescheduled session is a new slot and is reminded again. The exception is
+`SESSION_COMPLETE_REMINDER`, whose claim uses the fixed slot key `COMPLETE`
+(kind `COMPLETE`), so a session is nudged at most once however it is moved.
+`REMINDERS` is a category users can switch off; see
+[push_notifications.md](push_notifications.md).
 
 ## Idempotency
 

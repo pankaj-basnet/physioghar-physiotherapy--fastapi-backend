@@ -20,7 +20,12 @@ from prisma import Prisma
 from app.services.availability import get_slots_for_range
 from app.services.payments.money import quantize, to_decimal
 from app.services.rewards import release_vouchers
-from app.services.session import _starts_in_past, create_session
+from app.services.session import (
+    PATIENT_CONFLICT,
+    PATIENT_CONFLICT_MESSAGE,
+    _starts_in_past,
+    create_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -647,6 +652,8 @@ async def schedule_visits(
             await db.session.update(where={"id": session_id}, data={"status": "CANCELLED"})
         if str(exc) == "CONFLICT":
             raise SlotUnavailable() from exc
+        if str(exc) == PATIENT_CONFLICT:
+            raise ValueError(PATIENT_CONFLICT_MESSAGE) from exc
         raise
 
     updated = await db.packagepurchase.update(

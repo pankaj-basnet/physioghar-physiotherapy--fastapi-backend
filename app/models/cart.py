@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app.models.product import ProductResponse
 
@@ -7,8 +7,14 @@ from app.models.product import ProductResponse
 class CartItemCreate(BaseModel):
     productId: str
     type: str = "BUY"
+    rentalDays: int | None = None
     quantity: int = 1
-    rentalDays: int = 7
+
+    @model_validator(mode="after")
+    def require_rental_days_for_rent(self):
+        if self.type == "RENT" and self.rentalDays is None:
+            raise ValueError("rentalDays is required when type is RENT")
+        return self
 
 
 class CartItemUpdate(BaseModel):
@@ -24,7 +30,7 @@ class CartItemResponse(BaseModel):
     product: ProductResponse
     type: str
     quantity: int
-    rentalDays: int
+    rentalDays: int | None
     createdAt: datetime
     updatedAt: datetime
 

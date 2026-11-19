@@ -27,7 +27,14 @@ Computed on the fly from sessions, payments and payout requests; nothing is cach
   (never below 0).
 - **Hold:** a session is released once `endedAt` (the session date when the visit
   was never ended) is at least `PAYOUT_HOLD_DAYS` (7) old, compared in Nepal time.
-  Until then its money is `onHold`.
+  Until then its money is `onHold`. The patient's word on the visit changes
+  that (SCRUM-130, `docs/session_completion.md`): a session the patient
+  **confirmed** (`patientConfirmedAt`) is released at once, before the hold
+  ends; one the patient **disputed** (`completionDisputedAt`) and nobody
+  confirmed is never released, however old, until an admin confirms it. A
+  session with neither (everything completed before that shipped) is released
+  after the hold as above. A confirmation never revives a cash or refunded
+  visit: only the qualifying-payment rules above decide whether a session earns.
 - Cash/manual visits (COMPLETED, no qualifying online payment, not fully refunded)
   count their fee as `cashEarned`: no hold, never withdrawable. The summary's
   `totalEarned` and `monthly` include it (`monthly[].cash` is that part); the
@@ -37,8 +44,9 @@ Computed on the fly from sessions, payments and payout requests; nothing is cach
   inProgress)`. So `totalEarned = withdrawn + inProgress + available`. A REJECTED
   request returns its money to `available` by itself.
 - **Monthly chart:** the last six Nepal-time calendar months, oldest first, by the
-  month of `endedAt`, released and on-hold money together. The last one is the
-  current month and has `partial: true`.
+  month of `endedAt`, released and on-hold money together (so an early
+  confirmation changes when money is available, not which month it is charted
+  in). The last one is the current month and has `partial: true`.
 
 - **Bonuses:** `TherapistBonus` rows (points a therapist redeemed into earnings, type `REDEMPTION`; see `docs/referrals.md`)
   add to the same totals. An `ACTIVE` bonus is `onHold` until its `releaseAt`

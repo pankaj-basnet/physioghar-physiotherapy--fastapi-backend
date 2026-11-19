@@ -192,6 +192,7 @@ class FakeDB:
         "payment", "paymentattempt", "paymentevent", "paymentauditlog", "refund",
         "refundtransaction", "session", "adminnotification", "pointtransaction",
         "notification", "activitylog", "setting", "therapist", "user",
+        "patientprofile",
     )
 
     def __init__(self):

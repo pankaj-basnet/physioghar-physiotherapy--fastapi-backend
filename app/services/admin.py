@@ -12,6 +12,7 @@ from app.clock import (
 from app.media import first_photo_url, thumb_url
 from app.services.phone import phone_columns, set_user_phone
 from app.services.payout_retention import prepare_therapist_deletion
+from app.services.session_completion import completion_fields
 from app.services.payments.revenue import HELD_STATUSES, net_amount
 from app.services.patient import generate_referral_code
 from app.services.points import (
@@ -803,6 +804,7 @@ async def get_admin_bookings(
             "rawStatus": s.status,
             "outsideServiceArea": bool(getattr(s, "outsideServiceArea", False)),
             "noResponse": is_no_response(s),
+            **completion_fields(s),
         })
 
     if needs_post_sort:

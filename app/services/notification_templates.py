@@ -327,6 +327,23 @@ _DEFS: tuple[TemplateDef, ...] = (
         "How was your session with {therapist_name}? Tap to rate.",
     ),
     TemplateDef(
+        _N.SESSION_CONFIRM_REQUEST,
+        _P,
+        "A visit finished; asks the patient to confirm it happened, which "
+        "releases the therapist's payment.",
+        (THERAPIST_NAME,),
+        "Did your visit happen?",
+        "Did your visit with {therapist_name} happen? Tap to confirm.",
+    ),
+    TemplateDef(
+        _N.SESSION_CONFIRMED,
+        _T,
+        "The patient confirmed the visit happened.",
+        (PATIENT_NAME,),
+        "Visit confirmed",
+        "{patient_name} confirmed your visit. Your payment is released.",
+    ),
+    TemplateDef(
         _N.PACKAGE_EXPIRED,
         _P,
         "A therapy package passed its validity date. Unused sessions are "
@@ -597,6 +614,16 @@ _DEFS: tuple[TemplateDef, ...] = (
         (PATIENT_NAME, WHEN),
         "Visit within the hour",
         "Your session with {patient_name} is on {when}.",
+    ),
+    TemplateDef(
+        _N.SESSION_COMPLETE_REMINDER,
+        _T,
+        "Sent once to a therapist whose visit is still scheduled 30 minutes "
+        "after its start, or has been running for over 4 hours.",
+        (PATIENT_NAME,),
+        "Did your visit happen?",
+        "Did your visit with {patient_name} happen? Start it or mark it "
+        "completed, otherwise the patient sees it as no response.",
     ),
 )
 

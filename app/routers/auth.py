@@ -107,6 +107,12 @@ async def send_verification_otp(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Please wait {result['resend_after']} seconds before requesting a new code",
         )
+
+    ## Just for debuging
+    # import os
+    # if os.getenv("PRINT_OTP_TO_CONSOLE") == "1":
+    #     print(f"[DEV ONLY] OTP for {result['to']}: {result['code']}",flush=True)
+
     # Email delivery happens in the background so a slow SMTP server never
     # blocks the signup flow.
     background_tasks.add_task(
@@ -223,6 +229,7 @@ async def signup(
         "password": payload["password"],
         "role": getattr(Role, role_val, Role.PATIENT),
         "city": payload.get("city"),
+        "address": payload.get("address"),
         **phone_columns(payload.get("phone"), allow_clear=True),
         "specialty": payload.get("specialty"),
     }
@@ -286,6 +293,7 @@ async def signup(
                 "name": user.name,
                 "phone": user.phone or "",
                 "city": user.city or "Kathmandu",
+                "address": user.address,
                 "gender": payload.get("gender") or "Any",
                 "dob": dob_value,
             },

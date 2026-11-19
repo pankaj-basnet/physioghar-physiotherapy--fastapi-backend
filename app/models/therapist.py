@@ -164,6 +164,12 @@ class TherapistResponse(BaseModel):
     experience: int
     bio: str
 
+    # What a patient pays per session: `price` (the therapist's rate, what they
+    # earn) plus the platform fee, worked out as `/payments/process` charges
+    # it. Filled by the list and profile endpoints; null when there is no price.
+    platformFee: float | None = None
+    totalPrice: float | None = None
+
     # BOOKABLE therapists expose slots and can be booked. INFO_ONLY ones are
     # directory entries visited at their workplace.
     listingType: str = "BOOKABLE"
@@ -229,6 +235,10 @@ class TodaySessionData(BaseModel):
     landmark: str | None = None
     outsideServiceArea: bool = False
     noResponse: bool = False
+    # SCRUM-130, see SessionResponse.
+    patientConfirmedAt: datetime | None = None
+    completionDisputed: bool = False
+    awaitingConfirmation: bool = False
     type: str
     status: str
     # The raw SessionStatus alongside the display label above, so the therapist

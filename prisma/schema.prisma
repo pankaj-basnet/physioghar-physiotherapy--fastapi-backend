@@ -91,6 +91,7 @@ model User {
   gender        String?
   dob           DateTime?
   city          String?
+  address       String?
   phone         String?
   /// `phone` in E.164 (`+97798XXXXXXXX`); null when `phone` is empty or not a
   /// Nepali mobile. Verified numbers are unique: partial index
@@ -356,6 +357,14 @@ model Session {
   /// therapist's sessionDuration). Only used to warn that a visit is running
   /// over; it never stops the timer.
   plannedMinutes  Int?
+  /// When the patient tapped "Yes, it happened" on a completed visit, or an
+  /// admin confirmed it for them (SCRUM-130). Null = not confirmed. A confirmed
+  /// visit's earnings are released at once instead of after the hold.
+  patientConfirmedAt   DateTime?
+  /// When the patient reported that the visit did not happen as recorded. Null =
+  /// no dispute. A disputed, unconfirmed visit's earnings stay on hold until an
+  /// admin resolves it.
+  completionDisputedAt DateTime?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
@@ -596,7 +605,7 @@ model CartItem {
   product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
   type       CartItemType
   quantity   Int          @default(1)
-  rentalDays Int          @default(7)
+  rentalDays Int?   
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
 

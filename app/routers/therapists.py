@@ -35,6 +35,7 @@ from app import (
 
 from app.models.therapist import TherapistSelfResponse
 from app.models.visit_location import in_nepal
+from app.services.platform_fee import add_patient_prices
 from app.services.service_area_check import coverage_decision, linked_area_names
 
 router = APIRouter(prefix="/therapists", tags=["Therapists"])
@@ -114,6 +115,7 @@ async def list_therapists(
         **pagination,
     )
     items = [TherapistResponse.model_validate(t) for t in therapists]
+    await add_patient_prices(db, items)
     patient_city = (patientCity or "").strip() or None
     if lat is not None or patient_city is not None:
         # Same decision the booking check makes (any signal covers). Nobody is
@@ -265,7 +267,9 @@ async def get_therapist_by_id(
     if not therapist:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     await _require_visible(db, therapist, requester)
-    return TherapistResponse.model_validate(therapist)
+    response = TherapistResponse.model_validate(therapist)
+    await add_patient_prices(db, [response])
+    return response
 
 
 @router.get("/{therapist_id}/reviews", response_model=ReviewPage)
