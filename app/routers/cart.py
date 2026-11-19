@@ -23,12 +23,12 @@ def _compute_totals(items):
     subtotal = 0.0
     for item in items:
         if item.type == "RENT":
-            subtotal += item.product.price * item.quantity * item.rentalDays
+            subtotal += item.product.rentPerDay * item.quantity * item.rentalDays 
         else:
             subtotal += item.product.price * item.quantity
+
     delivery_fee = 0.0 if subtotal >= 2000 else 150.0
     return subtotal, delivery_fee
-
 
 @router.get("", response_model=CartResponse)
 async def get_my_cart(

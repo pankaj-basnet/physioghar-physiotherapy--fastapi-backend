@@ -11,25 +11,31 @@ async def get_cart(db: Prisma, user_id: str):
 
 
 async def add_to_cart(db: Prisma, user_id: str, data: dict):
+
+    item_type = data.get("type", "BUY")
+    rental_days = data.get("rentalDays") if item_type == "RENT" else None
     existing = await db.cartitem.find_first(
         where={
             "userId": user_id,
             "productId": data["productId"],
-            "type": data.get("type", "BUY"),
+            "type": item_type,
         }
     )
     if existing:
         return await db.cartitem.update(
             where={"id": existing.id},
-            data={"quantity": existing.quantity + data.get("quantity", 1)},
+            data={
+                "quantity": existing.quantity + data.get("quantity", 1),
+                "rentalDays": rental_days,
+            },
         )
     return await db.cartitem.create(
         data={
             "userId": user_id,
             "productId": data["productId"],
-            "type": data.get("type", "BUY"),
+            "type": item_type,
             "quantity": data.get("quantity", 1),
-            "rentalDays": data.get("rentalDays", 7),
+            "rentalDays": rental_days,
         }
     )
 
