@@ -26,6 +26,33 @@ class TestListTherapists:
         assert len(body["therapists"]) == 1
         assert body["therapists"][0]["id"] == "therapist-1"
 
+    def test_list_shows_the_price_with_the_platform_fee(self, client, mock_db):
+        from types import SimpleNamespace
+
+        mock_db.therapist.find_many.return_value = [MOCK_THERAPIST_PROFILE]
+        mock_db.therapist.count.return_value = 1
+        mock_db.setting.find_unique.return_value = SimpleNamespace(
+            jsonValue='{"percent": 10}'
+        )
+
+        therapist = client.get("/api/v1/therapists").json()["therapists"][0]
+
+        # The therapist's own rate is unchanged; the total is what checkout charges.
+        assert therapist["price"] == 1500.0
+        assert therapist["platformFee"] == 150.0
+        assert therapist["totalPrice"] == 1650.0
+
+    def test_profile_shows_the_price_with_the_platform_fee(self, client, mock_db):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.user.find_unique.return_value = MOCK_THERAPIST_USER
+        mock_db.setting.find_unique.return_value = None  # default 5%
+
+        response = client.get("/api/v1/therapists/therapist-1")
+
+        assert response.status_code == 200
+        assert response.json()["platformFee"] == 75.0
+        assert response.json()["totalPrice"] == 1575.0
+
     def test_list_therapists_pagination(self, client, mock_db):
         mock_db.therapist.find_many.return_value = []
         mock_db.therapist.count.return_value = 0
