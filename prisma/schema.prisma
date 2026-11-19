@@ -605,7 +605,7 @@ model CartItem {
   product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
   type       CartItemType
   quantity   Int          @default(1)
-  rentalDays Int          @default(7)
+  rentalDays Int?   
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
 
