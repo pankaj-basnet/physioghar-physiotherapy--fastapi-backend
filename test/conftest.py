@@ -95,6 +95,17 @@ async def health():
 
 NOW = datetime(2024, 6, 15, 10, 30, 0)
 
+# What a therapist signup must carry since SCRUM-136: a phone, a location (city)
+# and both documents. Merge into any therapist signup body that should succeed.
+THERAPIST_SIGNUP_REQUIRED = {
+    "phone": "9812345678",
+    "city": "Kathmandu",
+    "documents": [
+        {"documentType": "NMC license", "url": "/api/v1/uploads/applications/session-1/license.pdf"},
+        {"documentType": "Certification", "url": "/api/v1/uploads/applications/session-1/cert.pdf"},
+    ],
+}
+
 MOCK_PATIENT = SimpleNamespace(
     id="patient-1",
     name="Test Patient",

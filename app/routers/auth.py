@@ -59,6 +59,7 @@ from app.services.otp import (
 from app.services.phone import phone_columns, set_user_phone
 from app.services.payout_retention import prepare_user_deletion
 from app.services.therapist_access import NOT_APPROVED_MESSAGE
+from app.services.therapist_requirements import require_complete_signup
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -228,6 +229,12 @@ async def signup(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid role",
         )
+
+    # Admins verify a therapist from what they give here, so the phone, the
+    # location and both documents are not optional. Checked before the OTP is
+    # consumed so the applicant can fix the form and retry with the same code.
+    if role_val == "THERAPIST":
+        require_complete_signup(payload)
 
     user_data = {
         "name": payload["name"],

@@ -16,7 +16,7 @@ from app.services.auth import create_access_token, hash_password
 from app.services.otp import claim_key, create_otp, verify_otp
 from app.services.phone import InvalidPhoneError, normalize_nepal_mobile
 
-from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
+from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER, THERAPIST_SIGNUP_REQUIRED
 from .otp_fakes import FakeOtpTable, otp_row
 
 SIGNUP_DATA = {
@@ -352,6 +352,7 @@ class TestTherapistSignupApproval:
                 "password": "Secret123!",
                 "role": "THERAPIST",
                 "specialty": "Physiotherapy",
+                **THERAPIST_SIGNUP_REQUIRED,
             },
         )
 
@@ -384,6 +385,7 @@ class TestTherapistSignupApproval:
                 "email": "newtherapist@test.com",
                 "role": "THERAPIST",
                 "specialty": "Physiotherapy",
+                **THERAPIST_SIGNUP_REQUIRED,
             },
         )
 
