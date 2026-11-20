@@ -34,6 +34,7 @@ from app import (
     get_balance,
     get_config,
     get_current_user,
+    get_current_user_lenient,
     get_db,
     get_or_404,
     grant,
@@ -77,7 +78,7 @@ async def my_transactions(
 
 @router.get("/me/referrals", response_model=ReferralSummaryResponse)
 async def my_referrals(
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Code, link and the history list, for both roles.

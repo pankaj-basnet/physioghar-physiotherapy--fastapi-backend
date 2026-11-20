@@ -135,10 +135,13 @@ them in the template editor. Every other type pushes by default.
 | `LEAVE_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/approve`. Names the date span. | `LEAVE` / request id |
 | `LEAVE_REJECTED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/reject`. | `LEAVE` / request id |
 
-> **Visibility caveat.** A therapist whose account is not `APPROVED` cannot
-> authenticate (`get_current_user` rejects them), so `APPLICATION_REJECTED` is
-> written but effectively unreadable until the account is later approved. The
-> rejection email is what actually reaches them. The row is kept as the record.
+> **Visibility.** A therapist whose account is not `APPROVED` can sign in
+> (SCRUM-136) and the notification routes are open to them
+> (`GET /notifications`, read, read-all, devices, preferences), so they can read
+> `APPLICATION_REJECTED` and `APPLICATION_APPROVED` in the feed. A `REJECTED`
+> therapist cannot log in again, only a token issued before the rejection still
+> reads it; the rejection email is what reliably reaches them. See
+> `docs/therapist_verification_access.md`.
 
 ### Care record
 

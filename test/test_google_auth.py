@@ -281,15 +281,31 @@ class TestGoogleAuthEndpoint:
         assert "therapist application" in response.json()["detail"]
 
     @patch("app.routers.auth.verify_google_credential", new_callable=AsyncMock)
-    def test_pending_therapist_is_403(self, mock_verify, client, mock_db):
+    def test_pending_therapist_signs_in(self, mock_verify, client, mock_db):
+        # SCRUM-136: pending therapists log in; the API restricts the routes.
         mock_verify.return_value = GOOGLE_USER
         pending = SimpleNamespace(**vars(MOCK_THERAPIST_USER) | {"status": "PENDING", "googleId": "google-sub-1"})
         mock_db.user.find_unique.return_value = pending
 
         response = client.post(self.URL, json={"credential": "id-token"})
 
+        assert response.status_code == 200
+        body = response.json()
+        assert body["access_token"]
+        assert body["user"]["status"] == "PENDING"
+
+    @patch("app.routers.auth.verify_google_credential", new_callable=AsyncMock)
+    def test_rejected_therapist_is_403(self, mock_verify, client, mock_db):
+        mock_verify.return_value = GOOGLE_USER
+        rejected = SimpleNamespace(**vars(MOCK_THERAPIST_USER) | {"status": "REJECTED", "googleId": "google-sub-1"})
+        mock_db.user.find_unique.return_value = rejected
+
+        response = client.post(self.URL, json={"credential": "id-token"})
+
         assert response.status_code == 403
-        assert "under review" in response.json()["detail"]
+        assert response.json()["detail"] == (
+            "Your application was not approved. Please contact support."
+        )
 
     def test_empty_credential_is_422(self, client):
         assert client.post(self.URL, json={"credential": ""}).status_code == 422

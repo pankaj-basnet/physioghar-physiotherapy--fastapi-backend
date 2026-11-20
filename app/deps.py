@@ -6,6 +6,7 @@ from jwt import PyJWTError
 from prisma import Prisma
 
 from app import get_db
+from app.services.therapist_access import therapist_access_error
 from app.tokens import decode_access_token
 
 
@@ -69,11 +70,12 @@ async def get_current_user(
             detail="User not found",
         )
     _check_token_version(payload, user)
-    if user.role == "THERAPIST" and user.status != "APPROVED":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Your account is pending approval",
-        )
+    # A therapist who is not approved yet (or no longer) is refused with 403, not
+    # 401: the session is valid, the account is just not unlocked. Routes a
+    # pending therapist may use depend on get_current_user_lenient instead.
+    refusal = therapist_access_error(user)
+    if refusal is not None:
+        raise refusal
     return user
 
 
@@ -81,8 +83,12 @@ async def get_current_user_lenient(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Prisma = Depends(get_db),
 ):
-    """Like get_current_user but does NOT block PENDING/INCOMPLETE therapists.
-    Used for /auth/me so the auth context can load the user during onboarding."""
+    """Like get_current_user but does NOT block PENDING/REJECTED therapists.
+
+    The dependency of every route a not-yet-approved therapist may call (see
+    app/services/therapist_access.py): /auth/me and the account routes, the
+    profile and application routes, uploads of their own documents and photo,
+    notifications and push registration, the referral summary."""
     token = credentials.credentials
     try:
         payload = decode_access_token(token)
