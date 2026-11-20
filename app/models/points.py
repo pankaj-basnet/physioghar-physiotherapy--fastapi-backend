@@ -43,8 +43,10 @@ class ReferralEntry(BaseModel):
     name: str
 
     # JOINED -> PENDING (reward held) -> REWARDED, or REVERSED. APPLIED: a
-    # referred therapist still awaiting approval. INACTIVE: the referred
-    # account was suspended or rejected before any reward.
+    # referred therapist still awaiting approval. VERIFIED: the referred
+    # therapist is approved (reward held, or none to pay); it becomes REWARDED
+    # when the hold ends. INACTIVE: the referred account was suspended or
+    # rejected before any reward.
     state: str
     # Points earned (or held) for this referral.
     points: int | None = None

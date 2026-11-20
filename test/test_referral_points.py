@@ -429,7 +429,7 @@ class TestEndpoints:
         assert body["awards"] == {"THERAPIST": 1000, "PATIENT": 500}
         assert body["redemptionLevels"][0] == {"points": 100, "rupees": 10}
         assert {r["id"]: (r["state"], r["points"]) for r in body["referrals"]} == {
-            "u1": ("PENDING", 1000), "u2": ("APPLIED", None),
+            "u1": ("VERIFIED", 1000), "u2": ("APPLIED", None),
         }
         assert body["totalEarned"] == 1000
 
