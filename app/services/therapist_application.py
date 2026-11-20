@@ -93,6 +93,19 @@ async def get_application_status(db: Prisma, user_id: str) -> dict:
     }
 
 
+def _submitted_documents(data: dict) -> list[dict]:
+    """The documents a request carries (``documents: [{documentType, url, ...}]``).
+
+    Same shape the signup payload uses, so an applicant who is asked for a new
+    or replacement document sends it the same way.
+    """
+    return [
+        d
+        for d in (data.get("documents") or [])
+        if isinstance(d, dict) and (d.get("url") or d.get("documentUrl"))
+    ]
+
+
 async def ensure_application_complete(db: Prisma, user_id: str, data: dict) -> None:
     """Refuse to submit an application that lacks what an admin needs (400).
 
@@ -113,7 +126,9 @@ async def ensure_application_complete(db: Prisma, user_id: str, data: dict) -> N
     missing = missing_requirements(
         phone=phone or getattr(user, "phone", None),
         city=personal.get("city") or therapist.city or getattr(user, "city", None),
-        document_types=counted_document_types(verifications),
+        document_types=counted_document_types(
+            [*verifications, *_submitted_documents(data)]
+        ),
     )
     if missing:
         raise incomplete_error(missing)
@@ -209,6 +224,20 @@ async def update_therapist_application(db: Prisma, user_id: str, data: dict) -> 
 
     if phone:
         await set_user_phone(db, user_id, phone)
+
+    for doc in _submitted_documents(data):
+        await db.verification.create(
+            data={
+                "therapistId": therapist.id,
+                "documentType": doc.get("documentType") or "Other document",
+                "documentUrl": doc.get("url") or doc.get("documentUrl"),
+                "fileName": doc.get("fileName"),
+                "fileSize": doc.get("fileSize"),
+                "status": "Pending review",
+                "reportedBy": "Application",
+                "phone": phone or None,
+            }
+        )
 
     # Reset application status to SUBMITTED
     await db.therapist.update(

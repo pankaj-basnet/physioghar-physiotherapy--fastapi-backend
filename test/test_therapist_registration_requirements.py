@@ -245,6 +245,41 @@ class TestSubmit:
         assert response.json() == {"success": True}
         assert mock_db.therapist.update.await_args.kwargs["data"] == {"applicationStatus": "SUBMITTED"}
 
+    def test_documents_sent_with_the_request_count_and_are_stored(self, api, mock_db):
+        _stored(mock_db, docs=[])
+
+        response = api.put(
+            APPLICATION,
+            json={"documents": [LICENSE_DOC, {**CERT_DOC, "fileName": "c.pdf", "fileSize": 12}]},
+        )
+
+        assert response.status_code == 200, response.text
+        created = [c.kwargs["data"] for c in mock_db.verification.create.await_args_list]
+        assert [d["documentType"] for d in created] == ["NMC license", "Certification"]
+        assert created[1]["documentUrl"] == CERT_DOC["url"]
+        assert created[1]["fileName"] == "c.pdf" and created[1]["fileSize"] == 12
+        assert {d["status"] for d in created} == {"Pending review"}
+        assert {d["therapistId"] for d in created} == {"therapist-1"}
+
+    def test_a_replacement_for_a_rejected_document_is_accepted(self, api, mock_db):
+        _stored(mock_db, docs=[_doc(status="Rejected"), _doc("Certification", id="v2")])
+
+        response = api.put(APPLICATION, json={"documents": [LICENSE_DOC]})
+
+        assert response.status_code == 200, response.text
+        assert mock_db.verification.create.await_count == 1
+
+    def test_a_document_without_a_file_does_not_count(self, api, mock_db):
+        _stored(mock_db, docs=[_doc()])
+
+        response = api.put(
+            APPLICATION, json={"documents": [{"documentType": "Certification"}]}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == CERT_MSG
+        mock_db.verification.create.assert_not_awaited()
+
     def test_no_documents_is_refused_and_nothing_is_written(self, api, mock_db):
         _stored(mock_db, docs=[])
 

@@ -38,6 +38,8 @@ class VerificationResponse(BaseModel):
     severity: str | None = None
     reportedBy: str | None = None
     phone: str | None = None
+    city: str | None = None
+    address: str | None = None
     createdAt: datetime
     updatedAt: datetime
 
