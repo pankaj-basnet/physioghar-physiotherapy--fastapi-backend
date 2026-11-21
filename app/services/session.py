@@ -1,4 +1,5 @@
 import logging
+import re
 
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
@@ -967,6 +968,19 @@ def _request_reason(notes: str | None) -> str:
     return notes.split("|")[0].strip()
 
 
+_PROPOSAL = re.compile(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?")
+
+
+def _request_proposal(notes: str | None) -> tuple[str, str]:
+    """The slot after the ``|`` (``"{reason}|YYYY-MM-DD HH:MM"``), if the therapist proposed one."""
+    if not notes or "|" not in notes:
+        return "", ""
+    match = _PROPOSAL.fullmatch(notes.split("|", 1)[1].strip())
+    if not match:
+        return "", ""
+    return match.group(1), match.group(2) or ""
+
+
 async def list_pending_requests(db: Prisma) -> list[dict]:
     """Every session a therapist has asked admin to reschedule or decline."""
     sessions = await db.session.find_many(
@@ -978,6 +992,7 @@ async def list_pending_requests(db: Prisma) -> list[dict]:
     for s in sessions:
         therapist = getattr(s, "therapist", None)
         patient = getattr(s, "patient", None)
+        proposed_date, proposed_time = _request_proposal(getattr(s, "notes", None))
         items.append(
             {
                 "id": s.id,
@@ -993,6 +1008,8 @@ async def list_pending_requests(db: Prisma) -> list[dict]:
                 "fee": getattr(s, "fee", 0) or 0,
                 "requestType": s.status,
                 "reason": _request_reason(getattr(s, "notes", None)),
+                "proposedDate": proposed_date,
+                "proposedTime": proposed_time,
             }
         )
     return items

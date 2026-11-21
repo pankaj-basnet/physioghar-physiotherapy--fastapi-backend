@@ -297,6 +297,9 @@ class AdminRescheduleRequestData(BaseModel):
     # RESCHEDULE_REQUESTED or DECLINE_REQUESTED
     requestType: str
     reason: str = ""
+    # The slot the therapist proposed (reschedule requests only), "" if none.
+    proposedDate: str = ""
+    proposedTime: str = ""
 
 
 class AdminRescheduleRequestListResponse(BaseModel):
