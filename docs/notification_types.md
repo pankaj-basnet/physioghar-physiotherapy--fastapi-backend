@@ -81,7 +81,7 @@ is the unit a user will later switch push on or off. It lives in
 | `SESSION_DECLINE_REQUESTED` | `BOOKINGS` | **Therapist only** | `PUT /sessions/{id}` sets status `DECLINE_REQUESTED`. | `SESSION` / session id |
 | `SESSION_DECLINE_APPROVED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a decline; the visit is cancelled. | `SESSION` / session id |
 | `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
-| `SESSION_CANCELLED` | `BOOKINGS` | **Both** (separate rows, different copy) | A session's status moves to `CANCELLED`; the copy says who cancelled. | `SESSION` / session id |
+| `SESSION_CANCELLED` | `BOOKINGS` | **Both** (separate rows, different copy) | A session's status moves to `CANCELLED`, including when an approved leave request cancels an overlapping future booking; the copy says who cancelled. | `SESSION` / session id |
 | `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
 | `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | A session's status moves to `COMPLETED` (`POST /sessions/{id}/end`, or an admin through `PUT /sessions/{id}`). | `SESSION` / session id |
 | `SESSION_RATE_REQUEST` | `BOOKINGS` | **Patient** | Same event, when that session can be rated: it has no review and its rating window (14 days from the visit's end) is open. Tapping it opens the rating screen for the session. | `SESSION` / session id |
@@ -214,4 +214,3 @@ trigger point in the API today. Nothing fabricates them.
 |---|---|---|
 | **New message** ("Anisha shared post-session exercises") | There is no messaging feature: no model, no endpoints, nothing that sends a message between a patient and a therapist. | A `Message` model and endpoints. The closest thing that exists is `REPORT_UPLOADED`, which is what a therapist sharing exercises actually produces today. |
 | `POINTS_EXPIRING` | Also time-triggered, and expiry is switched off at launch (`expiryDays: None` in the points config). | A time-triggered pass like the reminder scheduler, plus expiry being turned on. |
-| Sessions cancelled by an approved leave request | `block_range` **counts** booked slots it collides with (`cancelledCount`, `affectedPatients`) but does not change any session's status. No cancellation actually happens, so there is nothing truthful to announce to those patients. | Make leave approval genuinely cancel the colliding sessions; the existing `SESSION_CANCELLED` producer then covers it with no new key. |

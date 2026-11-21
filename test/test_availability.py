@@ -17,6 +17,9 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from app.services import availability as availability_service
+from app.services.availability import block_range
+
 from .conftest import MOCK_THERAPIST_PROFILE
 
 NOW = datetime(2024, 6, 15, 10, 30, 0)
@@ -113,6 +116,98 @@ def by_date(body):
     for s in body["slots"]:
         out.setdefault(s["date"], {})[s["time"]] = s["status"]
     return out
+
+
+class TestBlockRangeCancelsSessions:
+    async def test_cancels_future_bookings_and_notifies_both_sides(
+        self, mock_db, monkeypatch
+    ):
+        notify = AsyncMock()
+        lifecycle = AsyncMock()
+        record_cancelled_by = AsyncMock()
+        monkeypatch.setattr(availability_service, "_is_past", lambda *_: False)
+        monkeypatch.setattr(availability_service, "notify_session_cancelled", notify)
+        monkeypatch.setattr(availability_service, "after_status_change", lifecycle)
+        monkeypatch.setattr(
+            availability_service, "record_who_cancelled", record_cancelled_by
+        )
+        mock_db.availabilityslot.find_many.return_value = [
+            make_slot_row(MON, "09:00", "booked"),
+            make_slot_row(MON, "11:00", "booked"),
+        ]
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(
+                id="scheduled-with-slot",
+                time="09:00",
+                status="SCHEDULED",
+                patient=SimpleNamespace(name="Patient One"),
+            ),
+            SimpleNamespace(
+                id="scheduled-without-slot",
+                time="10:00",
+                status="SCHEDULED",
+                patient=SimpleNamespace(name="Patient Two"),
+            ),
+            SimpleNamespace(
+                id="in-progress",
+                time="11:00",
+                status="IN_PROGRESS",
+                patient=SimpleNamespace(name="Patient Three"),
+            ),
+        ]
+
+        result = await block_range(
+            mock_db,
+            "therapist-1",
+            {
+                "dateFrom": MON,
+                "dateTo": MON,
+                "daysOfWeek": [],
+                "partsOfDay": [],
+                "reason": "Approved leave",
+            },
+            cancel_booked_sessions=True,
+        )
+
+        assert result["cancelledCount"] == 2
+        assert result["affectedPatients"] == ["Patient One", "Patient Two"]
+        assert [
+            call.kwargs["where"]["id"]
+            for call in mock_db.session.update_many.await_args_list
+        ] == ["scheduled-with-slot", "scheduled-without-slot"]
+        mock_db.availabilityslot.update.assert_awaited_once_with(
+            where={"id": f"slot-{MON}-09:00"},
+            data={"status": "off", "manuallyOpened": False},
+        )
+        assert notify.await_count == 2
+        assert lifecycle.await_count == 2
+        assert record_cancelled_by.await_count == 2
+        assert all(
+            call.kwargs.get("reason") == "therapist_leave"
+            for call in notify.await_args_list
+        )
+        day_filter = mock_db.session.find_many.await_args.kwargs["where"]["date"]
+        assert day_filter == {
+            "gte": datetime(2030, 3, 11),
+            "lt": datetime(2030, 3, 12),
+        }
+
+    async def test_a_second_approval_does_not_cancel_again(self, mock_db):
+        mock_db.scheduleblockrequest.find_unique.return_value = SimpleNamespace(
+            id="leave-1",
+            therapistId="therapist-1",
+            dateFrom=MON,
+            dateTo=MON,
+            status="APPROVED",
+        )
+
+        result = await availability_service.approve_block_request(
+            mock_db, "leave-1"
+        )
+
+        assert result["alreadyApproved"] is True
+        mock_db.availabilityblock.create.assert_not_awaited()
+        mock_db.session.find_many.assert_not_awaited()
 
 
 class TestBlocksReachTheSynthesisedGrid:
@@ -1240,3 +1335,70 @@ class TestTimeGridRule:
             ).json()
         )
         assert sorted(grid[MON].keys()) == ["09:00", "11:00", "13:00", "15:00"]
+
+
+class TestAdminLeaveApprovalCancelsSessions:
+    URL = "/api/v1/admin/leaves/leave-1"
+
+    def _pending_leave(self):
+        return SimpleNamespace(
+            id="leave-1",
+            therapistId="therapist-1",
+            dateFrom=MON,
+            dateTo=MON,
+            daysOfWeek="[]",
+            partsOfDay="[]",
+            reason="Family leave",
+            notify=True,
+            status="PENDING",
+            adminNotes="",
+        )
+
+    def test_approving_leave_cancels_sessions_and_notifies(
+        self, admin_client, mock_db, monkeypatch
+    ):
+        monkeypatch.setattr(availability_service, "_is_past", lambda *_: False)
+        notify = AsyncMock()
+        monkeypatch.setattr(availability_service, "notify_session_cancelled", notify)
+        monkeypatch.setattr(availability_service, "after_status_change", AsyncMock())
+        monkeypatch.setattr(
+            availability_service, "record_who_cancelled", AsyncMock()
+        )
+        decided = AsyncMock()
+        monkeypatch.setattr(
+            "app.routers.admin_extras.notify_block_request_decided", decided
+        )
+        mock_db.scheduleblockrequest.find_unique.return_value = self._pending_leave()
+        mock_db.availabilityslot.find_many.return_value = []
+        mock_db.session.find_many.return_value = [
+            SimpleNamespace(
+                id="session-1",
+                time="09:00",
+                status="SCHEDULED",
+                patient=SimpleNamespace(name="Patient One"),
+            )
+        ]
+
+        response = admin_client.put(self.URL, json={"status": "APPROVED"})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "APPROVED"
+        assert body["cancelledCount"] == 1
+        assert body["affectedPatients"] == ["Patient One"]
+        mock_db.session.update_many.assert_awaited()
+        notify.assert_awaited()
+        decided.assert_called_once()
+
+    def test_reapproving_does_not_cancel_again(
+        self, admin_client, mock_db, monkeypatch
+    ):
+        already = self._pending_leave()
+        already.status = "APPROVED"
+        mock_db.scheduleblockrequest.find_unique.return_value = already
+
+        response = admin_client.put(self.URL, json={"status": "APPROVED"})
+
+        assert response.status_code == 200
+        mock_db.session.find_many.assert_not_awaited()
+        mock_db.availabilityblock.create.assert_not_awaited()

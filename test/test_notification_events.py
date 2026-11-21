@@ -391,6 +391,20 @@ class TestStatusTransitions:
         assert rows[PATIENT_USER_ID].startswith("You cancelled")
         assert "Test Patient cancelled" in rows[THERAPIST_USER_ID]
 
+    async def test_leave_cancellation_names_approved_time_off(self, mock_db):
+        session_feed_ready(mock_db, SESSION_UPCOMING)
+
+        await events.notify_session_cancelled(
+            mock_db, "session-1", reason="therapist_leave"
+        )
+
+        rows = {
+            row["userId"]: row["body"]
+            for row in by_type(mock_db, NotificationType.SESSION_CANCELLED)
+        }
+        assert "approved time off" in rows[PATIENT_USER_ID]
+        assert "time off was approved" in rows[THERAPIST_USER_ID]
+
     def test_resaving_the_same_status_announces_nothing(
         self, patient_client, mock_db
     ):
@@ -884,8 +898,8 @@ class TestTherapistAdminDecisions:
     async def test_a_second_approval_of_the_same_request_is_skipped(
         self, mock_db
     ):
-        # `approve_block_request` does not refuse a repeat, so the producer's
-        # key is the only thing standing between the therapist and two rows.
+        # A repeat leave-approved row is refused here even if a caller
+        # schedules the producer twice.
         mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         mock_db.notification.find_first.return_value = SimpleNamespace(id="n1")
 

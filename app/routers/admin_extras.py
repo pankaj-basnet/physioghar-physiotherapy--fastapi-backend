@@ -1,11 +1,13 @@
 from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from prisma import Prisma
 
 from app import get_admin_user, get_current_user, get_db
 from app.clock import nepal_midnight_utc, nepal_now, nepal_today, to_nepal
 from app.services.activity_log import log_admin_activity
+from app.services.availability import approve_block_request, reject_block_request
+from app.services.notification_events import notify_block_request_decided
 from app.services.admin import summarise_visit_lengths
 from app.services.payments.revenue import HELD_STATUSES, fully_refunded_sessions, net_amount
 from app.services.notification import (
@@ -702,6 +704,7 @@ async def list_admin_leaves(
 async def update_admin_leave(
     leave_id: str,
     data: dict,
+    background_tasks: BackgroundTasks,
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
@@ -709,12 +712,63 @@ async def update_admin_leave(
     if not existing:
         raise HTTPException(status_code=404, detail="Leave not found")
 
+    new_status = data.get("status", "").upper() if "status" in data else None
+    if new_status and new_status not in ("PENDING", "APPROVED", "REJECTED"):
+        raise HTTPException(status_code=422, detail="Invalid status")
+
+    admin_notes = data.get("adminNotes", existing.adminNotes or "")
+
+    if new_status == "APPROVED" and existing.status != "APPROVED":
+        result = await approve_block_request(db, leave_id, admin_notes)
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=404, detail=result.get("error", "Leave not found")
+            )
+        if not result.get("alreadyApproved"):
+            background_tasks.add_task(
+                notify_block_request_decided,
+                db,
+                leave_id,
+                therapist_id=result.get("therapistId"),
+                approved=True,
+                date_from=result.get("dateFrom", ""),
+                date_to=result.get("dateTo", ""),
+            )
+        await log_admin_activity(
+            db, _.id, "APPROVE_LEAVE", "LeaveRequest", leave_id,
+            {"status": "APPROVED", "cancelledCount": result.get("cancelledCount", 0)},
+        )
+        return {
+            "id": leave_id,
+            "status": "APPROVED",
+            "adminNotes": admin_notes,
+            "cancelledCount": result.get("cancelledCount", 0),
+            "affectedPatients": result.get("affectedPatients", []),
+        }
+
+    if new_status == "REJECTED" and existing.status != "REJECTED":
+        result = await reject_block_request(db, leave_id, admin_notes)
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=404, detail=result.get("error", "Leave not found")
+            )
+        background_tasks.add_task(
+            notify_block_request_decided,
+            db,
+            leave_id,
+            therapist_id=result.get("therapistId"),
+            approved=False,
+            date_from=result.get("dateFrom", ""),
+            date_to=result.get("dateTo", ""),
+            admin_notes=admin_notes,
+        )
+        await log_admin_activity(
+            db, _.id, "REJECT_LEAVE", "LeaveRequest", leave_id,
+            {"status": "REJECTED"},
+        )
+        return {"id": leave_id, "status": "REJECTED", "adminNotes": admin_notes}
+
     update_data: dict = {}
-    if "status" in data:
-        new_status = data["status"].upper()
-        if new_status not in ("PENDING", "APPROVED", "REJECTED"):
-            raise HTTPException(status_code=422, detail="Invalid status")
-        update_data["status"] = new_status
     if "adminNotes" in data:
         update_data["adminNotes"] = data["adminNotes"]
     if "dateFrom" in data:
@@ -723,20 +777,22 @@ async def update_admin_leave(
         update_data["dateTo"] = data["dateTo"]
     if "reason" in data:
         update_data["reason"] = data["reason"]
+    if new_status == "PENDING":
+        update_data["status"] = new_status
+
+    if not update_data:
+        return {
+            "id": existing.id,
+            "status": existing.status,
+            "adminNotes": existing.adminNotes,
+        }
 
     updated = await db.scheduleblockrequest.update(
         where={"id": leave_id},
         data=update_data,
     )
-    new_status = update_data.get("status")
-    if new_status == "APPROVED":
-        action = "APPROVE_LEAVE"
-    elif new_status == "REJECTED":
-        action = "REJECT_LEAVE"
-    else:
-        action = "UPDATE_LEAVE"
     await log_admin_activity(
-        db, _.id, action, "LeaveRequest", leave_id,
+        db, _.id, "UPDATE_LEAVE", "LeaveRequest", leave_id,
         {"status": updated.status},
     )
     return {"id": updated.id, "status": updated.status, "adminNotes": updated.adminNotes}

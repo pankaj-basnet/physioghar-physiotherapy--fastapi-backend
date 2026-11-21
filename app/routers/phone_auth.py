@@ -126,6 +126,10 @@ async def send_verification_code(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="SMS is unavailable right now. Try again later.",
         )
+    # For debug
+    # if settings.sms_provider == "console":
+    #     logger.info("DEV phone verification code for %s: %s", phone, issued.code)
+
     return {
         "resendAfter": settings.otp_resend_cooldown_seconds,
         "expiresIn": settings.otp_expire_minutes * 60,

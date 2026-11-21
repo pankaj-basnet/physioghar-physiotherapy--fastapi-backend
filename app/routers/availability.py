@@ -389,9 +389,7 @@ async def approve_request(
     if current_user.role != Role.ADMIN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
     result = await approve_block_request(db, request_id, data.get("adminNotes", ""))
-    # The service does not refuse a second approval, so the producer's
-    # once-per-request key is what stops a duplicate landing in the feed.
-    if result.get("success"):
+    if result.get("success") and not result.get("alreadyApproved"):
         background_tasks.add_task(
             notify_block_request_decided,
             db,

@@ -645,14 +645,27 @@ async def notify_request_resolved(
 
 
 async def notify_session_cancelled(
-    db: Prisma, session_id: str, *, actor_user_id: str | None = None
+    db: Prisma,
+    session_id: str,
+    *,
+    actor_user_id: str | None = None,
+    reason: str | None = None,
 ) -> None:
     """A session is off. Both sides hear it, and who did it is in the words."""
     ctx = await _session_context(db, session_id)
     if not ctx:
         return
 
-    if actor_user_id and actor_user_id == ctx.patient_user_id:
+    if reason == "therapist_leave":
+        patient_cancellation = (
+            "Your {} session with {} was cancelled because your therapist "
+            "is on approved time off."
+        ).format(ctx.when, ctx.therapist_name)
+        therapist_cancellation = (
+            "The {} session with {} was cancelled because your time off was approved."
+        ).format(ctx.when, ctx.patient_name)
+        rebook_hint = _REBOOK_HINT
+    elif actor_user_id and actor_user_id == ctx.patient_user_id:
         patient_cancellation = "You cancelled your {} session with {}.".format(
             ctx.when, ctx.therapist_name
         )
