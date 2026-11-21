@@ -130,6 +130,7 @@ model User {
 
   therapist   Therapist?
   patientProfile PatientProfile?
+  consents    PatientConsent[]
   sessionsAsPatient Session[] @relation("PatientSessions")
   reviews     Review[] @relation("PatientReviews")
   reports     Report[]
@@ -191,6 +192,7 @@ model FamilyMember {
   updatedAt     DateTime @updatedAt
 
   sessions Session[]
+  consents PatientConsent[]
 
   @@index([patientId])
 }
@@ -1334,4 +1336,48 @@ model TherapistBonus {
   @@index([therapistId, status])
   @@index([refType, refId])
   @@index([refereeId])
+}
+
+/// One published version of the patient consent form. Admin edits a draft
+/// (Setting "consent_form_draft") and publishing copies it here as the next
+/// version; published versions are never changed, so a signed record always
+/// points at the exact text the patient agreed to.
+model ConsentFormVersion {
+  id            String   @id @default(cuid())
+  version       Int      @unique
+  /// JSON: { title, intro, sections: [{ id, heading, body }], items: [{ id, text, required }] },
+  /// every text field being { en, ne }.
+  content       String
+  publishedById String?
+  publishedAt   DateTime @default(now())
+
+  consents PatientConsent[]
+}
+
+/// A patient's acceptance of one consent form version, for themselves
+/// (familyMemberId null) or on behalf of a family member.
+model PatientConsent {
+  id             String             @id @default(cuid())
+  userId         String
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  familyMemberId String?
+  familyMember   FamilyMember?      @relation(fields: [familyMemberId], references: [id], onDelete: SetNull)
+  /// Kept even if the family member is deleted later.
+  subjectName    String
+  /// Signed by the account holder for a family member.
+  onBehalf       Boolean            @default(false)
+  formVersionId  String
+  formVersion    ConsentFormVersion @relation(fields: [formVersionId], references: [id])
+  /// The typed full name that serves as the signature.
+  signedName     String
+  /// Ids of the agree items the patient ticked (required + chosen optional ones).
+  acceptedItems  String[]
+  locale         String             @default("en")
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime           @default(now())
+
+  @@index([userId, formVersionId])
+  @@index([formVersionId])
+  @@index([familyMemberId])
 }

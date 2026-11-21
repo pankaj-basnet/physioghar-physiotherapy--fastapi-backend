@@ -152,6 +152,11 @@ class Settings(BaseSettings):
     # A hand-paid refund still waiting after this many hours alerts the admins.
     refund_overdue_after_hours: int = 48
 
+    # Refuse bookings from patients who haven't accepted the current consent
+    # form. Off until every client (incl. the mobile app) shows the form, so an
+    # older app build isn't locked out of booking.
+    consent_enforce_booking: bool = False
+
     # --- Payment Gateway: ConnectIPS (NCHL) — Phase 2 ---
     connectips_env: str = "uat"
     connectips_merchant_id: str = ""

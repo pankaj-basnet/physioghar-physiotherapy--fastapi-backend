@@ -35,6 +35,7 @@ from app.models.package import (
     TherapistChoiceList,
 )
 from app.models.payment import GatewayInitiationResponse, PaymentResponse
+from app.routers.consent import require_booking_consent
 from app.services import package_purchase as purchases
 from app.services import rewards
 from app.services.activity_log import log_admin_activity
@@ -173,6 +174,7 @@ async def checkout(
     user=Depends(_patient),
     db: Prisma = Depends(get_db),
 ):
+    await require_booking_consent(db, user)
     method = normalize_method(data.paymentMethod)
     if not is_payable_method(method) or not await is_method_enabled(db, method):
         raise HTTPException(

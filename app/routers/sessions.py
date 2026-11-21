@@ -39,6 +39,7 @@ from app import (
 
 from app.clock import is_no_response, nepal_now
 from app.models.session import DisputeCompletionRequest, DisputeCompletionResponse
+from app.routers.consent import require_booking_consent
 from app.services.notification_events import notify_session_confirmed
 from app.services.patient import missing_booking_fields, profile_incomplete_detail
 from app.services.report import attach_report_flags
@@ -350,6 +351,7 @@ async def book_session(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=profile_incomplete_detail(missing),
         )
+    await require_booking_consent(db, current_user, data.familyMemberId)
     try:
         session = await create_session(
             db,

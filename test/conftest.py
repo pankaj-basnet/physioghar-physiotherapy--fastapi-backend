@@ -27,6 +27,7 @@ from app.routers import (
     auth_router,
     cart_router,
     coverage_router,
+    consent_router,
     earnings_router,
     packages_router,
     patients_router,
@@ -85,6 +86,7 @@ _test_app.include_router(admin_sms_router, prefix="/api/v1")
 _test_app.include_router(phone_auth_router, prefix="/api/v1")
 _test_app.include_router(admin_payouts_router, prefix="/api/v1")
 _test_app.include_router(packages_router, prefix="/api/v1")
+_test_app.include_router(consent_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")
@@ -280,7 +282,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus", "consentformversion", "patientconsent", "familymember"]
 METHODS = [
     "find_unique",
     "find_many",

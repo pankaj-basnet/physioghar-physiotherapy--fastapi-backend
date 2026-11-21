@@ -40,6 +40,7 @@ from app import (
     update_session,
 )
 from app.models.refund import PatientRefundClaim, PayoutDetails
+from app.routers.consent import require_booking_consent
 from app.services.patient import missing_booking_fields, profile_incomplete_detail
 from app.services.payment_methods import is_method_enabled
 from app.services.prescriptions import is_own_prescription_url
@@ -222,6 +223,7 @@ async def process_booking_payment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=profile_incomplete_detail(missing),
         )
+    await require_booking_consent(db, current_user, data.familyMemberId)
 
     voucher = None
     if data.voucherCode:
