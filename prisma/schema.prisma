@@ -174,8 +174,28 @@ model PatientProfile {
   updatedAt   DateTime @updatedAt
 
   familyMembers FamilyMember[]
+  addresses     PatientAddress[]
 
   @@index([userId])
+}
+
+model PatientAddress {
+  id        String         @id @default(cuid())
+  patientId String
+  patient   PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  label      String
+  address    String
+  city       String
+  latitude   Float?
+  longitude  Float?
+  landmark   String?
+  isDefault  Boolean        @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([patientId])
 }
 
 model FamilyMember {

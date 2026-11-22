@@ -2,7 +2,7 @@ from pydantic import BaseModel, computed_field, field_validator, Field
 
 from app.media import thumb_url
 from app.models.auth import validate_dob_value, validate_gender_value, validate_person_name
-from datetime import date
+from datetime import date, datetime
 
 
 CITIES = ["Kathmandu", "Lalitpur", "Bhaktapur", "Pokhara", "Chitwan", "Biratnagar"]
@@ -174,3 +174,40 @@ class PatientDashboardResponse(BaseModel):
 class ReferralResponse(BaseModel):
     code: str
     link: str
+
+
+class PatientAddressCreate(BaseModel):
+    label: str = Field(min_length=1, max_length=40)
+    address: str = Field(min_length=1, max_length=500)
+    city: str = Field(min_length=1, max_length=100)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    landmark: str | None = Field(default=None, max_length=200)
+    isDefault: bool = False
+
+
+class PatientAddressUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=40)
+    address: str | None = Field(default=None, min_length=1, max_length=500)
+    city: str | None = Field(default=None, min_length=1, max_length=100)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    landmark: str | None = Field(default=None, max_length=200)
+    isDefault: bool | None = None
+
+
+class PatientAddressResponse(BaseModel):
+    id: str
+    patientId: str
+    label: str
+    address: str
+    city: str
+    latitude: float | None = None
+    longitude: float | None = None
+    landmark: str | None = None
+    isDefault: bool
+    createdAt: datetime
+    updatedAt: datetime
+
+    class Config:
+        from_attributes = True
