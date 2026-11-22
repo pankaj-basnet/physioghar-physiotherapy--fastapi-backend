@@ -270,7 +270,7 @@ START_ERRORS = {
     ),
     "TOO_EARLY": (
         status.HTTP_400_BAD_REQUEST,
-        "This visit is scheduled for a later day. You can start it on that day.",
+        "This visit can only be started 10 minutes before its scheduled time.",
     ),
     "ANOTHER_RUNNING": (
         status.HTTP_409_CONFLICT,
