@@ -107,11 +107,43 @@ async def create_new_report(
     # so if patientId is empty we know the client sent JSON.
     if patientId:
         # ── multipart flow: save files, build fileUrl ──
-        urls = await _save_files(patientId, files)
-        fileUrl = urls[0] if len(urls) == 1 else ",".join(urls) if urls else None
 
         # resolve therapistId from the current user
         therapist = await db.therapist.find_unique(where={"userId": current_user.id})
+        if not sessionId:
+            raise HTTPException(
+                status_code=400,
+                detail="A session is required to upload a patient report",
+            )
+        session = await db.session.find_unique(where={"id": sessionId})
+
+        if session is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+
+        if session.status != "COMPLETED":
+            raise HTTPException(
+                status_code=409,
+                detail="Patient reports can only be shared after the visit is completed",
+            )
+
+        if session.patientId != patientId:
+            raise HTTPException(
+                status_code=400,
+                detail="Patient does not belong to this visit")
+
+        if current_user.role == Role.THERAPIST:
+            if therapist is None:
+                raise HTTPException(status_code=403)
+
+            if session.therapistId != therapist.id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="This visit belongs to another therapist",
+                )
+
+        urls = await _save_files(patientId, files)
+        fileUrl = urls[0] if len(urls) == 1 else ",".join(urls) if urls else None
+
 
         # A therapist may only file a report for a patient they have actually
         # visited (non-cancelled booking). Admins are exempt.
