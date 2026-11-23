@@ -5,6 +5,7 @@ from prisma import Prisma
 from app.clock import is_no_response, nepal_now
 
 from app.media import first_photo_url, thumb_url
+from app.services import portfolio, portfolio_rules
 from app.services.payout_retention import prepare_therapist_deletion
 from app.services.photo_policy import patient_photo_links, profile_photos
 from app.services.phone import set_user_phone
@@ -93,18 +94,7 @@ async def get_therapist_profile(db: Prisma, user_id: str):
         where={"therapistId": therapist.id},
         order={"createdAt": "desc"},
     )
-    documents = [
-        {
-            "id": v.id,
-            "documentType": v.documentType,
-            "documentUrl": v.documentUrl,
-            "fileName": v.fileName,
-            "fileSize": v.fileSize,
-            "status": v.status,
-            "note": v.note,
-        }
-        for v in verifications
-    ]
+    documents = [portfolio.document_payload(v) for v in portfolio.current_documents(verifications)]
 
     return {
         "id": therapist.id,
@@ -129,6 +119,7 @@ async def get_therapist_profile(db: Prisma, user_id: str):
         "longitude": therapist.longitude,
         "serviceRadiusKm": therapist.serviceRadiusKm,
         "baseLocationLabel": getattr(therapist, "baseLocationLabel", None),
+        **await portfolio.profile_extras(db, therapist, verifications),
     }
 
 
@@ -139,11 +130,14 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
     user_field_keys = {"name", "city", "specialty"}
     therapist_field_keys = {
         "name", "city", "specialty", "gender", "price", "experience", "bio",
-        "mediaUrls", "licenseNumber",
+        "mediaUrls", "licenseNumber", "headline", "specialties", "languages",
         # Own coverage. listingType and clinicId are deliberately absent --
         # a therapist must not be able to opt themselves out of bookings.
         "latitude", "longitude", "serviceRadiusKm",
     }
+
+    existing = await db.therapist.find_unique(where={"userId": user_id})
+    data = portfolio_rules.apply_profile_content_rules(data, existing)
 
     phone = data.get("phone")
     for key, value in data.items():
@@ -151,6 +145,8 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
             user_fields[key] = value
         if key in therapist_field_keys and value is not None:
             therapist_fields[key] = value
+    if data.get("headline") == "":
+        therapist_fields["headline"] = None
     if data.get("dob"):
         # Validated as YYYY-MM-DD by the request model; kept on the user row.
         user_fields["dob"] = datetime.fromisoformat(data["dob"])
@@ -160,12 +156,14 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
     if phone is not None:
         await set_user_phone(db, user_id, phone, allow_clear=True)
 
-    existing = await db.therapist.find_unique(where={"userId": user_id})
     if existing:
         if moves_base_point(existing, therapist_fields):
             therapist_fields["baseLocationLabel"] = None
         if therapist_fields:
             await db.therapist.update(where={"userId": user_id}, data=therapist_fields)
+        new_name = therapist_fields.get("name")
+        if new_name and new_name != existing.name:
+            await _tell_admin_of_name_change(db, user_id, existing, new_name)
     else:
         user = await db.user.find_unique(where={"id": user_id})
         create_data = {
@@ -181,6 +179,13 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
         await db.therapist.create(data=create_data)
 
     return await get_therapist_profile(db, user_id)
+
+
+async def _tell_admin_of_name_change(db: Prisma, user_id: str, therapist, new_name: str) -> None:
+    """The licence and ID carry a legal name: once verified, a rename is flagged."""
+    user = await db.user.find_unique(where={"id": user_id})
+    if user is not None and user.status == "APPROVED":
+        await portfolio.notify_admin_of_name_change(db, therapist, therapist.name, new_name)
 
 
 async def delete_therapist(db: Prisma, therapist_id: str):

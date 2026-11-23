@@ -546,6 +546,36 @@
       "refId": "therapist-1"
     }
   ],
+  "document_verified": [
+    {
+      "type": "DOCUMENT_VERIFIED",
+      "recipientRole": "THERAPIST",
+      "title": "Document verified",
+      "body": "Your Educational Certificate was verified.",
+      "refType": "THERAPIST",
+      "refId": "therapist-1"
+    }
+  ],
+  "document_rejected_with_note": [
+    {
+      "type": "DOCUMENT_REJECTED",
+      "recipientRole": "THERAPIST",
+      "title": "Document not accepted",
+      "body": "Your Citizenship / ID was not accepted. Reason: Photo is blurry Upload a new copy from Update bio & portfolio. Your account is not affected.",
+      "refType": "THERAPIST",
+      "refId": "therapist-1"
+    }
+  ],
+  "document_rejected_no_note": [
+    {
+      "type": "DOCUMENT_REJECTED",
+      "recipientRole": "THERAPIST",
+      "title": "Document not accepted",
+      "body": "Your NMC license was not accepted. Upload a new copy from Update bio & portfolio. Your account is not affected.",
+      "refType": "THERAPIST",
+      "refId": "therapist-1"
+    }
+  ],
   "rate_change_approved": [
     {
       "type": "RATE_CHANGE_APPROVED",

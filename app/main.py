@@ -45,6 +45,8 @@ from app.routers import (
     coverage_router,
     consent_router,
     service_area_router,
+    therapist_portfolio_router,
+    admin_portfolio_router,
     patients_router,
     payments_router,
     payout_accounts_router,
@@ -185,6 +187,8 @@ app.include_router(referrals_router, prefix="/api/v1")
 app.include_router(coverage_router, prefix="/api/v1")
 app.include_router(consent_router, prefix="/api/v1")
 app.include_router(service_area_router, prefix="/api/v1")
+app.include_router(therapist_portfolio_router, prefix="/api/v1")
+app.include_router(admin_portfolio_router, prefix="/api/v1")
 
 
 @app.get("/health")

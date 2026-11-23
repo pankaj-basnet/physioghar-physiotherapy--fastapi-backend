@@ -34,3 +34,7 @@ from app.routers.consent import router as consent_router
 from app.routers.service_area import router as service_area_router
 from app.routers.clinic_uploads import router as clinic_uploads_router
 from app.routers.therapist_work import router as therapist_work_router
+from app.routers.therapist_portfolio import (
+    admin_router as admin_portfolio_router,
+    router as therapist_portfolio_router,
+)

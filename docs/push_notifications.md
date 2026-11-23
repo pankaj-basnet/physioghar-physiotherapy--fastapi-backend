@@ -170,6 +170,8 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `APPLICATION_REJECTED` | THERAPIST | `{your}`, `{reason_note}` |
 | `RATE_CHANGE_APPROVED` | THERAPIST | `{new_rate}` |
 | `RATE_CHANGE_REJECTED` | THERAPIST | `{reason_note}` |
+| `DOCUMENT_VERIFIED` | THERAPIST | `{document}` |
+| `DOCUMENT_REJECTED` | THERAPIST | `{document}`, `{reason_note}` |
 | `LEAVE_APPROVED` | THERAPIST | `{dates}` |
 | `LEAVE_REJECTED` | THERAPIST | `{dates}`, `{reason_note}` |
 | `REPORT_UPLOADED` | PATIENT | `{therapist_name}`, `{report_detail}` |
