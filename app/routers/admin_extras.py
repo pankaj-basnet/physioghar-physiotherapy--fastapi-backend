@@ -712,11 +712,31 @@ async def update_admin_leave(
     if not existing:
         raise HTTPException(status_code=404, detail="Leave not found")
 
-    new_status = data.get("status", "").upper() if "status" in data else None
-    if new_status and new_status not in ("PENDING", "APPROVED", "REJECTED"):
-        raise HTTPException(status_code=422, detail="Invalid status")
+    new_status = None
+    if "status" in data:
+        raw_status = data["status"]
+        if not isinstance(raw_status, str) or raw_status.upper() not in (
+            "PENDING", "APPROVED", "REJECTED",
+        ):
+            raise HTTPException(status_code=422, detail="Invalid status")
+        new_status = raw_status.upper()
 
     admin_notes = data.get("adminNotes", existing.adminNotes or "")
+
+    # Edits to the leave itself. These are saved before any approve/reject so
+    # the decision (and the sessions an approval cancels) uses the new span.
+    field_updates: dict = {
+        key: data[key] for key in ("dateFrom", "dateTo", "reason") if key in data
+    }
+
+    deciding = (new_status == "APPROVED" and existing.status != "APPROVED") or (
+        new_status == "REJECTED" and existing.status != "REJECTED"
+    )
+    if deciding and field_updates:
+        await db.scheduleblockrequest.update(
+            where={"id": leave_id},
+            data=field_updates,
+        )
 
     if new_status == "APPROVED" and existing.status != "APPROVED":
         result = await approve_block_request(db, leave_id, admin_notes)
@@ -768,15 +788,9 @@ async def update_admin_leave(
         )
         return {"id": leave_id, "status": "REJECTED", "adminNotes": admin_notes}
 
-    update_data: dict = {}
+    update_data: dict = dict(field_updates)
     if "adminNotes" in data:
         update_data["adminNotes"] = data["adminNotes"]
-    if "dateFrom" in data:
-        update_data["dateFrom"] = data["dateFrom"]
-    if "dateTo" in data:
-        update_data["dateTo"] = data["dateTo"]
-    if "reason" in data:
-        update_data["reason"] = data["reason"]
     if new_status == "PENDING":
         update_data["status"] = new_status
 

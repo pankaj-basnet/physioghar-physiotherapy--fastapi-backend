@@ -17,6 +17,8 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.services import availability as availability_service
 from app.services.availability import block_range
 
@@ -1402,3 +1404,50 @@ class TestAdminLeaveApprovalCancelsSessions:
         assert response.status_code == 200
         mock_db.session.find_many.assert_not_awaited()
         mock_db.availabilityblock.create.assert_not_awaited()
+
+    def test_date_edits_are_saved_before_approving(
+        self, admin_client, mock_db, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "app.routers.admin_extras.notify_block_request_decided", AsyncMock()
+        )
+        mock_db.scheduleblockrequest.find_unique.return_value = self._pending_leave()
+        mock_db.availabilityslot.find_many.return_value = []
+        mock_db.session.find_many.return_value = []
+
+        response = admin_client.put(
+            self.URL,
+            json={"status": "APPROVED", "dateTo": "2099-01-09", "reason": "Surgery"},
+        )
+
+        assert response.status_code == 200
+        calls = mock_db.scheduleblockrequest.update.await_args_list
+        # The edit lands first, then approve_block_request writes the status.
+        assert calls[0].kwargs["data"] == {"dateTo": "2099-01-09", "reason": "Surgery"}
+        assert calls[1].kwargs["data"]["status"] == "APPROVED"
+
+    def test_date_edits_are_saved_before_rejecting(
+        self, admin_client, mock_db, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "app.routers.admin_extras.notify_block_request_decided", AsyncMock()
+        )
+        mock_db.scheduleblockrequest.find_unique.return_value = self._pending_leave()
+
+        response = admin_client.put(
+            self.URL, json={"status": "REJECTED", "dateFrom": "2099-01-05"}
+        )
+
+        assert response.status_code == 200
+        calls = mock_db.scheduleblockrequest.update.await_args_list
+        assert calls[0].kwargs["data"] == {"dateFrom": "2099-01-05"}
+        assert calls[1].kwargs["data"]["status"] == "REJECTED"
+
+    @pytest.mark.parametrize("bad_status", [None, 123, "", "DONE"])
+    def test_invalid_status_is_422_not_500(self, admin_client, mock_db, bad_status):
+        mock_db.scheduleblockrequest.find_unique.return_value = self._pending_leave()
+
+        response = admin_client.put(self.URL, json={"status": bad_status})
+
+        assert response.status_code == 422
+        mock_db.scheduleblockrequest.update.assert_not_awaited()
