@@ -849,13 +849,18 @@ async def submit_complaint(
     fabricated safety complaint under a real patient's name and it would look
     genuine in the admin queue and in the notification it fires.
 
-    Admins keep the ability to set them: support records complaints that come
-    in by phone, and those are not filed by the admin personally.
+    Admins keep the ability to set them (and the type): support records
+    complaints that come in by phone, and those are not filed by the admin
+    personally.
     """
     payload = data.model_dump()
     if current_user.role != "ADMIN":
         payload["complainantId"] = current_user.id
         payload["complainantName"] = current_user.name
+        # The admin queues are `patient` / `therapist`: who filed it. The type
+        # is the caller's role, not the client's word: the mobile app sent
+        # `Therapist` (who it is about), which matched neither queue.
+        payload["type"] = current_user.role.lower()
 
     complaint = await create_complaint(db, payload)
     from app.services.notification import log_admin_notification
