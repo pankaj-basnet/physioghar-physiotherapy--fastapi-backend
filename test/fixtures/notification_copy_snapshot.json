@@ -283,6 +283,24 @@
       "refId": "session-1"
     }
   ],
+  "cancelled_for_leave": [
+    {
+      "type": "SESSION_CANCELLED",
+      "recipientRole": "PATIENT",
+      "title": "Session cancelled",
+      "body": "Your Sat, 15 Jun at 09:00 session with Dr. Therapist was cancelled because your therapist is on approved time off. You can book another time from the app.",
+      "refType": "SESSION",
+      "refId": "session-1"
+    },
+    {
+      "type": "SESSION_CANCELLED",
+      "recipientRole": "THERAPIST",
+      "title": "Session cancelled",
+      "body": "The Sat, 15 Jun at 09:00 session with Test Patient was cancelled because your time off was approved.",
+      "refType": "SESSION",
+      "refId": "session-1"
+    }
+  ],
   "started": [
     {
       "type": "SESSION_STARTED",

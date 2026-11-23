@@ -3,8 +3,11 @@ import json
 from datetime import datetime, date, timedelta
 
 from prisma import Prisma
+from prisma.enums import Role
 
 from app.clock import nepal_now, slot_is_past
+from app.services.notification_events import notify_session_cancelled
+from app.services.session_lifecycle import after_status_change, record_who_cancelled
 
 DEFAULT_WORKING_HOURS = {
     "start": "09:00",
@@ -86,6 +89,12 @@ def _slot_key(date_str: str, time: str) -> str:
 def _is_past(date_str: str, time: str) -> bool:
     # Nepal time, not the server's: see app/clock.py.
     return slot_is_past(date_str, time)
+
+
+def _session_day_where(day: date) -> dict:
+    """Session.date is a DateTime; match the whole calendar day, not midnight."""
+    start = datetime.combine(day, datetime.min.time())
+    return {"gte": start, "lt": start + timedelta(days=1)}
 
 
 async def _upsert_slot(
@@ -741,7 +750,13 @@ async def generate_availability(db: Prisma, therapist_id: str, data: dict) -> di
     return {"updated": opened + offed}
 
 
-async def block_range(db: Prisma, therapist_id: str, data: dict) -> dict:
+async def block_range(
+    db: Prisma,
+    therapist_id: str,
+    data: dict,
+    *,
+    cancel_booked_sessions: bool = False,
+) -> dict:
     date_from = date.fromisoformat(data["dateFrom"])
     raw_date_to = data.get("dateTo")
     date_to = date.fromisoformat(raw_date_to) if raw_date_to else date_from
@@ -774,23 +789,65 @@ async def block_range(db: Prisma, therapist_id: str, data: dict) -> dict:
             rows = await db.availabilityslot.find_many(
                 where={"therapistId": therapist_id, "date": dk}
             )
+            cancelled_times: set[str] = set()
+            if cancel_booked_sessions:
+                sessions = await db.session.find_many(
+                    where={
+                        "therapistId": therapist_id,
+                        "date": _session_day_where(current),
+                        "status": {"in": ["SCHEDULED", "IN_PROGRESS"]},
+                    },
+                    include={"patient": True},
+                )
+                for sess in sessions:
+                    if (
+                        sess.status != "SCHEDULED"
+                        or _is_past(dk, sess.time)
+                        or (not match_all_parts and not _slot_in_parts(sess.time, parts))
+                    ):
+                        continue
+                    changed = await db.session.update_many(
+                        where={"id": sess.id, "status": "SCHEDULED"},
+                        data={"status": "CANCELLED"},
+                    )
+                    count = getattr(changed, "count", changed)
+                    if not count:
+                        continue
+
+                    cancelled_times.add(sess.time)
+                    patient = getattr(sess, "patient", None)
+                    if patient and patient.name not in affected_patients:
+                        affected_patients.append(patient.name)
+                    cancelled_count += 1
+                    await record_who_cancelled(db, sess.id, Role.THERAPIST)
+                    await notify_session_cancelled(
+                        db, sess.id, reason="therapist_leave"
+                    )
+                    await after_status_change(db, sess.id, "CANCELLED")
+
             for row in rows:
                 if not match_all_parts and not _slot_in_parts(row.time, parts):
                     continue
                 if row.status == "booked":
-                    sess = await db.session.find_first(
-                        where={
-                            "therapistId": therapist_id,
-                            "date": datetime.strptime(dk, "%Y-%m-%d"),
-                            "time": row.time,
-                        },
-                        include={"patient": True},
-                    )
-                    if sess:
-                        patient = getattr(sess, "patient", None)
-                        if patient and patient.name not in affected_patients:
-                            affected_patients.append(patient.name)
-                        cancelled_count += 1
+                    if cancel_booked_sessions and row.time in cancelled_times:
+                        await db.availabilityslot.update(
+                            where={"id": row.id},
+                            data={"status": "off", "manuallyOpened": False},
+                        )
+                    elif not cancel_booked_sessions:
+                        sess = await db.session.find_first(
+                            where={
+                                "therapistId": therapist_id,
+                                "date": _session_day_where(current),
+                                "time": row.time,
+                            },
+                            include={"patient": True},
+                        )
+                        if sess:
+                            patient = getattr(sess, "patient", None)
+                            if patient and patient.name not in affected_patients:
+                                affected_patients.append(patient.name)
+                            cancelled_count += 1
                     continue
                 if _is_past(dk, row.time):
                     continue
@@ -1321,6 +1378,17 @@ async def approve_block_request(db: Prisma, request_id: str, admin_notes: str = 
     request = await db.scheduleblockrequest.find_unique(where={"id": request_id})
     if not request:
         return {"success": False, "error": "Request not found"}
+    if request.status == "APPROVED":
+        return {
+            "success": True,
+            "alreadyApproved": True,
+            "therapistId": request.therapistId,
+            "dateFrom": request.dateFrom,
+            "dateTo": request.dateTo,
+            "blocked": 0,
+            "cancelledCount": 0,
+            "affectedPatients": [],
+        }
 
     await db.scheduleblockrequest.update(
         where={"id": request_id},
@@ -1335,7 +1403,9 @@ async def approve_block_request(db: Prisma, request_id: str, admin_notes: str = 
         "reason": request.reason,
         "notify": request.notify,
     }
-    result = await block_range(db, request.therapistId, block_data)
+    result = await block_range(
+        db, request.therapistId, block_data, cancel_booked_sessions=True
+    )
 
     # therapistId and the span come back so the caller can tell the therapist
     # what was decided without re-reading the request.

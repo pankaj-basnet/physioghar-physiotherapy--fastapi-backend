@@ -99,8 +99,10 @@ async def _resolved(db, request_type, approved):
     )
 
 
-async def _cancelled(db, actor):
-    await events.notify_session_cancelled(db, "session-1", actor_user_id=actor)
+async def _cancelled(db, actor, reason=None):
+    await events.notify_session_cancelled(
+        db, "session-1", actor_user_id=actor, reason=reason
+    )
 
 
 async def _payment_received(db):
@@ -245,6 +247,10 @@ SCENARIOS = {
     "cancelled_by_therapist": ({}, lambda db: _cancelled(db, THERAPIST_USER_ID)),
     "cancelled_by_admin": ({}, lambda db: _cancelled(db, "admin-1")),
     "cancelled_no_actor": ({}, lambda db: _cancelled(db, None)),
+    "cancelled_for_leave": (
+        {},
+        lambda db: _cancelled(db, None, reason="therapist_leave"),
+    ),
     "started": ({}, lambda db: events.notify_session_started(db, "session-1")),
     "completed_rate_request": (
         {"session": _session(endedAt=datetime.now(UTC))},
