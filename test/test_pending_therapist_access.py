@@ -194,6 +194,19 @@ def test_the_gated_set_is_not_empty_and_covers_every_working_router():
         assert needed in prefixes, needed
 
 
+def test_the_service_area_routes_are_blocked_for_a_pending_therapist():
+    # SCRUM-151: a base point decides which requests reach a therapist, so it is
+    # set only after approval; the place search is the same screen's helper.
+    new_routes = {
+        "GET /api/v1/places/search",
+        "GET /api/v1/places/in-range",
+        "GET /api/v1/therapists/me/service-area",
+        "PUT /api/v1/therapists/me/service-area",
+    }
+    assert new_routes <= {_id(r) for r in GATED}
+    assert not new_routes & ALLOWED_FOR_PENDING
+
+
 # --- blocked routes: 403, never 401 ------------------------------------------
 
 

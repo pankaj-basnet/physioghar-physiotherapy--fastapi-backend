@@ -41,6 +41,7 @@ from app.routers import (
     rate_change_router,
     reports_router,
     reviews_router,
+    service_area_router,
     sessions_router,
     settings_router,
     therapists_router,
@@ -89,6 +90,7 @@ _test_app.include_router(admin_payouts_router, prefix="/api/v1")
 _test_app.include_router(packages_router, prefix="/api/v1")
 _test_app.include_router(consent_router, prefix="/api/v1")
 _test_app.include_router(rate_change_router, prefix="/api/v1")
+_test_app.include_router(service_area_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")

@@ -227,6 +227,9 @@ model Therapist {
   latitude        Float?
   longitude       Float?
   serviceRadiusKm Int?
+  /// Area name the therapist picked for the base point ("Pulchowk, Lalitpur"):
+  /// what patients see instead of the point itself.
+  baseLocationLabel String?
 
   sessionsOverride       Int?
   reviewsOverride        Int?
