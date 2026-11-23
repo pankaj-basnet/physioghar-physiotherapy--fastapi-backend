@@ -222,10 +222,12 @@ _DEFS: tuple[TemplateDef, ...] = (
     TemplateDef(
         _N.SESSION_RESCHEDULE_DECLINED,
         _T,
-        "Admin declined the therapist's reschedule request (therapist's copy).",
-        (WHEN,),
+        "Admin declined the therapist's reschedule request (therapist's copy). "
+        "`reason_note` is empty when admin gave no note.",
+        (WHEN, REASON_NOTE),
         "Reschedule declined",
-        "Your reschedule request was declined — the session stays at {when}.",
+        "Your reschedule request was declined — the session stays at {when}. "
+        "{reason_note}",
     ),
     TemplateDef(
         _N.SESSION_DECLINE_REQUESTED,
@@ -258,11 +260,12 @@ _DEFS: tuple[TemplateDef, ...] = (
     TemplateDef(
         _N.SESSION_DECLINE_DECLINED,
         _T,
-        "Admin declined the therapist's decline request.",
-        (PATIENT_NAME, WHEN),
+        "Admin declined the therapist's decline request. `reason_note` is empty "
+        "when admin gave no note.",
+        (PATIENT_NAME, WHEN, REASON_NOTE),
         "Decline request declined",
         "Your decline request was declined — the {when} session with "
-        "{patient_name} continues as scheduled.",
+        "{patient_name} continues as scheduled. {reason_note}",
     ),
     TemplateDef(
         _N.SESSION_CANCELLED,

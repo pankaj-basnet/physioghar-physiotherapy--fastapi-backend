@@ -581,17 +581,30 @@ async def notify_request_resolved(
     *,
     request_type: str,
     approved: bool,
+    note: str | None = None,
 ) -> None:
     """A therapist's reschedule/decline request was decided by admin.
 
+    Every row is written with ``once=False``: a visit can be moved or kept by
+    admin more than once (the therapist asks again later), and each decision
+    must reach both people. A double click cannot duplicate them, because the
+    second resolve finds no pending request and never gets here.
+
+    ``note`` is the admin's reason for a refusal. Only the therapist (who
+    asked) sees it.
+
     The body reads the *current* row, so `ctx.when` already reflects the
     decision: a moved slot for an approved reschedule, the original one
-    otherwise. Distinct types keep the `notify_once` dedupe key clean (a
-    session can carry an earlier SESSION_RESCHEDULED from a direct move).
+    otherwise.
     """
     ctx = await _session_context(db, session_id)
     if not ctx:
         return
+
+    therapist_values = {
+        **ctx.values,
+        "reason_note": "" if approved else _reason_note(note),
+    }
 
     if request_type == "RESCHEDULE_REQUESTED":
         type_ = (
@@ -607,15 +620,17 @@ async def notify_request_resolved(
             values=ctx.values,
             ref_type=RefType.SESSION,
             ref_id=session_id,
+            once=False,
         )
         await _announce(
             db,
             ctx.therapist_user_id,
             type=type_,
             audience=Audience.THERAPIST,
-            values=ctx.values,
+            values=therapist_values,
             ref_type=RefType.SESSION,
             ref_id=session_id,
+            once=False,
         )
         return
 
@@ -630,6 +645,7 @@ async def notify_request_resolved(
             values=ctx.values,
             ref_type=RefType.SESSION,
             ref_id=session_id,
+            once=False,
         )
     await _announce(
         db,
@@ -638,9 +654,10 @@ async def notify_request_resolved(
         if approved
         else NotificationType.SESSION_DECLINE_DECLINED,
         audience=Audience.THERAPIST,
-        values=ctx.values,
+        values=therapist_values,
         ref_type=RefType.SESSION,
         ref_id=session_id,
+        once=False,
     )
 
 

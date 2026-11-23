@@ -156,6 +156,7 @@ from app.services.refund import (
 )
 from app.services.activity_log import log_admin_activity, get_activity_logs
 from app.services.session import (
+    INVALID_SLOT,
     PATIENT_CONFLICT,
     PATIENT_CONFLICT_MESSAGE,
     list_pending_requests,
@@ -657,11 +658,24 @@ async def reset_session_route(
     response_model=AdminRescheduleRequestListResponse,
 )
 async def list_pending_reschedule_requests(
+    requestType: str | None = None,
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    """Sessions a therapist has asked admin to reschedule or decline."""
-    items = await list_pending_requests(db)
+    """Sessions a therapist has asked admin to reschedule or decline.
+
+    ``requestType`` (``RESCHEDULE_REQUESTED`` or ``DECLINE_REQUESTED``) narrows
+    the list to one kind; without it both are returned.
+    """
+    if requestType and requestType not in (
+        "RESCHEDULE_REQUESTED",
+        "DECLINE_REQUESTED",
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="requestType must be 'RESCHEDULE_REQUESTED' or 'DECLINE_REQUESTED'",
+        )
+    items = await list_pending_requests(db, requestType)
     return AdminRescheduleRequestListResponse(
         items=[AdminRescheduleRequestData(**item) for item in items],
         total=len(items),
@@ -703,6 +717,11 @@ async def resolve_reschedule_request(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A new date and time are required to approve a reschedule.",
         )
+    if error == INVALID_SLOT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The new date must be YYYY-MM-DD and the time HH:MM.",
+        )
     if error == "CONFLICT":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -716,20 +735,29 @@ async def resolve_reschedule_request(
     if error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
 
+    approved = data.action == "approve"
+    # The note explains a refusal; an approval needs none.
+    note = (data.note or "").strip() if not approved else ""
+    metadata = {"requestType": request_type, "action": data.action}
+    if approved and request_type == "RESCHEDULE_REQUESTED":
+        metadata.update(newDate=data.newDate, newTime=data.newTime)
+    if note:
+        metadata["note"] = note
     await log_admin_activity(
         db,
         _.id,
         "RESOLVE_SESSION_REQUEST",
         "Session",
         session_id,
-        {"requestType": request_type, "action": data.action},
+        metadata,
     )
     background_tasks.add_task(
         notify_request_resolved,
         db,
         session_id,
         request_type=request_type,
-        approved=data.action == "approve",
+        approved=approved,
+        note=note,
     )
     return updated
 

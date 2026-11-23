@@ -960,6 +960,24 @@ async def reschedule_session(
 
 PENDING_REQUEST_STATUSES = ("RESCHEDULE_REQUESTED", "DECLINE_REQUESTED")
 
+#: The admin typed a date or time the slot checks cannot read.
+INVALID_SLOT = "INVALID_SLOT"
+
+
+def _is_slot_text(date_str: str, time_str: str) -> bool:
+    """Whether ``date_str`` is ``YYYY-MM-DD`` and ``time_str`` is ``HH:MM``."""
+    from datetime import datetime as dt
+
+    try:
+        dt.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        return False
+    return True
+
+
+def _iso(value) -> str:
+    return value.isoformat() if hasattr(value, "isoformat") else ""
+
 
 def _request_reason(notes: str | None) -> str:
     """The therapist's note is stored as ``"{reason}|..."``; take just the text."""
@@ -981,10 +999,16 @@ def _request_proposal(notes: str | None) -> tuple[str, str]:
     return match.group(1), match.group(2) or ""
 
 
-async def list_pending_requests(db: Prisma) -> list[dict]:
-    """Every session a therapist has asked admin to reschedule or decline."""
+async def list_pending_requests(
+    db: Prisma, request_type: str | None = None
+) -> list[dict]:
+    """Every session a therapist has asked admin to reschedule or decline.
+
+    ``request_type`` narrows the list to one of ``PENDING_REQUEST_STATUSES``.
+    """
+    statuses = [request_type] if request_type else list(PENDING_REQUEST_STATUSES)
     sessions = await db.session.find_many(
-        where={"status": {"in": list(PENDING_REQUEST_STATUSES)}},
+        where={"status": {"in": statuses}},
         order=[{"date": "asc"}, {"time": "asc"}],
         include={"therapist": True, "patient": True},
     )
@@ -1010,6 +1034,7 @@ async def list_pending_requests(db: Prisma) -> list[dict]:
                 "reason": _request_reason(getattr(s, "notes", None)),
                 "proposedDate": proposed_date,
                 "proposedTime": proposed_time,
+                "requestedAt": _iso(getattr(s, "updatedAt", None)),
             }
         )
     return items
@@ -1050,6 +1075,8 @@ async def resolve_session_request(
         # reschedule: a concrete new slot is required.
         if not new_date or not new_time:
             return None, "MISSING_SLOT"
+        if not _is_slot_text(new_date, new_time):
+            return None, INVALID_SLOT
         error = await _validate_slot_change(db, session, new_date, new_time)
         if error:
             return None, error

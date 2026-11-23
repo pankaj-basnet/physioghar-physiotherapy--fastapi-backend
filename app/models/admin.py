@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.phone import validate_phone_input
 
@@ -300,6 +300,9 @@ class AdminRescheduleRequestData(BaseModel):
     # The slot the therapist proposed (reschedule requests only), "" if none.
     proposedDate: str = ""
     proposedTime: str = ""
+    # When the request was filed: the row's last write, which no other flow
+    # touches while the visit waits on admin. ISO 8601, UTC.
+    requestedAt: str = ""
 
 
 class AdminRescheduleRequestListResponse(BaseModel):
@@ -312,6 +315,8 @@ class AdminResolveRescheduleRequest(BaseModel):
     action: str
     newDate: str | None = None
     newTime: str | None = None
+    # Optional explanation sent to the therapist when the request is declined.
+    note: str | None = Field(default=None, max_length=500)
 
 
 class AdminSessionResetRequest(BaseModel):

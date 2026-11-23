@@ -77,10 +77,10 @@ is the unit a user will later switch push on or off. It lives in
 | `SESSION_RESCHEDULED` | `BOOKINGS` | **Both** (separate rows, different copy) | `PATCH /sessions/{id}/reschedule` — the patient moved the slot. | `SESSION` / session id |
 | `SESSION_RESCHEDULE_REQUESTED` | `BOOKINGS` | **The party who did not ask** | `PUT /sessions/{id}` sets status `RESCHEDULE_REQUESTED`. | `SESSION` / session id |
 | `SESSION_RESCHEDULE_APPROVED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a reschedule; the visit is moved to the new slot. | `SESSION` / session id |
-| `SESSION_RESCHEDULE_DECLINED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` declines a reschedule; the visit keeps its time. | `SESSION` / session id |
+| `SESSION_RESCHEDULE_DECLINED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` declines a reschedule; the visit keeps its time (the therapist's copy carries the admin's optional note). | `SESSION` / session id |
 | `SESSION_DECLINE_REQUESTED` | `BOOKINGS` | **Therapist only** | `PUT /sessions/{id}` sets status `DECLINE_REQUESTED`. | `SESSION` / session id |
 | `SESSION_DECLINE_APPROVED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a decline; the visit is cancelled. | `SESSION` / session id |
-| `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
+| `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues (carries the admin's optional note). | `SESSION` / session id |
 | `SESSION_CANCELLED` | `BOOKINGS` | **Both** (separate rows, different copy) | A session's status moves to `CANCELLED`; the copy says who cancelled. | `SESSION` / session id |
 | `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
 | `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | A session's status moves to `COMPLETED` (`POST /sessions/{id}/end`, or an admin through `PUT /sessions/{id}`). | `SESSION` / session id |
