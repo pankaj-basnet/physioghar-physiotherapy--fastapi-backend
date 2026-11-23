@@ -422,3 +422,106 @@ def test_the_token_a_pending_therapist_gets_works_for_me_and_not_for_sessions(
     assert me.json()["status"] == "PENDING"
     assert sessions.status_code == 403
     assert sessions.json()["detail"] == PENDING_MESSAGE
+
+
+# --- login: the paths the first set stubs out --------------------------------
+#
+# `_login_password` replaces authenticate_user and `_login_google` finds the
+# account by its Google id. These run the real password check and the
+# first-Google-sign-in lookup by email, and the emailed sign-in code request.
+
+
+def _login_password_for_real(api, mock_db, user):
+    from app.services.auth import hash_password
+
+    mock_db.user.find_unique.return_value = _user(user, password=hash_password("Secret#123"))
+    return api.post("/api/v1/auth/login", json={"email": user.email, "password": "Secret#123"})
+
+
+def _login_google_first_time(api, mock_db, user):
+    """No account has this Google id yet: it is linked to the one with the email."""
+    unlinked = _user(user, googleId=None)
+    linked = _user(user, googleId="g-1")
+    mock_db.user.find_unique.side_effect = [None, unlinked]
+    mock_db.user.update.return_value = linked
+    google = {"email": user.email, "name": user.name, "picture": None, "google_id": "g-1"}
+    with patch(
+        "app.routers.auth.verify_google_credential", new_callable=AsyncMock, return_value=google
+    ):
+        return api.post("/api/v1/auth/google", json={"credential": "id-token", "role": "THERAPIST"})
+
+
+UNSTUBBED_LOGINS = [
+    pytest.param(_login_password_for_real, id="password-real-check"),
+    pytest.param(_login_google_first_time, id="google-first-sign-in"),
+]
+
+
+@pytest.mark.parametrize("login", UNSTUBBED_LOGINS)
+def test_pending_therapist_signs_in_through_the_unstubbed_paths(api, mock_db, login):
+    response = login(api, mock_db, PENDING)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["access_token"]
+    assert response.json()["user"]["status"] == "PENDING"
+
+
+@pytest.mark.parametrize("login", UNSTUBBED_LOGINS)
+def test_rejected_therapist_is_refused_through_the_unstubbed_paths(api, mock_db, login):
+    response = login(api, mock_db, REJECTED)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == REJECTED_MESSAGE
+    assert "access_token" not in response.json()
+
+
+@pytest.mark.parametrize("login", UNSTUBBED_LOGINS)
+def test_the_token_from_the_unstubbed_paths_reads_me(api, mock_db, login):
+    token = login(api, mock_db, PENDING).json()["access_token"]
+    mock_db.user.find_unique.side_effect = None
+    mock_db.user.find_unique.return_value = PENDING
+
+    me = api.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+
+    assert me.status_code == 200
+    assert me.json()["status"] == "PENDING"
+
+
+def test_a_wrong_password_for_a_pending_therapist_is_still_401(api, mock_db):
+    from app.services.auth import hash_password
+
+    mock_db.user.find_unique.return_value = _user(PENDING, password=hash_password("Secret#123"))
+
+    response = api.post(
+        "/api/v1/auth/login", json={"email": PENDING.email, "password": "Wrong#1234"}
+    )
+
+    assert response.status_code == 401
+
+
+def test_a_pending_therapist_is_sent_an_emailed_sign_in_code(api, mock_db):
+    mock_db.user.find_unique.return_value = PENDING
+    created = {"created": True, "to": PENDING.email, "name": PENDING.name, "code": "123456",
+               "purpose": "login", "resend_after": 120}
+    with patch(
+        "app.routers.auth.create_otp", new_callable=AsyncMock, return_value=created
+    ) as create_otp:
+        response = api.post("/api/v1/auth/send-login-otp", json={"email": PENDING.email})
+
+    assert response.status_code == 200, response.text
+    create_otp.assert_awaited_once()
+
+
+@pytest.mark.parametrize("user", [PENDING, REJECTED, APPROVED], ids=["pending", "rejected", "approved"])
+def test_sms_sign_in_is_not_a_therapist_channel_in_any_status(user):
+    """The SMS code sign-in is for patients (find_sms_account). A therapist, whatever
+    their status, signs in with email and password, an emailed code or Google, so a
+    pending therapist is not singled out by it."""
+    import asyncio
+
+    from app.services.phone_otp import find_sms_account
+
+    db = AsyncMock()
+    db.user.find_many.return_value = [_user(user, phoneE164="+9779812345678", phoneVerifiedAt="2026-01-01")]
+
+    assert asyncio.run(find_sms_account(db, "+9779812345678")) is None
