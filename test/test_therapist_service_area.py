@@ -69,7 +69,9 @@ class TestGet:
         names = [a["name"] for a in data["areas"]]
         assert {"Kupondole", "Jawalakhel", "Patan", "Jhamsikhel", "Lagankhel", "Sanepa"} <= set(names)
         assert "Pulchowk" not in names  # the base itself is not an area in range
-        assert {"name", "city", "distanceKm"} == set(data["areas"][0])
+        assert {"name", "city", "distanceKm", "latitude", "longitude"} == set(data["areas"][0])
+        kupondole = next(a for a in data["areas"] if a["name"] == "Kupondole")
+        assert (kupondole["latitude"], kupondole["longitude"]) == (27.6865, 85.317)
 
     def test_the_count_is_the_length_of_the_list(self, therapist_client, mock_db):
         for radius in (1, 3, 10):
@@ -285,6 +287,49 @@ class TestPlacesSearch:
         response = therapist_client.get(self.URL, params={"lat": 0, "lng": 0})
         assert response.status_code == 422
         assert "Nepal" in response.text
+
+
+class TestInRange:
+    URL = "/api/v1/places/in-range"
+
+    def _get(self, client, **over):
+        params = {"lat": PULCHOWK[0], "lng": PULCHOWK[1], "radiusKm": 3, **over}
+        return client.get(self.URL, params=params)
+
+    def test_it_is_the_list_the_saved_area_shows(self, therapist_client, mock_db):
+        mock_db.therapist.find_unique.return_value = saved(radius=3)
+
+        preview = self._get(therapist_client).json()
+        stored = therapist_client.get(URL).json()
+
+        assert preview["areas"] == stored["areas"]
+        assert preview["areasCovered"] == stored["areasCovered"] == len(preview["areas"])
+
+    def test_narrowing_a_wider_list_gives_the_narrower_list(self, therapist_client):
+        wide = self._get(therapist_client, radiusKm=10).json()["areas"]
+        for radius in (1, 2, 3, 5):
+            narrow = self._get(therapist_client, radiusKm=radius).json()["areas"]
+            assert narrow == [a for a in wide if a["distanceKm"] <= radius]
+
+    def test_a_patient_can_ask_too(self, patient_client):
+        assert self._get(patient_client).status_code == 200
+
+    def test_signed_out_is_refused(self, client):
+        assert self._get(client).status_code in (401, 403)
+
+    @pytest.mark.parametrize("radius", [0, 101])
+    def test_the_radius_is_1_to_100(self, therapist_client, radius):
+        assert self._get(therapist_client, radiusKm=radius).status_code == 422
+
+    def test_every_parameter_is_required(self, therapist_client):
+        for missing in ("lat", "lng", "radiusKm"):
+            params = {"lat": PULCHOWK[0], "lng": PULCHOWK[1], "radiusKm": 3}
+            del params[missing]
+            assert therapist_client.get(self.URL, params=params).status_code == 422
+
+    def test_a_point_outside_nepal_is_422(self, therapist_client):
+        response = self._get(therapist_client, lat=0, lng=0)
+        assert response.status_code == 422 and "Nepal" in response.text
 
 
 class TestProfilePayloads:

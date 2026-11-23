@@ -17,9 +17,15 @@ point is moved through the profile or admin routes without a new label.
   `baseLocationLabel` (1-80 characters after trimming and collapsing whitespace). One update
   statement writes all four.
   Response: `baseLocation {label, latitude, longitude} | null`, `serviceRadiusKm`, `areas
-  [{name, city, distanceKm}]` nearest first, `areasCovered` (always `len(areas)`).
+  [{name, city, distanceKm, latitude, longitude}]` nearest first (the place's own centre, for a
+  map dot), `areasCovered` (always `len(areas)`).
   `areas` are the bundled places within the radius, minus the place the point sits on
-  (within 100 m). A point without a radius is listed with the default radius (25 km).
+  (within 100 m). A place is in when its distance as shown (one decimal) is within the radius,
+  so a client can narrow a wider list to a smaller radius and get the server's list for it.
+  A point without a radius is listed with the default radius (25 km).
+- `GET /api/v1/places/in-range?lat=&lng=&radiusKm=` (any signed-in user, all three required,
+  radius 1-100): `{areas, areasCovered}`, the same list for a point that is not saved yet. The
+  app asks once per base point and filters on the device while the slider moves.
 - `GET /api/v1/places/search?q=&lat=&lng=&limit=` (any signed-in user, limit 1-20, default 8):
   `{items: [{name, city, latitude, longitude, distanceKm|null}]}`. Empty `q` lists the nearest
   places to `lat`/`lng`, or a fixed set of well-known ones.

@@ -5,6 +5,8 @@ from prisma.enums import Role
 from app import get_current_user, get_db
 from app.models.base_location import (
     NOT_IN_NEPAL,
+    SERVICE_RADIUS_RANGE,
+    AreasInRangeResponse,
     PlaceItem,
     PlaceSearchResponse,
     TherapistServiceAreaResponse,
@@ -12,7 +14,11 @@ from app.models.base_location import (
 )
 from app.models.visit_location import in_nepal
 from app.services.places import search_places
-from app.services.therapist_service_area import get_service_area, save_service_area
+from app.services.therapist_service_area import (
+    areas_in_range,
+    get_service_area,
+    save_service_area,
+)
 
 router = APIRouter(tags=["Service area"])
 
@@ -57,6 +63,25 @@ async def search(
             for p, d in search_places(q, near, limit)
         ]
     )
+
+
+@router.get("/places/in-range", response_model=AreasInRangeResponse)
+async def in_range(
+    lat: float = Query(ge=-90, le=90),
+    lng: float = Query(ge=-180, le=180),
+    radiusKm: int = Query(ge=SERVICE_RADIUS_RANGE[0], le=SERVICE_RADIUS_RANGE[1]),
+    current_user=Depends(get_current_user),
+):
+    """The named places a radius around a point covers, before it is saved.
+
+    The same list ``GET /therapists/me/service-area`` returns for a saved area.
+    """
+    if not in_nepal(lat, lng):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=NOT_IN_NEPAL
+        )
+    areas = areas_in_range(lat, lng, radiusKm)
+    return AreasInRangeResponse(areas=areas, areasCovered=len(areas))
 
 
 @router.get("/therapists/me/service-area", response_model=TherapistServiceAreaResponse)

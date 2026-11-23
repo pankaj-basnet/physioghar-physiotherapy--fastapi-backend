@@ -199,6 +199,7 @@ def test_the_service_area_routes_are_blocked_for_a_pending_therapist():
     # set only after approval; the place search is the same screen's helper.
     new_routes = {
         "GET /api/v1/places/search",
+        "GET /api/v1/places/in-range",
         "GET /api/v1/therapists/me/service-area",
         "PUT /api/v1/therapists/me/service-area",
     }

@@ -10,6 +10,30 @@ from app.services.service_area_check import therapist_radius_km
 BASE_PLACE_KM = 0.1
 
 
+def areas_in_range(lat: float, lng: float, radius_km: float) -> list[AreaInRange]:
+    """The named places inside the radius, nearest first: the one list behind
+    the chips and the covered count, for a saved area and for a preview alike.
+
+    A place is in when its distance *as shown* (one decimal) is within the
+    radius, so a client can narrow this list to a smaller radius and get the
+    list the server would return for it.
+    """
+    areas = []
+    for place, distance in places_within(lat, lng, radius_km + 0.05):
+        shown = round(distance, 1)
+        if distance > BASE_PLACE_KM and shown <= radius_km:
+            areas.append(
+                AreaInRange(
+                    name=place.name,
+                    city=place.city,
+                    distanceKm=shown,
+                    latitude=place.latitude,
+                    longitude=place.longitude,
+                )
+            )
+    return areas
+
+
 def service_area_payload(therapist) -> dict:
     """The ``TherapistServiceAreaResponse`` for a therapist row.
 
@@ -25,11 +49,7 @@ def service_area_payload(therapist) -> dict:
             "areas": [],
             "areasCovered": 0,
         }
-    areas = [
-        AreaInRange(name=p.name, city=p.city, distanceKm=round(d, 1))
-        for p, d in places_within(lat, lng, therapist_radius_km(therapist))
-        if d > BASE_PLACE_KM
-    ]
+    areas = areas_in_range(lat, lng, therapist_radius_km(therapist))
     return {
         "baseLocation": BaseLocation(
             label=getattr(therapist, "baseLocationLabel", None),

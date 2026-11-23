@@ -30,7 +30,17 @@ class BaseLocation(BaseModel):
 class AreaInRange(BaseModel):
     name: str
     city: str
+    # From the base to one decimal; the place's own centre is for its map dot.
     distanceKm: float
+    latitude: float
+    longitude: float
+
+
+class AreasInRangeResponse(BaseModel):
+    """What a radius around a point would cover (``GET /places/in-range``)."""
+
+    areas: list[AreaInRange] = []
+    areasCovered: int = 0
 
 
 class TherapistServiceAreaResponse(BaseModel):
