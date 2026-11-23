@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, status, HTTPException
 from prisma import Prisma
+from prisma.enums import Role
 
 from app import (
     ClinicCreate,
@@ -12,6 +13,7 @@ from app import (
     get_clinic,
     get_clinics,
     get_db,
+    get_optional_user,
     get_or_404,
     pagination_params,
     update_clinic,
@@ -19,6 +21,8 @@ from app import (
     TherapistResponse,
     get_therapists,
 )
+from app.models.work import ClinicReject
+from app.services.clinic_owner import clinic_out, review_clinic
 from app.services.platform_fee import add_patient_prices
 
 router = APIRouter(prefix="/clinics", tags=["Clinics"])
@@ -50,10 +54,21 @@ async def list_therapists_for_clinic(
 async def list_clinics(
     search: str | None = None,
     city: str | None = None,
+    reviewStatus: str | None = None,
     pagination: dict = Depends(pagination_params),
+    user=Depends(get_optional_user),
     db: Prisma = Depends(get_db),
 ):
-    clinics, total = await get_clinics(db, search=search, city=city, **pagination)
+    # Admins also see the clinics waiting for review (`reviewStatus=PENDING`).
+    is_admin = user is not None and user.role == Role.ADMIN
+    clinics, total = await get_clinics(
+        db,
+        search=search,
+        city=city,
+        include_hidden=is_admin,
+        review_status=reviewStatus,
+        **pagination,
+    )
     return ClinicListResponse(
         clinics=[ClinicResponse.model_validate(c) for c in clinics],
         total=total,
@@ -61,8 +76,18 @@ async def list_clinics(
 
 
 @router.get("/{clinic_id}", response_model=ClinicResponse)
-async def get_clinic_by_id(clinic_id: str, db: Prisma = Depends(get_db)):
-    clinic = await get_or_404(db, "clinic", clinic_id)
+async def get_clinic_by_id(
+    clinic_id: str,
+    user=Depends(get_optional_user),
+    db: Prisma = Depends(get_db),
+):
+    clinic = await get_clinic(db, clinic_id)
+    is_admin = user is not None and user.role == Role.ADMIN
+    hidden = clinic is not None and not (
+        clinic.isActive and clinic.reviewStatus == "APPROVED"
+    )
+    if clinic is None or (hidden and not is_admin):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return ClinicResponse.model_validate(clinic)
 
 
@@ -120,3 +145,20 @@ async def update_clinic_by_id(
 async def delete_clinic_by_id(clinic_id: str, _=Depends(get_admin_user), db: Prisma = Depends(get_db)):
     await get_or_404(db, "clinic", clinic_id)
     await delete_clinic(db, clinic_id)
+
+
+@router.post("/{clinic_id}/approve")
+async def approve_clinic(
+    clinic_id: str, _=Depends(get_admin_user), db: Prisma = Depends(get_db)
+):
+    return clinic_out(await review_clinic(db, clinic_id, "APPROVED"))
+
+
+@router.post("/{clinic_id}/reject")
+async def reject_clinic(
+    clinic_id: str,
+    data: ClinicReject,
+    _=Depends(get_admin_user),
+    db: Prisma = Depends(get_db),
+):
+    return clinic_out(await review_clinic(db, clinic_id, "REJECTED", data.note))

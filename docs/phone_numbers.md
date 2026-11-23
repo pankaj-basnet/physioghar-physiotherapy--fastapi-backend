@@ -33,7 +33,7 @@ Creating a user has no row to update, so signup, admin create-therapist and admi
 | Therapist own profile | `update_therapist_profile` | `""` clears |
 | Therapist application resume | `update_therapist_application` | ignored, number kept |
 
-Not user phones, so unchanged: clinic phones, `Verification.phone` set from the uploader's own (already normalised) number, family-member and emergency-contact phones (they keep their own rules).
+Not user phones, so unchanged: clinic phones (a clinic's contact number may be a mobile or a landline, `normalize_clinic_phone` in the same module), `Verification.phone` set from the uploader's own (already normalised) number, family-member and emergency-contact phones (they keep their own rules).
 
 ## Unique on verified
 

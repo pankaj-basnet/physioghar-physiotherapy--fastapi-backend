@@ -187,6 +187,9 @@ class TherapistResponse(BaseModel):
     serviceRadiusKm: int | None = None
     baseLocationLabel: str | None = None
 
+    # HOME_VISIT, CLINIC or BOTH: which kinds of visit the therapist offers.
+    workMode: str = "HOME_VISIT"
+
     # Only filled when the list was asked for with the patient's point
     # (`lat`/`lng`): how far the therapist is (to the nearest 0.5 km, so the
     # base point cannot be worked out), and whether the booking rule covers the
