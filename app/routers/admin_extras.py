@@ -1108,8 +1108,15 @@ async def admin_nav_badges(
     pending_verifications = await db.user.count(
         where={"role": "THERAPIST", "status": "PENDING"}
     )
+    # Reschedule and decline requests a therapist filed, waiting on admin.
+    pending_reschedule_requests = await db.session.count(
+        where={"status": {"in": ["RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"]}}
+    )
+    pending_rate_changes = await db.ratechangerequest.count(where={"status": "PENDING"})
     return {
         "pendingLeaves": pending_leaves,
         "pendingRefunds": pending_refunds,
         "pendingVerifications": pending_verifications,
+        "pendingRescheduleRequests": pending_reschedule_requests,
+        "pendingRateChanges": pending_rate_changes,
     }

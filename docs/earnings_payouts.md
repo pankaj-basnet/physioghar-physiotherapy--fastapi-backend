@@ -65,7 +65,7 @@ difference back; the payout team has to settle it by hand.
 
 ## Therapist endpoints
 
-All need an approved therapist. A therapist who is not approved gets 401 `Your account is pending approval` from the shared auth dependency (the same answer every other endpoint gives her, so a client that treats 401 as "session expired" signs her out); any other role, or a therapist account with no profile, gets 403. Money is rupees, JSON numbers with
+All need an approved therapist. A therapist who is not approved gets 403 `Your account is pending verification. This unlocks once an admin approves your profile.` (or `Your application was not approved. Please contact support.` once rejected) from the shared auth dependency, the same answer every other working endpoint gives her; it is not a 401, which clients treat as "session expired" (see `docs/therapist_verification_access.md`). Any other role, or a therapist account with no profile, gets 403. Money is rupees, JSON numbers with
 at most 2 decimals.
 
 | Method + path | Notes |

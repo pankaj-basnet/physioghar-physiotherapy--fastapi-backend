@@ -178,3 +178,35 @@ class TestTheComplainantIsTheCaller:
             "the queue must not repeat the forged name back to the admin "
             "reading it"
         )
+
+
+class TestTheTypeIsWhoFiledIt:
+    """`type` is the queue a complaint lands in (admin lists filter on exactly
+    `patient` / `therapist`, meaning who filed it). The mobile app sent
+    `Therapist` for a patient's complaint (who it is about, capitalised), so it
+    matched neither admin tab and the complaint was never seen (SCRUM-126)."""
+
+    def test_a_patient_s_complaint_lands_in_the_patient_queue(
+        self, patient_client, stub_create
+    ):
+        res = patient_client.post(
+            "/api/v1/admin/complaints", json={**BODY, "type": "Therapist"}
+        )
+        assert res.status_code == 201
+        assert stub_create["data"]["type"] == "patient"
+
+    def test_a_therapist_s_complaint_lands_in_the_therapist_queue(
+        self, therapist_client, stub_create
+    ):
+        res = therapist_client.post(
+            "/api/v1/admin/complaints", json={**BODY, "type": "Patient"}
+        )
+        assert res.status_code == 201
+        assert stub_create["data"]["type"] == "therapist"
+
+    def test_an_admin_still_chooses_the_type(self, admin_client, stub_create):
+        res = admin_client.post(
+            "/api/v1/admin/complaints", json={**BODY, "type": "billing_dispute"}
+        )
+        assert res.status_code == 201
+        assert stub_create["data"]["type"] == "billing_dispute"

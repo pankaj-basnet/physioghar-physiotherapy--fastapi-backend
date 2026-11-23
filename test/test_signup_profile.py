@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
+from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER, THERAPIST_SIGNUP_REQUIRED
 
 SIGNUP_DATA = {
     "name": "New User",
@@ -17,7 +17,9 @@ NOW = datetime.now(timezone.utc)
 def _verified_otp():
     return SimpleNamespace(
         id="otp-1", email="new@test.com", code="123456", purpose="signup",
-        used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+        used=True, attempts=0, createdAt=NOW,
+        # From now, not from import time: a full run outlasts five minutes.
+        expiresAt=datetime.now(timezone.utc) + timedelta(minutes=5),
     )
 
 
@@ -71,7 +73,13 @@ class TestPatientSignupProfile:
 
         response = client.post(
             self.URL,
-            json={**SIGNUP_DATA, "role": "THERAPIST", "dob": "1990-05-17", "gender": "Male"},
+            json={
+                **SIGNUP_DATA,
+                **THERAPIST_SIGNUP_REQUIRED,
+                "role": "THERAPIST",
+                "dob": "1990-05-17",
+                "gender": "Male",
+            },
         )
 
         assert response.status_code == 201

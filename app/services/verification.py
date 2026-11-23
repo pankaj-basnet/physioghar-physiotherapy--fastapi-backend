@@ -1,6 +1,9 @@
 from datetime import datetime
 from prisma import Prisma
 
+from app.services.portfolio import supersede_older_documents
+from app.services.portfolio_rules import document_slot
+
 
 def _build_verification_response(v):
     return {
@@ -8,6 +11,7 @@ def _build_verification_response(v):
         "therapistId": v.therapistId,
         "therapist": v.therapist.name if v.therapist else "",
         "documentType": v.documentType,
+        "slot": document_slot(v),
         "documentUrl": v.documentUrl,
         "fileName": v.fileName,
         "fileSize": v.fileSize,
@@ -18,6 +22,12 @@ def _build_verification_response(v):
         "severity": v.severity,
         "reportedBy": v.reportedBy,
         "phone": v.phone if v.phone else (v.therapist.user.phone if v.therapist and v.therapist.user else None),
+        # Where the therapist says they work, so a reviewer has the location next
+        # to the documents (SCRUM-136).
+        "city": (getattr(v.therapist, "city", None) if v.therapist else None)
+        or (getattr(v.therapist.user, "city", None) if v.therapist and v.therapist.user else None)
+        or None,
+        "address": getattr(v.therapist.user, "address", None) if v.therapist and v.therapist.user else None,
         "createdAt": v.createdAt,
         "updatedAt": v.updatedAt,
     }
@@ -35,7 +45,8 @@ async def get_verifications(
     sort_by: str | None = None,
     sort_order: str = "desc",
 ):
-    where: dict = {}
+    # A document that a newer one took over is history, not queue.
+    where: dict = {"supersededAt": None}
     if document_type:
         where["documentType"] = document_type
     if status:
@@ -94,30 +105,34 @@ async def update_verification(db: Prisma, verification_id: str, data: dict):
         include={"therapist": {"include": {"user": True}}},
     )
 
-    # Approving or rejecting a verification controls whether the therapist can
-    # log in. Pending/rejected therapists are blocked from signing in.
-    new_status = data.get("status")
-    if new_status in ("Verified", "Rejected"):
-        user = updated.therapist.user if updated.therapist else None
-        if user:
-            await db.user.update(
-                where={"id": user.id},
-                data={"status": "APPROVED" if new_status == "Verified" else "REJECTED"},
-            )
-            from app.services.points import (
-                award_referral_for_verified_therapist,
-                reverse_referral_for_referee,
-            )
+    if data.get("status") == "Verified":
+        await supersede_older_documents(db, updated)
 
-            if new_status == "Rejected":
-                await reverse_referral_for_referee(db, user.id, "Referred therapist rejected")
-            else:
-                await award_referral_for_verified_therapist(db, user.id)
-        if updated.therapist:
-            await db.therapist.update(
-                where={"id": updated.therapistId},
-                data={"applicationStatus": "APPROVED" if new_status == "Verified" else "REJECTED"},
-            )
+    # The first review of an application decides whether the therapist can log
+    # in: pending/rejected therapists are blocked. Once approved, a verdict on
+    # one document (a replacement, say) says nothing about the account and must
+    # never lock the therapist out.
+    new_status = data.get("status")
+    user = updated.therapist.user if updated.therapist else None
+    if new_status in ("Verified", "Rejected") and user and user.status != "APPROVED":
+        approved = new_status == "Verified"
+        await db.user.update(
+            where={"id": user.id},
+            data={"status": "APPROVED" if approved else "REJECTED"},
+        )
+        from app.services.points import (
+            award_referral_for_verified_therapist,
+            reverse_referral_for_referee,
+        )
+
+        if approved:
+            await award_referral_for_verified_therapist(db, user.id)
+        else:
+            await reverse_referral_for_referee(db, user.id, "Referred therapist rejected")
+        await db.therapist.update(
+            where={"id": updated.therapistId},
+            data={"applicationStatus": "APPROVED" if approved else "REJECTED"},
+        )
 
     return _build_verification_response(updated)
 

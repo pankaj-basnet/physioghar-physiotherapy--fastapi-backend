@@ -16,7 +16,7 @@ from app import (
     PreferencesUpdateRequest,
     create_notification,
     get_admin_user,
-    get_current_user,
+    get_current_user_lenient,
     get_db,
     get_preferences,
     list_notifications,
@@ -32,7 +32,7 @@ from app import (
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
 
 
-async def get_push_recipient(current_user=Depends(get_current_user)):
+async def get_push_recipient(current_user=Depends(get_current_user_lenient)):
     """Push goes to patients and therapists only; admins have no device."""
     if current_user.role not in (Role.PATIENT, Role.THERAPIST):
         raise HTTPException(
@@ -45,7 +45,7 @@ async def get_push_recipient(current_user=Depends(get_current_user)):
 @router.get("", response_model=NotificationListResponse)
 async def my_notifications(
     pagination: PaginationParams = Depends(pagination_params),
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     items, total, unread = await list_notifications(
@@ -61,7 +61,7 @@ async def my_notifications(
 @router.post("/{notification_id}/read", response_model=NotificationResponse)
 async def read_one(
     notification_id: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     # Scoped by user inside the service, so a valid id belonging to someone
@@ -74,7 +74,7 @@ async def read_one(
 
 @router.post("/read-all", status_code=status.HTTP_204_NO_CONTENT)
 async def read_all(
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     await mark_all_read(db, current_user.id)

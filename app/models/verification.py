@@ -38,8 +38,13 @@ class VerificationResponse(BaseModel):
     severity: str | None = None
     reportedBy: str | None = None
     phone: str | None = None
+    city: str | None = None
+    address: str | None = None
     createdAt: datetime
     updatedAt: datetime
+    # Which portfolio slot the document is (NMC_LICENSE, CITIZENSHIP_ID,
+    # EDUCATION_CERT, EXPERIENCE_CERT); null for a type that is none of them.
+    slot: str | None = None
 
     class Config:
         from_attributes = True

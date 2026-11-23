@@ -84,6 +84,8 @@ class NotificationType(StrEnum):
     RATE_CHANGE_REJECTED = "RATE_CHANGE_REJECTED"
     LEAVE_APPROVED = "LEAVE_APPROVED"
     LEAVE_REJECTED = "LEAVE_REJECTED"
+    DOCUMENT_VERIFIED = "DOCUMENT_VERIFIED"
+    DOCUMENT_REJECTED = "DOCUMENT_REJECTED"
 
     # -- Care record --
     REPORT_UPLOADED = "REPORT_UPLOADED"
@@ -171,6 +173,8 @@ _ACCOUNT = (
     NotificationType.RATE_CHANGE_REJECTED,
     NotificationType.LEAVE_APPROVED,
     NotificationType.LEAVE_REJECTED,
+    NotificationType.DOCUMENT_VERIFIED,
+    NotificationType.DOCUMENT_REJECTED,
     NotificationType.REPORT_UPLOADED,
 )
 _REWARDS = (
@@ -581,17 +585,30 @@ async def notify_request_resolved(
     *,
     request_type: str,
     approved: bool,
+    note: str | None = None,
 ) -> None:
     """A therapist's reschedule/decline request was decided by admin.
 
+    Every row is written with ``once=False``: a visit can be moved or kept by
+    admin more than once (the therapist asks again later), and each decision
+    must reach both people. A double click cannot duplicate them, because the
+    second resolve finds no pending request and never gets here.
+
+    ``note`` is the admin's reason for a refusal. Only the therapist (who
+    asked) sees it.
+
     The body reads the *current* row, so `ctx.when` already reflects the
     decision: a moved slot for an approved reschedule, the original one
-    otherwise. Distinct types keep the `notify_once` dedupe key clean (a
-    session can carry an earlier SESSION_RESCHEDULED from a direct move).
+    otherwise.
     """
     ctx = await _session_context(db, session_id)
     if not ctx:
         return
+
+    therapist_values = {
+        **ctx.values,
+        "reason_note": "" if approved else _reason_note(note),
+    }
 
     if request_type == "RESCHEDULE_REQUESTED":
         type_ = (
@@ -607,15 +624,17 @@ async def notify_request_resolved(
             values=ctx.values,
             ref_type=RefType.SESSION,
             ref_id=session_id,
+            once=False,
         )
         await _announce(
             db,
             ctx.therapist_user_id,
             type=type_,
             audience=Audience.THERAPIST,
-            values=ctx.values,
+            values=therapist_values,
             ref_type=RefType.SESSION,
             ref_id=session_id,
+            once=False,
         )
         return
 
@@ -630,6 +649,7 @@ async def notify_request_resolved(
             values=ctx.values,
             ref_type=RefType.SESSION,
             ref_id=session_id,
+            once=False,
         )
     await _announce(
         db,
@@ -638,9 +658,10 @@ async def notify_request_resolved(
         if approved
         else NotificationType.SESSION_DECLINE_DECLINED,
         audience=Audience.THERAPIST,
-        values=ctx.values,
+        values=therapist_values,
         ref_type=RefType.SESSION,
         ref_id=session_id,
+        once=False,
     )
 
 
@@ -1131,6 +1152,37 @@ async def notify_application_decided(
         },
         ref_type=RefType.THERAPIST,
         ref_id=therapist_id,
+    )
+
+
+async def notify_document_decided(
+    db: Prisma,
+    *,
+    user_id: str,
+    therapist_id: str | None = None,
+    document: str | None = None,
+    approved: bool,
+    note: str | None = None,
+) -> None:
+    """An admin verified or rejected a document of an already approved therapist
+    (a replacement). The account is not touched; this is the only news they get.
+    """
+    await _announce(
+        db,
+        user_id,
+        type=NotificationType.DOCUMENT_VERIFIED
+        if approved
+        else NotificationType.DOCUMENT_REJECTED,
+        audience=Audience.THERAPIST,
+        values={
+            "document": (document or "").strip() or "document",
+            "reason_note": _reason_note(note),
+        },
+        ref_type=RefType.THERAPIST,
+        ref_id=therapist_id,
+        # A new upload of the same kind is a new decision, so every verdict
+        # is announced.
+        once=False,
     )
 
 

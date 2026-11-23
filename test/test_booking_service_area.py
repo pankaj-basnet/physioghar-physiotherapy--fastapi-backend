@@ -2,7 +2,9 @@
 
 Covered if ANY signal says so (admin link, distance, valley/city match); outside
 only when a usable signal exists and every usable signal says no; missing data
-allows. Outside is a 422 `OUTSIDE_SERVICE_AREA` until the patient sends
+allows. The exception (SCRUM-151): a therapist who saved a base point and radius
+and a patient who pinned a point let the distance decide alone, an admin link
+apart. Outside is a 422 `OUTSIDE_SERVICE_AREA` until the patient sends
 `allowOutsideArea`, then the session is created with `outsideServiceArea`. It
 lives in `create_session`, the one function behind `POST /sessions`,
 `POST /payments/process` and the package scheduler, so all are covered.
@@ -27,6 +29,7 @@ from app.services.service_area_check import (
     OUTSIDE_AREA_MESSAGE,
     ServiceAreaError,
     check_in_service_area,
+    coverage_decision,
     distance_coverage,
     ensure_in_service_area,
     patient_city,
@@ -38,6 +41,8 @@ from .conftest import MOCK_PATIENT, MOCK_PAYMENT, MOCK_SESSION, MOCK_THERAPIST_P
 # Baneshwor and Thamel, Kathmandu: about 3 km apart.
 BANESHWOR = {"latitude": 27.6915, "longitude": 85.3420}
 THAMEL = {"latitude": 27.7154, "longitude": 85.3123}
+# Changunarayan, Bhaktapur: about 11 km east of Thamel, still in the valley.
+CHANGUNARAYAN = {"latitude": 27.7160, "longitude": 85.4280}
 # Biratnagar is roughly 240 km east of Kathmandu, as the crow flies.
 BIRATNAGAR = {"latitude": 26.4525, "longitude": 87.2718}
 
@@ -91,15 +96,67 @@ class TestDistanceRule:
         assert distance_coverage(therapist, BANESHWOR["latitude"], BANESHWOR["longitude"])[0] is True
         assert distance_coverage(therapist, BIRATNAGAR["latitude"], BIRATNAGAR["longitude"])[0] is False
 
-    def test_a_radius_miss_does_not_refuse_a_same_city_booking(self):
-        # Any signal covers: the pin is far, but the patient's city is the
-        # therapist's, and the valley is wider than a small radius.
+    def test_a_radius_miss_with_a_pinned_point_is_outside_even_in_the_same_city(self):
+        # SCRUM-151: a therapist who saved a base point and a radius is judged
+        # by that radius alone once the patient pins a point. (Before, the
+        # shared city name covered every valley patient whatever the radius.)
         therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=5)
         ok, distance = check_in_service_area(
             therapist, "Kathmandu", BIRATNAGAR["latitude"], BIRATNAGAR["longitude"]
         )
-        assert ok is True
+        assert ok is False
         assert distance > 200
+
+    def test_a_pin_in_the_valley_beyond_a_small_radius_is_outside(self):
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        ok, distance = check_in_service_area(
+            therapist, "Bhaktapur", CHANGUNARAYAN["latitude"], CHANGUNARAYAN["longitude"]
+        )
+        assert ok is False
+        assert 10 < distance < 13
+
+    def test_a_pin_inside_the_radius_is_covered_whatever_the_city_says(self):
+        therapist = _therapist(city="Biratnagar", **THAMEL, serviceRadiusKm=10)
+        ok, _ = check_in_service_area(
+            therapist, "Pokhara", BANESHWOR["latitude"], BANESHWOR["longitude"]
+        )
+        assert ok is True
+
+    def test_without_a_pin_the_place_rule_still_covers_a_same_region_patient(self):
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        assert check_in_service_area(therapist, "Bhaktapur") == (True, None)
+
+    def test_a_point_without_a_saved_radius_keeps_the_any_signal_rule(self):
+        # Coordinates alone (the web form, an admin) are not a chosen service
+        # area: the same-city signal still covers.
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=None)
+        ok, _ = check_in_service_area(
+            therapist, "Kathmandu", CHANGUNARAYAN["latitude"], CHANGUNARAYAN["longitude"]
+        )
+        assert ok is True
+        far, _ = check_in_service_area(
+            therapist, "Kathmandu", BIRATNAGAR["latitude"], BIRATNAGAR["longitude"]
+        )
+        assert far is True
+
+    def test_the_decision_is_one_function_for_booking_and_the_listing(self):
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        args = (therapist, ["Bhaktapur"], CHANGUNARAYAN["latitude"], CHANGUNARAYAN["longitude"])
+        assert coverage_decision(*args)[0] is False
+        assert check_in_service_area(
+            therapist, "Bhaktapur", CHANGUNARAYAN["latitude"], CHANGUNARAYAN["longitude"]
+        )[0] is False
+
+    def test_an_admin_link_still_covers_a_pin_beyond_the_radius(self):
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        covers, _ = coverage_decision(
+            therapist,
+            ["Bhaktapur"],
+            CHANGUNARAYAN["latitude"],
+            CHANGUNARAYAN["longitude"],
+            linked_areas=["Bhaktapur"],
+        )
+        assert covers is True
 
     def test_a_far_pin_with_no_other_signal_is_refused(self):
         therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=5)
@@ -206,10 +263,33 @@ class TestEnsureInServiceArea:
         assert await ensure_in_service_area(mock_db, therapist, _data(**BANESHWOR)) is False
         mock_db.patientprofile.find_unique.assert_not_awaited()
 
-    async def test_a_distance_miss_with_a_valley_city_match_is_allowed(self, mock_db):
+    async def test_a_pinned_distance_miss_is_refused_despite_a_valley_city_match(self, mock_db):
         await self._patient_in(mock_db, "Lalitpur")
         therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
-        assert await ensure_in_service_area(mock_db, therapist, _data(**BIRATNAGAR)) is False
+        with pytest.raises(ServiceAreaError):
+            await ensure_in_service_area(mock_db, therapist, _data(**CHANGUNARAYAN))
+
+    async def test_a_pinned_miss_can_be_sent_anyway_and_is_flagged(self, mock_db):
+        await self._patient_in(mock_db, "Lalitpur")
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        data = _data(allowOutsideArea=True, **CHANGUNARAYAN)
+        assert await ensure_in_service_area(mock_db, therapist, data) is True
+
+    async def test_an_unpinned_booking_with_a_valley_city_match_is_allowed(self, mock_db):
+        await self._patient_in(mock_db, "Lalitpur")
+        therapist = _therapist(city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        assert await ensure_in_service_area(mock_db, therapist, _data()) is False
+
+    async def test_a_linked_area_still_allows_a_pinned_miss(self, mock_db):
+        await self._patient_in(mock_db, "Bhaktapur")
+        mock_db.therapistservicearea.find_many.return_value = [
+            SimpleNamespace(
+                therapistId="therapist-1",
+                serviceArea=SimpleNamespace(name="Bhaktapur", status="Active"),
+            )
+        ]
+        therapist = _therapist(id="therapist-1", city="Kathmandu", **THAMEL, serviceRadiusKm=3)
+        assert await ensure_in_service_area(mock_db, therapist, _data(**CHANGUNARAYAN)) is False
 
     async def test_in_radius_pin_passes_even_if_the_cities_differ(self, mock_db):
         await self._patient_in(mock_db, "Lalitpur")
@@ -617,8 +697,9 @@ class TestListing:
         assert [i["covers"] for i in items] == [True, True, False, None]
         assert all(i["distanceKm"] is None for i in items)
 
-    def test_patient_city_with_a_point_uses_every_signal(self, client, mock_db):
-        # Far by distance, same city by name: covered.
+    def test_a_saved_radius_decides_for_a_listed_therapist_with_a_pin(self, client, mock_db):
+        # SCRUM-151: far by distance and same city by name is now "does not
+        # cover" for a therapist who saved a base point and radius.
         row = self._row(id="a", city="Kathmandu", **BIRATNAGAR, serviceRadiusKm=5)
         self._listed(mock_db, row)
 
@@ -627,8 +708,29 @@ class TestListing:
             params={"lat": 27.6915, "lng": 85.342, "patientCity": "Kathmandu"},
         ).json()["therapists"][0]
 
-        assert item["covers"] is True
+        assert item["covers"] is False
         assert item["distanceKm"] > 100
+
+    def test_without_a_saved_radius_the_city_still_covers_in_the_listing(self, client, mock_db):
+        row = self._row(id="a", city="Kathmandu", **BIRATNAGAR, serviceRadiusKm=None)
+        self._listed(mock_db, row)
+
+        item = client.get(
+            "/api/v1/therapists",
+            params={"lat": 27.6915, "lng": 85.342, "patientCity": "Kathmandu"},
+        ).json()["therapists"][0]
+
+        assert item["covers"] is True
+
+    def test_the_listed_distance_is_rounded_to_half_a_kilometre(self, client, mock_db):
+        self._listed(mock_db, self._row(id="a", **THAMEL, serviceRadiusKm=10))
+
+        item = client.get(
+            "/api/v1/therapists",
+            params={"lat": BANESHWOR["latitude"], "lng": BANESHWOR["longitude"]},
+        ).json()["therapists"][0]
+
+        assert item["distanceKm"] * 2 == int(item["distanceKm"] * 2)
 
     def test_patient_city_reads_the_admin_links_once_for_the_page(self, client, mock_db):
         linked = self._row(id="linked", city="Biratnagar")
@@ -847,6 +949,7 @@ class TestCoverageFieldValidation:
         with pytest.raises(ValidationError, match="Nepal"):
             model(latitude=lat, longitude=lng)
 
-    def test_one_coordinate_alone_is_still_allowed(self, model):
-        # Not a new rule: updates have never needed both together.
-        assert model(latitude=27.7).latitude == 27.7
+    @pytest.mark.parametrize("fields", [{"latitude": 27.7}, {"longitude": 85.3}])
+    def test_one_coordinate_alone_is_refused(self, model, fields):
+        with pytest.raises(ValidationError, match="sent together"):
+            model(**fields)

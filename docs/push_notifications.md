@@ -142,11 +142,11 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `SESSION_RESCHEDULE_APPROVED` | PATIENT | `{therapist_name}`, `{when}` |
 | `SESSION_RESCHEDULE_APPROVED` | THERAPIST | `{patient_name}`, `{when}` |
 | `SESSION_RESCHEDULE_DECLINED` | PATIENT | `{therapist_name}`, `{when}` |
-| `SESSION_RESCHEDULE_DECLINED` | THERAPIST | `{when}` |
+| `SESSION_RESCHEDULE_DECLINED` | THERAPIST | `{when}`, `{reason_note}` |
 | `SESSION_DECLINE_REQUESTED` | THERAPIST | `{patient_name}`, `{when}` |
 | `SESSION_DECLINE_APPROVED` | PATIENT | `{therapist_name}`, `{when}` |
 | `SESSION_DECLINE_APPROVED` | THERAPIST | `{patient_name}`, `{when}` |
-| `SESSION_DECLINE_DECLINED` | THERAPIST | `{patient_name}`, `{when}` |
+| `SESSION_DECLINE_DECLINED` | THERAPIST | `{patient_name}`, `{when}`, `{reason_note}` |
 | `SESSION_CANCELLED` | PATIENT | `{cancellation}`, `{rebook_hint}` |
 | `SESSION_CANCELLED` | THERAPIST | `{cancellation}` |
 | `SESSION_STARTED` | PATIENT | `{therapist_name}` |
@@ -170,6 +170,8 @@ whole fragments chosen by the producer (`{cancellation}`, `{reason_note}`,
 | `APPLICATION_REJECTED` | THERAPIST | `{your}`, `{reason_note}` |
 | `RATE_CHANGE_APPROVED` | THERAPIST | `{new_rate}` |
 | `RATE_CHANGE_REJECTED` | THERAPIST | `{reason_note}` |
+| `DOCUMENT_VERIFIED` | THERAPIST | `{document}` |
+| `DOCUMENT_REJECTED` | THERAPIST | `{document}`, `{reason_note}` |
 | `LEAVE_APPROVED` | THERAPIST | `{dates}` |
 | `LEAVE_REJECTED` | THERAPIST | `{dates}`, `{reason_note}` |
 | `REPORT_UPLOADED` | PATIENT | `{therapist_name}`, `{report_detail}` |

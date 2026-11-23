@@ -6,7 +6,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Q
 from prisma import Prisma
 from prisma.enums import Role
 
-from app import get_current_user, get_db, get_optional_user, settings
+from app import (
+    get_current_user,
+    get_current_user_lenient,
+    get_db,
+    get_optional_user,
+    settings,
+)
 from app.database import db
 from app.services.photo_policy import HIDDEN_STATUSES, is_real_booking
 from app.services.prescriptions import (
@@ -17,6 +23,7 @@ from app.services.prescriptions import (
 from app.media import (
     InvalidImage,
     is_photo_url,
+    is_public_therapist_file,
     photo_token,
     is_immutable_photo_file,
     process_profile_photo,
@@ -227,7 +234,7 @@ async def upload_therapist_application(
 async def serve_application_file(
     session: str,
     filename: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     session = _validate_application_session(session)
@@ -337,13 +344,22 @@ async def serve_file(
 async def serve_therapist_file(
     therapist_id: str,
     filename: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
+    db: Prisma = Depends(get_db),
 ):
+    """Photos to any signed-in user; documents to their owner and admins."""
     therapist_id = _sanitize_id(therapist_id)
     file_path = (THERAPISTS_ROOT / therapist_id / filename).resolve()
 
     if not file_path.is_relative_to(THERAPISTS_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
+
+    # Checked before the file is looked for, so a refusal cannot reveal whether
+    # a document exists. An unknown therapist fails closed.
+    if not is_public_therapist_file(file_path.name) and current_user.role != Role.ADMIN:
+        owner = await db.therapist.find_unique(where={"id": therapist_id})
+        if owner is None or owner.userId != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
 
     _ensure_thumb(file_path)
 
@@ -357,7 +373,7 @@ async def serve_therapist_file(
 async def upload_therapist_file(
     therapist_id: str,
     files: list[UploadFile] = File(...),
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     therapist_id = _sanitize_id(therapist_id)
@@ -412,7 +428,7 @@ async def upload_therapist_documents(
     therapist_id: str,
     files: list[UploadFile] = File(...),
     documentType: str = Form("Additional document"),
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Upload verification documents for a therapist (own profile or admin).
@@ -469,7 +485,7 @@ async def upload_therapist_documents(
 async def upload_therapist_photo(
     therapist_id: str,
     file: UploadFile = File(...),
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Upload a profile photo for a therapist (own profile or admin).
@@ -523,7 +539,7 @@ async def upload_therapist_photo(
 @router.delete("/therapists/{therapist_id}/photo")
 async def delete_therapist_photo(
     therapist_id: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Remove the profile photo for a therapist (own profile or admin).

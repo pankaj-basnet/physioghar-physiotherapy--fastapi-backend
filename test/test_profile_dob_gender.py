@@ -260,10 +260,11 @@ class TestTherapistDobAndGender:
     def test_me_returns_email_and_dob_too(self, therapist_client, mock_db):
         mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
         owner = therapist_user(dob=datetime(1988, 3, 4))
-        from app import get_current_user
+        from app import get_current_user, get_current_user_lenient
         from .conftest import _test_app
 
         _test_app.dependency_overrides[get_current_user] = lambda: owner
+        _test_app.dependency_overrides[get_current_user_lenient] = lambda: owner
 
         response = therapist_client.get("/api/v1/therapists/me")
 

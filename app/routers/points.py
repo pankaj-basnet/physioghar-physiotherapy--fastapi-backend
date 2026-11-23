@@ -34,6 +34,7 @@ from app import (
     get_balance,
     get_config,
     get_current_user,
+    get_current_user_lenient,
     get_db,
     get_or_404,
     grant,
@@ -77,7 +78,7 @@ async def my_transactions(
 
 @router.get("/me/referrals", response_model=ReferralSummaryResponse)
 async def my_referrals(
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Code, link and the history list, for both roles.
@@ -85,12 +86,19 @@ async def my_referrals(
     Every referral pays points. A therapist earns them when a referred
     physiotherapist is verified or a referred patient books; a patient when a
     referred patient books. Booking points stay pending until a visit is done.
+
+    A referred therapist who is verified shows VERIFIED while the points are
+    held, then REWARDED once the hold has elapsed (held awards mature here, on
+    read, exactly as they do on `GET /points/me`).
     """
     config = await get_config(db)
     code = await ensure_referral_code(db, current_user)
     is_therapist = role_name(current_user.role) == "THERAPIST"
     if is_therapist:
         await award_verified_referrals_for(db, current_user.id)
+    # Without this a verified referral stayed on its held state after the hold
+    # had elapsed, until the user happened to open their balance.
+    await mature_pending(db, current_user.id)
 
     referred = await db.user.find_many(
         where={"referredById": current_user.id}, order={"createdAt": "desc"}
@@ -151,14 +159,28 @@ def _no_reward_state(user) -> str:
         return "APPLIED"  # a referred therapist awaiting verification
     if status == "REJECTED":
         return "INACTIVE"
+    if _is_verified_therapist(user):
+        # Verified, with no award row (zero amount or a cap): "waiting for a
+        # first session" would be wrong for someone who has no session to wait for.
+        return "VERIFIED"
     return "JOINED"
+
+
+def _is_verified_therapist(user) -> bool:
+    return (
+        role_name(getattr(user, "role", None)) == "THERAPIST"
+        and role_name(getattr(user, "status", None) or "APPROVED") == "APPROVED"
+    )
 
 
 def _entry(user, row) -> ReferralEntry:
     if row is None:
         state, points = _no_reward_state(user), None
     elif row.status == "PENDING":
-        state, points = "PENDING", row.delta
+        # A referred therapist's award is only ever made on verification, so a
+        # held one on a verified therapist is "Verified", not a bare "Pending".
+        state = "VERIFIED" if _is_verified_therapist(user) else "PENDING"
+        points = row.delta
     elif row.status == "REVERSED":
         # Taken back (booking cancelled, account suspended). They can still
         # qualify again, so show where they stand now.

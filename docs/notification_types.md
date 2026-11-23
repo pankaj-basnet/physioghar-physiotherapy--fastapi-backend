@@ -77,10 +77,10 @@ is the unit a user will later switch push on or off. It lives in
 | `SESSION_RESCHEDULED` | `BOOKINGS` | **Both** (separate rows, different copy) | `PATCH /sessions/{id}/reschedule` — the patient moved the slot. | `SESSION` / session id |
 | `SESSION_RESCHEDULE_REQUESTED` | `BOOKINGS` | **The party who did not ask** | `PUT /sessions/{id}` sets status `RESCHEDULE_REQUESTED`. | `SESSION` / session id |
 | `SESSION_RESCHEDULE_APPROVED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a reschedule; the visit is moved to the new slot. | `SESSION` / session id |
-| `SESSION_RESCHEDULE_DECLINED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` declines a reschedule; the visit keeps its time. | `SESSION` / session id |
+| `SESSION_RESCHEDULE_DECLINED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` declines a reschedule; the visit keeps its time (the therapist's copy carries the admin's optional note). | `SESSION` / session id |
 | `SESSION_DECLINE_REQUESTED` | `BOOKINGS` | **Therapist only** | `PUT /sessions/{id}` sets status `DECLINE_REQUESTED`. | `SESSION` / session id |
 | `SESSION_DECLINE_APPROVED` | `BOOKINGS` | **Both** (separate rows, different copy) | `POST /admin/sessions/{id}/resolve-request` approves a decline; the visit is cancelled. | `SESSION` / session id |
-| `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues. | `SESSION` / session id |
+| `SESSION_DECLINE_DECLINED` | `BOOKINGS` | **Therapist only** | `POST /admin/sessions/{id}/resolve-request` declines a decline request; the visit continues (carries the admin's optional note). | `SESSION` / session id |
 | `SESSION_CANCELLED` | `BOOKINGS` | **Both** (separate rows, different copy) | A session's status moves to `CANCELLED`; the copy says who cancelled. | `SESSION` / session id |
 | `SESSION_STARTED` | `BOOKINGS` | **Patient** | `POST /sessions/{id}/start` or an admin moving a visit to `IN_PROGRESS` via `PUT`. | `SESSION` / session id |
 | `SESSION_COMPLETED` | `BOOKINGS` | **Therapist always; patient only when they cannot rate** | A session's status moves to `COMPLETED` (`POST /sessions/{id}/end`, or an admin through `PUT /sessions/{id}`). | `SESSION` / session id |
@@ -132,13 +132,18 @@ them in the template editor. Every other type pushes by default.
 | `APPLICATION_REJECTED` | `ACCOUNT` | **Therapist** | The rejection equivalents of the above. Carries the admin's note. | `THERAPIST` / therapist id |
 | `RATE_CHANGE_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /rate-change/{id}/approve`. Names the new rate. | `RATE_CHANGE` / request id |
 | `RATE_CHANGE_REJECTED` | `ACCOUNT` | **Therapist** | `PUT /rate-change/{id}/reject`. Carries admin notes. | `RATE_CHANGE` / request id |
+| `DOCUMENT_VERIFIED` | `ACCOUNT` | **Therapist** | `PUT /admin/verifications/{id}` with status `Verified` on a document of a therapist who is already `APPROVED` (a replacement). Names the document. | `THERAPIST` / therapist id |
+| `DOCUMENT_REJECTED` | `ACCOUNT` | **Therapist** | The same with status `Rejected`. Carries the admin's note; the account stays approved. | `THERAPIST` / therapist id |
 | `LEAVE_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/approve`. Names the date span. | `LEAVE` / request id |
 | `LEAVE_REJECTED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/reject`. | `LEAVE` / request id |
 
-> **Visibility caveat.** A therapist whose account is not `APPROVED` cannot
-> authenticate (`get_current_user` rejects them), so `APPLICATION_REJECTED` is
-> written but effectively unreadable until the account is later approved. The
-> rejection email is what actually reaches them. The row is kept as the record.
+> **Visibility.** A therapist whose account is not `APPROVED` can sign in
+> (SCRUM-136) and the notification routes are open to them
+> (`GET /notifications`, read, read-all, devices, preferences), so they can read
+> `APPLICATION_REJECTED` and `APPLICATION_APPROVED` in the feed. A `REJECTED`
+> therapist cannot log in again, only a token issued before the rejection still
+> reads it; the rejection email is what reliably reaches them. See
+> `docs/therapist_verification_access.md`.
 
 ### Care record
 

@@ -28,6 +28,8 @@ from app.routers import (
     cart_router,
     coverage_router,
     consent_router,
+    therapist_portfolio_router,
+    admin_portfolio_router,
     earnings_router,
     packages_router,
     patients_router,
@@ -38,8 +40,10 @@ from app.routers import (
     referrals_router,
     therapist_payouts_router,
     products_router,
+    rate_change_router,
     reports_router,
     reviews_router,
+    service_area_router,
     sessions_router,
     settings_router,
     therapists_router,
@@ -87,6 +91,10 @@ _test_app.include_router(phone_auth_router, prefix="/api/v1")
 _test_app.include_router(admin_payouts_router, prefix="/api/v1")
 _test_app.include_router(packages_router, prefix="/api/v1")
 _test_app.include_router(consent_router, prefix="/api/v1")
+_test_app.include_router(rate_change_router, prefix="/api/v1")
+_test_app.include_router(service_area_router, prefix="/api/v1")
+_test_app.include_router(therapist_portfolio_router, prefix="/api/v1")
+_test_app.include_router(admin_portfolio_router, prefix="/api/v1")
 
 
 @_test_app.get("/health")
@@ -94,6 +102,17 @@ async def health():
     return {"status": "ok"}
 
 NOW = datetime(2024, 6, 15, 10, 30, 0)
+
+# What a therapist signup must carry since SCRUM-136: a phone, a location (city)
+# and both documents. Merge into any therapist signup body that should succeed.
+THERAPIST_SIGNUP_REQUIRED = {
+    "phone": "9812345678",
+    "city": "Kathmandu",
+    "documents": [
+        {"documentType": "NMC license", "url": "/api/v1/uploads/applications/session-1/license.pdf"},
+        {"documentType": "Certification", "url": "/api/v1/uploads/applications/session-1/cert.pdf"},
+    ],
+}
 
 MOCK_PATIENT = SimpleNamespace(
     id="patient-1",
@@ -282,7 +301,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus", "consentformversion", "patientconsent", "familymember"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus", "consentformversion", "patientconsent", "familymember", "ratechangerequest", "therapistcertification", "therapistworkphoto"]
 METHODS = [
     "find_unique",
     "find_many",
@@ -363,15 +382,21 @@ def patient_client(client):
 
 @pytest.fixture
 def therapist_client(client):
+    # Both: routes a not-yet-approved therapist may use depend on the lenient
+    # variant (SCRUM-136), the rest on get_current_user.
     _test_app.dependency_overrides[get_current_user] = lambda: MOCK_THERAPIST_USER
+    _test_app.dependency_overrides[get_current_user_lenient] = lambda: MOCK_THERAPIST_USER
     yield client
     _test_app.dependency_overrides.pop(get_current_user, None)
+    _test_app.dependency_overrides.pop(get_current_user_lenient, None)
 
 
 @pytest.fixture
 def admin_client(client):
     _test_app.dependency_overrides[get_current_user] = lambda: MOCK_ADMIN
+    _test_app.dependency_overrides[get_current_user_lenient] = lambda: MOCK_ADMIN
     _test_app.dependency_overrides[get_admin_user] = lambda: MOCK_ADMIN
     yield client
     _test_app.dependency_overrides.pop(get_current_user, None)
+    _test_app.dependency_overrides.pop(get_current_user_lenient, None)
     _test_app.dependency_overrides.pop(get_admin_user, None)

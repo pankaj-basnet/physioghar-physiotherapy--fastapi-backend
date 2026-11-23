@@ -8,6 +8,7 @@ from app.media import first_photo_url, thumb_url
 from app.clock import is_no_response, nepal_now, slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
 from app.services.session_completion import completion_fields
+from app.services.clinic_owner import check_booking_type
 from app.services.service_area_check import ensure_in_service_area
 
 from datetime import datetime, date, timedelta
@@ -117,6 +118,10 @@ ACTIVE_SLOT_STATUSES = ["SCHEDULED", "IN_PROGRESS"]
 #: Raised / returned when the patient already has a visit at that time.
 PATIENT_CONFLICT = "PATIENT_CONFLICT"
 PATIENT_CONFLICT_MESSAGE = "You already have a visit booked at this time — please choose another."
+# create_session refuses a therapist who is not verified (see therapist_access.py).
+THERAPIST_NOT_BOOKABLE = "This therapist is not available for booking."
+# Every UserStatus except APPROVED.
+UNBOOKABLE_STATUSES = ("PENDING", "REJECTED")
 
 
 async def _active_session_at(
@@ -245,9 +250,17 @@ async def create_session(db: Prisma, data: dict):
     # A missing or stale therapist ID is a bad foreign-key value and will make
     # Prisma reject the insert with a database-level error. Fail fast here so
     # clients get a clean validation error instead of a 500.
-    therapist = await db.therapist.find_unique(where={"id": therapist_id})
+    therapist = await db.therapist.find_unique(
+        where={"id": therapist_id}, include={"user": True}
+    )
     if therapist is None:
         raise ValueError("Invalid therapist selected")
+
+    # Only a verified therapist can be booked. The listings already hide the
+    # others, but a direct call with a pending or rejected therapist's id must
+    # not create a session either (SCRUM-136): they cannot accept or run it.
+    if getattr(getattr(therapist, "user", None), "status", None) in UNBOOKABLE_STATUSES:
+        raise ValueError(THERAPIST_NOT_BOOKABLE)
 
     # An INFO_ONLY therapist is a directory entry visited at their workplace,
     # with no slots to book. Enforced here rather than only in the UI, so a
@@ -257,6 +270,11 @@ async def create_session(db: Prisma, data: dict):
             "This therapist is listed for information only and cannot be "
             "booked through the app."
         )
+
+    # A visit of a kind the therapist does not offer (their work mode) is
+    # refused, so "patients only see what you turn on" holds for a deep link or a
+    # stale client too. Existing therapists default to home visits only.
+    check_booking_type(therapist, str(data.get("type") or "HOME_VISIT").upper())
 
     # A home visit has to be inside the therapist's service area. Checked
     # before the slot and, in the payment route, before any hold or payment
@@ -405,13 +423,36 @@ async def get_sessions_for_therapist(
     return _enrich_sessions(sessions, payments), total
 
 
-async def get_all_sessions(db: Prisma, skip=0, limit=100):
+async def get_all_sessions(
+    db: Prisma,
+    skip=0,
+    limit=100,
+    start_date=None,
+    end_date=None,
+    therapist_id=None,
+):
+    """Every session, for an admin.
+
+    Unfiltered it is the newest bookings first. Asked for one therapist or a
+    date range (the Therapist schedules page does), it is that set in visit
+    order, like the therapist's own list, so a visit moved to a later day is
+    not crowded out by newer bookings of other therapists.
+    """
+    where = {"status": {"not": "PENDING_HOLD"}}
+    if therapist_id:
+        where["therapistId"] = therapist_id
+    cond = _date_range(start_date, end_date)
+    if cond:
+        where["date"] = cond
+    filtered = bool(therapist_id or cond)
     sessions = await db.session.find_many(
-        skip=skip, take=limit, order={"createdAt": "desc"},
-        where={"status": {"not": "PENDING_HOLD"}},
+        skip=skip,
+        take=limit,
+        order=[{"date": "asc"}, {"time": "asc"}] if filtered else {"createdAt": "desc"},
+        where=where,
         include={"therapist": True, "familyMember": True},
     )
-    total = await db.session.count(where={"status": {"not": "PENDING_HOLD"}})
+    total = await db.session.count(where=where)
     payments = await _payments_for_sessions(db, [s.id for s in sessions])
     return _enrich_sessions(sessions, payments), total
 
@@ -960,6 +1001,24 @@ async def reschedule_session(
 
 PENDING_REQUEST_STATUSES = ("RESCHEDULE_REQUESTED", "DECLINE_REQUESTED")
 
+#: The admin typed a date or time the slot checks cannot read.
+INVALID_SLOT = "INVALID_SLOT"
+
+
+def _is_slot_text(date_str: str, time_str: str) -> bool:
+    """Whether ``date_str`` is ``YYYY-MM-DD`` and ``time_str`` is ``HH:MM``."""
+    from datetime import datetime as dt
+
+    try:
+        dt.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        return False
+    return True
+
+
+def _iso(value) -> str:
+    return value.isoformat() if hasattr(value, "isoformat") else ""
+
 
 def _request_reason(notes: str | None) -> str:
     """The therapist's note is stored as ``"{reason}|..."``; take just the text."""
@@ -981,10 +1040,16 @@ def _request_proposal(notes: str | None) -> tuple[str, str]:
     return match.group(1), match.group(2) or ""
 
 
-async def list_pending_requests(db: Prisma) -> list[dict]:
-    """Every session a therapist has asked admin to reschedule or decline."""
+async def list_pending_requests(
+    db: Prisma, request_type: str | None = None
+) -> list[dict]:
+    """Every session a therapist has asked admin to reschedule or decline.
+
+    ``request_type`` narrows the list to one of ``PENDING_REQUEST_STATUSES``.
+    """
+    statuses = [request_type] if request_type else list(PENDING_REQUEST_STATUSES)
     sessions = await db.session.find_many(
-        where={"status": {"in": list(PENDING_REQUEST_STATUSES)}},
+        where={"status": {"in": statuses}},
         order=[{"date": "asc"}, {"time": "asc"}],
         include={"therapist": True, "patient": True},
     )
@@ -1010,6 +1075,7 @@ async def list_pending_requests(db: Prisma) -> list[dict]:
                 "reason": _request_reason(getattr(s, "notes", None)),
                 "proposedDate": proposed_date,
                 "proposedTime": proposed_time,
+                "requestedAt": _iso(getattr(s, "updatedAt", None)),
             }
         )
     return items
@@ -1050,6 +1116,8 @@ async def resolve_session_request(
         # reschedule: a concrete new slot is required.
         if not new_date or not new_time:
             return None, "MISSING_SLOT"
+        if not _is_slot_text(new_date, new_time):
+            return None, INVALID_SLOT
         error = await _validate_slot_change(db, session, new_date, new_time)
         if error:
             return None, error
