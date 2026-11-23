@@ -423,13 +423,36 @@ async def get_sessions_for_therapist(
     return _enrich_sessions(sessions, payments), total
 
 
-async def get_all_sessions(db: Prisma, skip=0, limit=100):
+async def get_all_sessions(
+    db: Prisma,
+    skip=0,
+    limit=100,
+    start_date=None,
+    end_date=None,
+    therapist_id=None,
+):
+    """Every session, for an admin.
+
+    Unfiltered it is the newest bookings first. Asked for one therapist or a
+    date range (the Therapist schedules page does), it is that set in visit
+    order, like the therapist's own list, so a visit moved to a later day is
+    not crowded out by newer bookings of other therapists.
+    """
+    where = {"status": {"not": "PENDING_HOLD"}}
+    if therapist_id:
+        where["therapistId"] = therapist_id
+    cond = _date_range(start_date, end_date)
+    if cond:
+        where["date"] = cond
+    filtered = bool(therapist_id or cond)
     sessions = await db.session.find_many(
-        skip=skip, take=limit, order={"createdAt": "desc"},
-        where={"status": {"not": "PENDING_HOLD"}},
+        skip=skip,
+        take=limit,
+        order=[{"date": "asc"}, {"time": "asc"}] if filtered else {"createdAt": "desc"},
+        where=where,
         include={"therapist": True, "familyMember": True},
     )
-    total = await db.session.count(where={"status": {"not": "PENDING_HOLD"}})
+    total = await db.session.count(where=where)
     payments = await _payments_for_sessions(db, [s.id for s in sessions])
     return _enrich_sessions(sessions, payments), total
 

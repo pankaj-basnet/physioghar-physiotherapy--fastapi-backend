@@ -292,6 +292,53 @@ class TestListSessions:
         assert response.status_code == 200
         assert response.json()["total"] == 1
 
+    def test_admin_list_without_filters_is_newest_booking_first(
+        self, admin_client, mock_db
+    ):
+        mock_db.session.find_many.return_value = []
+        mock_db.session.count.return_value = 0
+
+        admin_client.get("/api/v1/sessions")
+
+        kwargs = mock_db.session.find_many.call_args.kwargs
+        assert kwargs["where"] == {"status": {"not": "PENDING_HOLD"}}
+        assert kwargs["order"] == {"createdAt": "desc"}
+
+    def test_admin_list_filters_by_therapist_and_dates(self, admin_client, mock_db):
+        # SCRUM-143: the admin's Therapist schedules page asks for one
+        # therapist's week. The API used to ignore all three filters and
+        # return the newest 100 bookings of everyone, so a booking moved to
+        # 27 Nov was missing whenever it was not among those.
+        mock_db.session.find_many.return_value = [MOCK_SESSION]
+        mock_db.session.count.return_value = 1
+
+        response = admin_client.get(
+            "/api/v1/sessions"
+            "?therapistId=therapist-1&startDate=2026-11-23&endDate=2026-11-29"
+        )
+
+        assert response.status_code == 200
+        kwargs = mock_db.session.find_many.call_args.kwargs
+        assert kwargs["where"] == {
+            "therapistId": "therapist-1",
+            "status": {"not": "PENDING_HOLD"},
+            "date": {"gte": datetime(2026, 11, 23), "lt": datetime(2026, 11, 30)},
+        }
+        assert kwargs["order"] == [{"date": "asc"}, {"time": "asc"}]
+        assert mock_db.session.count.call_args.kwargs["where"] == kwargs["where"]
+
+    def test_therapist_id_does_not_widen_a_therapists_own_list(
+        self, therapist_client, mock_db
+    ):
+        mock_db.therapist.find_unique.return_value = MOCK_THERAPIST_PROFILE
+        mock_db.session.find_many.return_value = []
+        mock_db.session.count.return_value = 0
+
+        therapist_client.get("/api/v1/sessions?therapistId=someone-else")
+
+        where = mock_db.session.find_many.call_args.kwargs["where"]
+        assert where["therapistId"] == MOCK_THERAPIST_PROFILE.id
+
 
 class TestGetSession:
     def test_get_by_id(self, patient_client, mock_db):
