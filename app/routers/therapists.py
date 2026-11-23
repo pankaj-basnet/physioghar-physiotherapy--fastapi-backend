@@ -37,6 +37,8 @@ from app import (
 from app.models.therapist import TherapistSelfResponse
 from app.models.visit_location import in_nepal
 from app.services.platform_fee import add_patient_prices
+from app.services.rate_change import guard_direct_price_write, price_change_metadata
+from app.services.activity_log import log_admin_activity
 from app.services.service_area_check import coverage_decision, linked_area_names
 
 router = APIRouter(prefix="/therapists", tags=["Therapists"])
@@ -185,6 +187,11 @@ async def update_my_profile(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
     
     try:
+        await guard_direct_price_write(
+            current_user,
+            await get_therapist_by_user(db, current_user.id),
+            data.price,
+        )
         logger.warning(f"Updating therapist profile for user {current_user.id}, data: {data.model_dump(exclude_none=True)}")
         profile = await update_therapist_profile_svc(
             db, current_user.id, data.model_dump(exclude_none=True)
@@ -349,7 +356,17 @@ async def update_therapist_profile(
             detail="listingType must be BOOKABLE or INFO_ONLY",
         )
 
+    await guard_direct_price_write(current_user, therapist, payload.get("price"))
+    price_change = (
+        price_change_metadata(therapist, payload.get("price")) if is_admin else {}
+    )
+
     updated = await update_therapist(db, therapist_id, payload)
+    if price_change:
+        await log_admin_activity(
+            db, current_user.id, "UPDATE_THERAPIST", "Therapist", therapist_id,
+            {"name": updated.name, **price_change},
+        )
     return TherapistResponse.model_validate(updated)
 
 
