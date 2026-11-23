@@ -180,6 +180,9 @@ class TherapistResponse(BaseModel):
     longitude: float | None = None
     serviceRadiusKm: int | None = None
 
+    # HOME_VISIT, CLINIC or BOTH: which kinds of visit the therapist offers.
+    workMode: str = "HOME_VISIT"
+
     # Only filled when the list was asked for with the patient's point
     # (`lat`/`lng`): how far the therapist is, and whether that is inside their
     # service radius. Null when either side has no coordinates. Informational:

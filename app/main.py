@@ -34,6 +34,7 @@ from app.routers import (
     auth_router,
     availability_router,
     cart_router,
+    clinic_uploads_router,
     clinics_router,
     earnings_router,
     packages_router,
@@ -54,6 +55,7 @@ from app.routers import (
     sessions_router,
     settings_router,
     therapist_application_router,
+    therapist_work_router,
     therapists_router,
     uploads_router,
     rate_change_router,
@@ -172,6 +174,8 @@ app.include_router(settings_router, prefix="/api/v1")
 app.include_router(availability_router, prefix="/api/v1")
 app.include_router(service_router, prefix="/api/v1")
 app.include_router(clinics_router, prefix="/api/v1")
+app.include_router(therapist_work_router, prefix="/api/v1")
+app.include_router(clinic_uploads_router, prefix="/api/v1")
 app.include_router(packages_router, prefix="/api/v1")
 app.include_router(rate_change_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")

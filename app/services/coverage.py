@@ -107,7 +107,9 @@ async def clinics_in_area(db: Prisma, area_id: str | None):
     if area_id:
         area = await db.servicearea.find_unique(where={"id": area_id})
 
-    clinics = await db.clinic.find_many()
+    clinics = await db.clinic.find_many(
+        where={"reviewStatus": "APPROVED", "isActive": True}
+    )
     rows = []
     for clinic in clinics:
         distance = (
