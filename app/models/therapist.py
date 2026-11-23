@@ -1,8 +1,18 @@
 from datetime import datetime
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from app.media import first_photo_url, thumb_url
 from app.models.auth import validate_dob_value
+from app.models.portfolio import (
+    CertificationResponse,
+    DocumentSlot,
+    PortfolioDocument,
+    PortfolioLimits,
+    PublicCertification,
+    PublicWorkPhoto,
+    WorkPhotoResponse,
+)
+from app.services.portfolio_rules import EXPERIENCE_MAX, effective_specialties
 from app.services.phone import validate_phone_input
 from app.models.review import ReviewPage
 from app.models.visit_location import NEPAL_LAT, NEPAL_LNG
@@ -63,14 +73,8 @@ class TherapistUpdate(_CoverageChecks):
     clinicId: str | None = None
 
 
-class TherapistDocument(BaseModel):
-    id: str
-    documentType: str | None = None
-    documentUrl: str | None = None
-    fileName: str | None = None
-    fileSize: int | None = None
-    status: str | None = None
-    note: str | None = None
+class TherapistDocument(PortfolioDocument):
+    pass
 
 
 class TherapistProfileResponse(BaseModel):
@@ -97,6 +101,16 @@ class TherapistProfileResponse(BaseModel):
     longitude: float | None = None
     serviceRadiusKm: int | None = None
 
+    # Bio and portfolio (SCRUM-150).
+    headline: str | None = None
+    specialties: list[str] = []
+    languages: list[str] = []
+    certifications: list[CertificationResponse] = []
+    workPhotos: list[WorkPhotoResponse] = []
+    workPhotoConsent: bool = False
+    documentSlots: list[DocumentSlot] = []
+    limits: PortfolioLimits | None = None
+
     class Config:
         from_attributes = True
 
@@ -111,7 +125,7 @@ class TherapistProfileUpdate(_CoverageChecks):
     dob: str | None = None
     licenseNumber: str | None = None
     price: float | None = None
-    experience: int | None = None
+    experience: int | None = Field(default=None, ge=0, le=EXPERIENCE_MAX)
     bio: str | None = None
     mediaUrls: str | None = None
 
@@ -120,6 +134,12 @@ class TherapistProfileUpdate(_CoverageChecks):
     latitude: float | None = None
     longitude: float | None = None
     serviceRadiusKm: int | None = Field(default=None, ge=1, le=100)
+
+    # Bio and portfolio (SCRUM-150). The rules that need the stored profile
+    # (bio length, the allowed specialties) run in the service.
+    headline: str | None = None
+    specialties: list[str] | None = None
+    languages: list[str] | None = None
 
     _check_phone = field_validator("phone")(validate_phone_input)
 
@@ -194,6 +214,22 @@ class TherapistResponse(BaseModel):
 
     createdAt: datetime
     updatedAt: datetime
+
+    # Bio and portfolio (SCRUM-150). `specialties` and `languages` come with
+    # the row; the rest is filled by `GET /therapists/{id}` only (null / empty
+    # in lists): `verified` is the account being approved, certifications are
+    # those the therapist chose to show, never with their file.
+    headline: str | None = None
+    specialties: list[str] = []
+    languages: list[str] = []
+    verified: bool | None = None
+    certifications: list[PublicCertification] = []
+    workPhotos: list[PublicWorkPhoto] = []
+
+    @model_validator(mode="after")
+    def _specialties_start_with_the_specialty(self):
+        self.specialties = effective_specialties(self.specialties, self.specialty)
+        return self
 
     @computed_field
     @property

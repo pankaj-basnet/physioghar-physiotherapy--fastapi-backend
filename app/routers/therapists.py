@@ -35,6 +35,7 @@ from app import (
 )
 
 from app.models.therapist import TherapistSelfResponse
+from app.services import portfolio
 from app.models.visit_location import in_nepal
 from app.services.platform_fee import add_patient_prices
 from app.services.service_area_check import coverage_decision, linked_area_names
@@ -178,28 +179,15 @@ async def update_my_profile(
     current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
-    import logging
-    logger = logging.getLogger(__name__)
-    
     if current_user.role != Role.THERAPIST:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-    
-    try:
-        logger.warning(f"Updating therapist profile for user {current_user.id}, data: {data.model_dump(exclude_none=True)}")
-        profile = await update_therapist_profile_svc(
-            db, current_user.id, data.model_dump(exclude_none=True)
-        )
-        logger.warning(f"Profile after update: {profile}")
-        if not profile:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-        return TherapistProfileResponse(**profile)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating therapist profile for user {current_user.id}: {type(e).__name__}: {e}")
-        import traceback
-        logger.error(traceback.format_exc())
-        raise
+
+    profile = await update_therapist_profile_svc(
+        db, current_user.id, data.model_dump(exclude_none=True)
+    )
+    if not profile:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return TherapistProfileResponse(**profile)
 
 
 @router.get("/{therapist_id}/slots", response_model=SlotRangeResponse)
@@ -270,7 +258,7 @@ async def get_therapist_by_id(
     await _require_visible(db, therapist, requester)
     response = TherapistResponse.model_validate(therapist)
     await add_patient_prices(db, [response])
-    return response
+    return response.model_copy(update=await portfolio.public_extras(db, therapist))
 
 
 @router.get("/{therapist_id}/reviews", response_model=ReviewPage)

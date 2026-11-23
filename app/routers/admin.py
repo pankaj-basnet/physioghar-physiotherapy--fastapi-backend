@@ -16,6 +16,7 @@ from app import (
     pagination_params,
     settings,
 )
+from app.services.notification_events import notify_document_decided
 from app.services.email.notifications import (
     send_account_verified_email,
     send_application_rejected_email,
@@ -1264,6 +1265,18 @@ async def update_verification_endpoint(
                 therapist_id=existing.therapistId,
                 approved=False,
                 note=payload.get("note") or "",
+            )
+        elif new_status in ("Verified", "Rejected"):
+            # A verdict on a document of an approved therapist (a replacement):
+            # the account is untouched, they only hear about the document.
+            background_tasks.add_task(
+                notify_document_decided,
+                db,
+                user_id=user.id,
+                therapist_id=existing.therapistId,
+                document=existing.documentType,
+                approved=new_status == "Verified",
+                note=payload.get("note"),
             )
 
     new_status = payload.get("status")

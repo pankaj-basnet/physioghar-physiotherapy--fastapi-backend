@@ -60,6 +60,7 @@ fails if the set of open routes changes without that list being updated.
 |---|---|
 | Account | `GET/PUT /auth/me`, `POST /auth/change-password`, `POST /auth/logout-all`, `POST /auth/delete-account`, `POST /auth/email-change/request`, `POST /auth/email-change/confirm`, `POST /auth/phone/send-otp`, `POST /auth/phone/verify-otp`; public ones need no token: `POST /auth/logout`, password reset (`/auth/forgot-password`, `/auth/reset-password`) |
 | Application and profile | `GET /therapists/me`, `GET/PUT /therapists/me/profile`, `GET /therapists/me/application-status`, `GET /therapists/me/application-sections`, `PUT /therapists/me/application` |
+| Bio and portfolio | `GET /therapists/me/portfolio/options`, `POST /therapists/me/documents/{slot}`, `POST /therapists/me/certifications`, `PUT` and `DELETE /therapists/me/certifications/{id}`, `POST /therapists/me/work-photos`, `DELETE /therapists/me/work-photos/{id}` (see `therapist_portfolio.md`) |
 | Their documents and photo | `POST /uploads/therapist-application` (public), `POST /uploads/therapists/{id}`, `POST /uploads/therapists/{id}/documents`, `POST` and `DELETE /uploads/therapists/{id}/photo`, `GET /uploads/therapists/{id}/{file}`, `GET /uploads/applications/{session}/{file}` |
 | Notifications | `GET /notifications`, `POST /notifications/read-all`, `POST /notifications/{id}/read`, `POST /notifications/devices`, `POST /notifications/devices/unregister`, `GET/PUT /notifications/preferences` |
 | Referral | `GET /points/me/referrals` (code and link, read only) |
@@ -136,7 +137,7 @@ approval/rejection email only while the therapist is not yet `APPROVED`. A
 document rejected after approval leaves the account approved.
 
 Files in `Upload/Therapists/{id}/` (`GET /uploads/therapists/{id}/{file}`): the
-profile photo and its thumbnail are readable by any signed-in user; every other
+profile photo, the work photos and their thumbnails are readable by any signed-in user; every other
 file (licence, citizenship ID, certificates) only by its owner and admins (403
 otherwise, also for an unknown therapist id).
 

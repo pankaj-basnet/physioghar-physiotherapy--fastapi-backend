@@ -1,6 +1,9 @@
 from datetime import datetime
 from prisma import Prisma
 
+from app.services.portfolio import supersede_older_documents
+from app.services.portfolio_rules import document_slot
+
 
 def _build_verification_response(v):
     return {
@@ -8,6 +11,7 @@ def _build_verification_response(v):
         "therapistId": v.therapistId,
         "therapist": v.therapist.name if v.therapist else "",
         "documentType": v.documentType,
+        "slot": document_slot(v),
         "documentUrl": v.documentUrl,
         "fileName": v.fileName,
         "fileSize": v.fileSize,
@@ -41,7 +45,8 @@ async def get_verifications(
     sort_by: str | None = None,
     sort_order: str = "desc",
 ):
-    where: dict = {}
+    # A document that a newer one took over is history, not queue.
+    where: dict = {"supersededAt": None}
     if document_type:
         where["documentType"] = document_type
     if status:
@@ -99,6 +104,9 @@ async def update_verification(db: Prisma, verification_id: str, data: dict):
         data=data,
         include={"therapist": {"include": {"user": True}}},
     )
+
+    if data.get("status") == "Verified":
+        await supersede_older_documents(db, updated)
 
     # The first review of an application decides whether the therapist can log
     # in: pending/rejected therapists are blocked. Once approved, a verdict on

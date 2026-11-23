@@ -105,6 +105,14 @@ ALLOWED_FOR_PENDING = {
     "GET /api/v1/therapists/me/application-status",
     "GET /api/v1/therapists/me/application-sections",
     "PUT /api/v1/therapists/me/application",
+    # bio and portfolio: certifications, work photos, replacing a document
+    "GET /api/v1/therapists/me/portfolio/options",
+    "POST /api/v1/therapists/me/documents/{slot}",
+    "POST /api/v1/therapists/me/certifications",
+    "PUT /api/v1/therapists/me/certifications/{certification_id}",
+    "DELETE /api/v1/therapists/me/certifications/{certification_id}",
+    "POST /api/v1/therapists/me/work-photos",
+    "DELETE /api/v1/therapists/me/work-photos/{photo_id}",
     # their own documents and photo
     "POST /api/v1/uploads/therapists/{therapist_id}",
     "POST /api/v1/uploads/therapists/{therapist_id}/documents",

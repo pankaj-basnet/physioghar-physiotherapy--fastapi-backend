@@ -254,6 +254,19 @@ model Therapist {
   verifications Verification[]
   applicationFeedbacks TherapistApplicationFeedback[]
 
+  /// Shown under the name on the public profile. At most 80 characters.
+  headline    String?
+  /// What the therapist practises, in the order they chose. `specialty` is
+  /// always the first of these (the package and listing filters match on it).
+  specialties String[] @default([])
+  /// Language codes: ne, en, hi.
+  languages   String[] @default([])
+  /// When the therapist confirmed they will not publish patients' faces in work
+  /// photos without consent.
+  workPhotoConsentAt DateTime?
+  certifications TherapistCertification[]
+  workPhotos     TherapistWorkPhoto[]
+
   @@index([city])
   @@index([specialty])
   @@index([city, specialty])
@@ -274,12 +287,20 @@ model Verification {
   severity     String?
   reportedBy   String?
   phone        String?
+  /// Which required document this is: NMC_LICENSE, CITIZENSHIP_ID,
+  /// EDUCATION_CERT or EXPERIENCE_CERT. Null on rows that predate the slots
+  /// (the code derives it from `documentType`).
+  slot         String?
+  /// Set when a newer document of the same slot took over. The file is kept
+  /// for 30 days, then deleted.
+  supersededAt DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   @@index([therapistId])
   @@index([status])
   @@index([therapistId, status])
+  @@index([therapistId, slot])
 }
 
 model Product {
@@ -1380,4 +1401,38 @@ model PatientConsent {
   @@index([userId, formVersionId])
   @@index([formVersionId])
   @@index([familyMemberId])
+}
+
+/// A course or certificate the therapist lists on their profile (SCRUM-150).
+model TherapistCertification {
+  id          String    @id @default(cuid())
+  therapistId String
+  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  title       String
+  issuer      String
+  year        Int?
+  fileUrl     String?
+  fileName    String?
+  fileSize    Int?
+  showOnPublicProfile Boolean @default(true)
+  /// Same vocabulary as Verification.status. Patients see a tick only on Verified.
+  status      String    @default("Pending review")
+  note        String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([therapistId])
+}
+
+/// A photo of the therapist's setup or work, live as soon as it is uploaded.
+model TherapistWorkPhoto {
+  id          String    @id @default(cuid())
+  therapistId String
+  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  /// /api/v1/uploads/therapists/{id}/work-<token>.jpg; the thumbnail is work-thumb-<token>.jpg.
+  url         String
+  position    Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  @@index([therapistId])
 }
