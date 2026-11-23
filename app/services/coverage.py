@@ -3,15 +3,16 @@
 Answers one question: from a named area, which therapists and clinics can
 actually reach you. Two independent signals decide it, and either is enough:
 
-* an explicit admin-managed link in TherapistServiceArea, which is the
-  authoritative answer, and
+* an explicit admin-managed link in TherapistServiceArea, which always says
+  yes, and
 * distance, when both the area and the therapist have been geocoded.
 
-Distance alone would be wrong on its own -- coverage is a business decision,
-not only a radius -- and the explicit link alone would leave newly added
-areas uncovered until someone maintains them.
+The rule itself lives in ``service_area_check.coverage_decision`` (also used by
+booking): a therapist who saved a base point and radius is covered by distance
+alone, anyone else by any signal. The link alone would leave newly added areas
+uncovered until someone maintains them.
 """
-from math import asin, cos, radians, sin, sqrt
+from math import asin, cos, floor, radians, sin, sqrt
 
 from prisma import Prisma
 
@@ -29,6 +30,15 @@ def haversine_km(lat1, lon1, lat2, lon2) -> float | None:
         + cos(radians(lat1)) * cos(radians(lat2)) * sin(d_lon / 2) ** 2
     )
     return 2 * EARTH_RADIUS_KM * asin(sqrt(a))
+
+
+def round_public_km(distance: float | None) -> float | None:
+    """A distance to the nearest half kilometre.
+
+    A therapist's base point is private; the exact distance from a few chosen
+    points would give it away, so no public response carries more than this.
+    """
+    return None if distance is None else floor(distance * 2 + 0.5) / 2
 
 
 async def list_service_areas(db: Prisma):

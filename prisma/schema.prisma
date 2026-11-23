@@ -227,6 +227,9 @@ model Therapist {
   latitude        Float?
   longitude       Float?
   serviceRadiusKm Int?
+  /// Area name the therapist picked for the base point ("Pulchowk, Lalitpur"):
+  /// what patients see instead of the point itself.
+  baseLocationLabel String?
 
   sessionsOverride       Int?
   reviewsOverride        Int?
@@ -845,7 +848,16 @@ model RateChangeRequest {
   adminNotes  String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  /// MORE_EXPERIENCE | NEW_CERTIFICATION | HIGH_DEMAND | OTHER; null on requests filed with free text only.
+  reasonCode  String?
+  details     String?
+  decidedAt   DateTime?
+  decidedBy   String?
 
+  // One open request per therapist is a partial unique index Prisma cannot
+  // express: `RateChangeRequest_one_pending_key` in
+  // `migrations/20261123100000_rate_change_request_reason_and_decision`.
+  // `prisma migrate dev` will offer to drop it -- decline.
   @@index([therapistId])
   @@index([status])
   @@index([therapistId, status])

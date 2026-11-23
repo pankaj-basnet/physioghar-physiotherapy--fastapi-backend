@@ -31,5 +31,6 @@ from app.routers.points import router as points_router
 from app.routers.referrals import router as referrals_router
 from app.routers.coverage import router as coverage_router
 from app.routers.consent import router as consent_router
+from app.routers.service_area import router as service_area_router
 from app.routers.clinic_uploads import router as clinic_uploads_router
 from app.routers.therapist_work import router as therapist_work_router
