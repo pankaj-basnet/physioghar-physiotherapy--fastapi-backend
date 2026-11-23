@@ -55,7 +55,7 @@ async def missing_booking_fields(db: Prisma, user) -> list[str]:
         missing.append("name")
     if not _filled(getattr(user, "phone", None)):
         missing.append("phone")
-    elif not getattr(user, "phoneVerifiedAt", None):
+    elif settings.booking_requires_verified_phone and not getattr(user, "phoneVerifiedAt", None):
         missing.append("phoneVerified")
     if not _filled(pick("city")):
         missing.append("city")

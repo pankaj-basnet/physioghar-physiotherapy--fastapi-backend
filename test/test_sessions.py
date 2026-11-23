@@ -1,8 +1,10 @@
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
+
+from app.config import settings
 
 from .conftest import MOCK_PATIENT, MOCK_SESSION, MOCK_THERAPIST_PROFILE
 
@@ -82,7 +84,6 @@ class TestProfileRequiredForBooking:
     @pytest.mark.parametrize(
         "change, field",
         [
-            ({"phoneVerifiedAt": None}, "phoneVerified"),
             ({"phone": ""}, "phone"),
             ({"dob": None}, "dob"),
             ({"gender": "Any"}, "gender"),
@@ -109,6 +110,16 @@ class TestProfileRequiredForBooking:
             assert detail["code"] == "PROFILE_INCOMPLETE"
             assert detail["missingFields"] == [field]
         mock_db.session.create.assert_not_awaited()
+
+    async def test_an_unverified_phone_can_book_while_the_check_is_off(self, mock_db):
+        from app.services.patient import missing_booking_fields
+
+        mock_db.patientprofile.find_unique.return_value = None
+        user = SimpleNamespace(**{**vars(MOCK_PATIENT), "phoneVerifiedAt": None})
+        with patch.object(settings, "booking_requires_verified_phone", False):
+            assert await missing_booking_fields(mock_db, user) == []
+        with patch.object(settings, "booking_requires_verified_phone", True):
+            assert await missing_booking_fields(mock_db, user) == ["phoneVerified"]
 
     async def test_the_patient_profile_is_read_before_the_user(self, mock_db):
         from app.services.patient import missing_booking_fields
