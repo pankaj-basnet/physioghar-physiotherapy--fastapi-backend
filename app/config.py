@@ -157,6 +157,12 @@ class Settings(BaseSettings):
     # older app build isn't locked out of booking.
     consent_enforce_booking: bool = False
 
+    # Refuse bookings until the patient has verified their phone by SMS code.
+    # Off for now: a patient with a phone number on file can book without
+    # verifying it. Turn on (BOOKING_REQUIRES_VERIFIED_PHONE=true) to bring the
+    # check back.
+    booking_requires_verified_phone: bool = False
+
     # --- Payment Gateway: ConnectIPS (NCHL) — Phase 2 ---
     connectips_env: str = "uat"
     connectips_merchant_id: str = ""
