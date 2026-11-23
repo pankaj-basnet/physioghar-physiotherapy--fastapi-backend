@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.models.work import ClinicPhotoOut
+
 
 class ClinicCreate(BaseModel):
     name: str
@@ -37,6 +39,11 @@ class ClinicResponse(BaseModel):
     therapistIds: list[str] = Field(default_factory=list)
     createdAt: datetime
     updatedAt: datetime
+    latitude: float | None = None
+    longitude: float | None = None
+    facilities: list[str] = Field(default_factory=list)
+    isActive: bool = True
+    photos: list[ClinicPhotoOut] = Field(default_factory=list)
 
     class Config:
         from_attributes = True

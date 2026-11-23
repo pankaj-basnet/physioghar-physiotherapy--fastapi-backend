@@ -23,6 +23,7 @@ from app.services.prescriptions import (
 from app.media import (
     InvalidImage,
     is_photo_url,
+    is_public_therapist_file,
     photo_token,
     is_immutable_photo_file,
     process_profile_photo,
@@ -344,12 +345,21 @@ async def serve_therapist_file(
     therapist_id: str,
     filename: str,
     current_user=Depends(get_current_user_lenient),
+    db: Prisma = Depends(get_db),
 ):
+    """Photos to any signed-in user; documents to their owner and admins."""
     therapist_id = _sanitize_id(therapist_id)
     file_path = (THERAPISTS_ROOT / therapist_id / filename).resolve()
 
     if not file_path.is_relative_to(THERAPISTS_ROOT.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
+
+    # Checked before the file is looked for, so a refusal cannot reveal whether
+    # a document exists. An unknown therapist fails closed.
+    if not is_public_therapist_file(file_path.name) and current_user.role != Role.ADMIN:
+        owner = await db.therapist.find_unique(where={"id": therapist_id})
+        if owner is None or owner.userId != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
 
     _ensure_thumb(file_path)
 

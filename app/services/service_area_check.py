@@ -6,11 +6,16 @@ time, and the patient can send the same request again with
 ``allowOutsideArea`` set, which creates it with ``Session.outsideServiceArea``
 true so the therapist can see it and decline.
 
-The decision is one function, ``coverage_decision``, used by the booking check
-and by the therapist list's ``covers``. The therapist covers the patient if
-ANY known signal says so; the visit is outside only when at least one signal
-was usable and ALL usable signals say no. With no usable signal the answer is
-"covered", so missing data never blocks a booking.
+The decision is one function, ``coverage_decision``, used by the booking check,
+by the therapist list's ``covers`` and by the coverage map. The therapist covers
+the patient if ANY known signal says so; the visit is outside only when at
+least one signal was usable and ALL usable signals say no. With no usable
+signal the answer is "covered", so missing data never blocks a booking.
+
+One exception: a therapist who saved a service area (base point AND radius, see
+``therapist_service_area``) and a patient who pinned a point let the distance
+decide alone, so the radius the therapist chose is the radius that applies.
+Only an admin link can still say yes.
 
 Signals:
 
@@ -20,6 +25,7 @@ a. Admin link. The patient's area matches the name of an active
    ``ensure_in_service_area`` and the listing do it; positive-only.
 b. Distance. A pinned point and therapist coordinates: within the therapist's
    ``serviceRadiusKm`` (``DEFAULT_RADIUS_KM`` when they have not set one).
+   Authoritative when the therapist set both a base point and a radius.
 c. Place. The patient's place text and the therapist's city resolve to the
    same region (``REGIONS``: the Kathmandu Valley is one) or to the same
    normalised name. The patient's place is free text ("Baneshwor,
@@ -237,9 +243,18 @@ def _number(value) -> float | None:
     return float(value)
 
 
-def _radius_km(therapist) -> float:
+def therapist_radius_km(therapist) -> float:
     radius = _number(getattr(therapist, "serviceRadiusKm", None))
     return radius if radius and radius > 0 else float(DEFAULT_RADIUS_KM)
+
+
+def _chose_own_area(therapist) -> bool:
+    """A base point and a radius the therapist saved: their radius is binding."""
+    return (
+        _number(getattr(therapist, "latitude", None)) is not None
+        and _number(getattr(therapist, "longitude", None)) is not None
+        and (_number(getattr(therapist, "serviceRadiusKm", None)) or 0) > 0
+    )
 
 
 def distance_coverage(
@@ -252,7 +267,7 @@ def distance_coverage(
     distance = haversine_km(lat, lng, t_lat, t_lng)
     if distance is None:
         return None, None
-    return distance <= _radius_km(therapist), distance
+    return distance <= therapist_radius_km(therapist), distance
 
 
 def coverage_decision(
@@ -273,7 +288,9 @@ def coverage_decision(
     therapist's active admin-linked service areas.
 
     ``covers`` is None when no signal was usable; ``distance_km`` is only set
-    when it was measured.
+    when it was measured. An admin link says yes first; then, for a therapist
+    with a saved service area and a pinned point, the distance decides alone;
+    otherwise any usable signal saying yes covers.
     """
     primary = [p for text in patient_places for p in place_parts(text)]
     extra = [p for text in extra_places for p in place_parts(text)]
@@ -285,10 +302,12 @@ def coverage_decision(
             if set(place_parts(name)) & set(patient):
                 return True, None
 
-    verdicts: list[bool] = []
-
-    # b. distance.
+    # b. distance. With a saved service area and a pinned point it is the answer.
     covers, distance = distance_coverage(therapist, lat, lng)
+    if covers is not None and _chose_own_area(therapist):
+        return covers, distance
+
+    verdicts: list[bool] = []
     if covers is not None:
         verdicts.append(covers)
 

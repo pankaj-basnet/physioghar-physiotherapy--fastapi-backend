@@ -104,3 +104,43 @@ async def set_user_phone(db: Prisma, user_id: str, raw: str | None, *, allow_cle
         where={"userId": user_id}, data={"phone": columns["phone"] or ""}
     )
     return user
+
+
+INVALID_CLINIC_PHONE_MESSAGE = "Enter a valid mobile or landline number"
+
+_LANDLINE = re.compile(r"01[0-9]{7}|0[2-9][0-9]{7}")
+
+
+def normalize_clinic_phone(raw: str | None) -> str | None:
+    """A clinic's contact number: a Nepali mobile (`9841234567`) or a landline
+    (`01-4412345` in the valley, `061-520000` elsewhere), or None if `raw` is
+    neither. A clinic phone is shown to patients, not verified or used to log in."""
+    if not raw:
+        return None
+    mobile = normalize_nepal_mobile(raw)
+    if mobile is not None:
+        return mobile.national
+    cleaned = _SEPARATORS.sub("", raw)
+    if not _ALLOWED.fullmatch(cleaned):
+        return None
+    international = False
+    for prefix in (f"+{COUNTRY_CODE}", f"00{COUNTRY_CODE}"):
+        if cleaned.startswith(prefix):
+            cleaned, international = cleaned[len(prefix):], True
+            break
+    if "+" in cleaned:
+        return None
+    if international and not cleaned.startswith("0"):
+        cleaned = "0" + cleaned
+    if not _LANDLINE.fullmatch(cleaned):
+        return None
+    area = 2 if cleaned.startswith("01") else 3
+    return f"{cleaned[:area]}-{cleaned[area:]}"
+
+
+def validate_clinic_phone(raw: str | None) -> str:
+    """The normalised clinic phone, else a 422."""
+    normalized = normalize_clinic_phone(raw)
+    if normalized is None:
+        raise HTTPException(status_code=422, detail=INVALID_CLINIC_PHONE_MESSAGE)
+    return normalized

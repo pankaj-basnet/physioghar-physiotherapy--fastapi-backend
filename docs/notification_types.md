@@ -132,6 +132,8 @@ them in the template editor. Every other type pushes by default.
 | `APPLICATION_REJECTED` | `ACCOUNT` | **Therapist** | The rejection equivalents of the above. Carries the admin's note. | `THERAPIST` / therapist id |
 | `RATE_CHANGE_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /rate-change/{id}/approve`. Names the new rate. | `RATE_CHANGE` / request id |
 | `RATE_CHANGE_REJECTED` | `ACCOUNT` | **Therapist** | `PUT /rate-change/{id}/reject`. Carries admin notes. | `RATE_CHANGE` / request id |
+| `DOCUMENT_VERIFIED` | `ACCOUNT` | **Therapist** | `PUT /admin/verifications/{id}` with status `Verified` on a document of a therapist who is already `APPROVED` (a replacement). Names the document. | `THERAPIST` / therapist id |
+| `DOCUMENT_REJECTED` | `ACCOUNT` | **Therapist** | The same with status `Rejected`. Carries the admin's note; the account stays approved. | `THERAPIST` / therapist id |
 | `LEAVE_APPROVED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/approve`. Names the date span. | `LEAVE` / request id |
 | `LEAVE_REJECTED` | `ACCOUNT` | **Therapist** | `PUT /availability/block-requests/{id}/reject`. | `LEAVE` / request id |
 
