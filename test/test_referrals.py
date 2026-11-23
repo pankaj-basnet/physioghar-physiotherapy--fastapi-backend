@@ -336,6 +336,75 @@ def test_a_referred_therapist_awaiting_approval_shows_as_applied():
     assert _entry(pending, None).state == "APPLIED"
 
 
+class TestReferredTherapistStatus:
+    """SCRUM-142: a referral must not read "Pending" once the therapist is verified."""
+
+    @staticmethod
+    def _therapist(status):
+        return SimpleNamespace(id="t2", name="T2", role="THERAPIST", status=status, createdAt=NOW)
+
+    @staticmethod
+    def _row(status, delta=1000):
+        return SimpleNamespace(
+            idempotencyKey="referral:t2:referrer", status=status, delta=delta, refType="VERIFICATION"
+        )
+
+    def test_awaiting_approval_is_applied(self):
+        from app.routers.points import _entry
+
+        assert _entry(self._therapist("PENDING"), None).state == "APPLIED"
+
+    def test_approved_with_the_award_still_held_is_verified(self):
+        from app.routers.points import _entry
+
+        entry = _entry(self._therapist("APPROVED"), self._row("PENDING"))
+        assert (entry.state, entry.points) == ("VERIFIED", 1000)
+
+    def test_approved_with_no_award_row_is_verified_not_joined(self):
+        from app.routers.points import _entry
+
+        assert _entry(self._therapist("APPROVED"), None).state == "VERIFIED"
+
+    def test_reward_earned_is_rewarded(self):
+        from app.routers.points import _entry
+
+        entry = _entry(self._therapist("APPROVED"), self._row("AVAILABLE"))
+        assert (entry.state, entry.points) == ("REWARDED", 1000)
+
+    def test_rejected_referee_is_inactive(self):
+        from app.routers.points import _entry
+
+        assert _entry(self._therapist("REJECTED"), None).state == "INACTIVE"
+
+    def test_a_suspended_referee_whose_award_was_taken_back_is_reversed(self):
+        from app.routers.points import _entry
+
+        entry = _entry(self._therapist("SUSPENDED"), self._row("REVERSED"))
+        assert (entry.state, entry.points) == ("REVERSED", None)
+
+    def test_a_referred_patient_is_unaffected(self):
+        from app.routers.points import _entry
+
+        patient = SimpleNamespace(id="p", name="P", role="PATIENT", status="APPROVED", createdAt=NOW)
+        held = SimpleNamespace(idempotencyKey="referral:p:referrer", status="PENDING", delta=500, refType="BOOKING")
+        assert _entry(patient, None).state == "JOINED"
+        assert _entry(patient, held).state == "PENDING"
+        assert _entry(patient, SimpleNamespace(status="AVAILABLE", delta=500)).state == "REWARDED"
+
+    def test_the_list_matures_held_awards_before_reading(self, therapist_client, mock_db):
+        """Past the hold the row is AVAILABLE; the list must not read it before maturing."""
+        mock_db.user.find_many.return_value = [self._therapist("APPROVED")]
+        mock_db.setting.find_unique.return_value = None
+        mock_db.pointtransaction.find_unique.return_value = SimpleNamespace(id="x")  # already paid
+        mock_db.pointtransaction.find_many.return_value = [self._row("AVAILABLE")]
+
+        with patch("app.routers.points.mature_pending", new=AsyncMock(return_value=1)) as mature:
+            body = therapist_client.get("/api/v1/points/me/referrals").json()
+
+        mature.assert_awaited_once()
+        assert [(r["state"], r["points"]) for r in body["referrals"]] == [("REWARDED", 1000)]
+
+
 def test_admin_can_now_set_the_referral_tiers():
     from app.models.points import PointsConfig
 
