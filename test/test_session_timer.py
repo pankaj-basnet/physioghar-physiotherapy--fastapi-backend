@@ -119,6 +119,84 @@ def ready(mock_db, follow_ups):
 
 
 class TestStart:
+
+    def test_visit_cannot_be_started_more_than_10_minutes_early(
+        self, therapist_client, ready
+    ):
+        _queue(
+            ready,
+            _session(
+                date=datetime(2026, 11, 22),
+                time="15:30",
+            ),
+        )
+
+        with patch(
+            "app.services.session.nepal_now",
+            return_value=datetime(2026, 11, 22, 15, 19),
+        ):
+            response = therapist_client.post(
+                "/api/v1/sessions/session-1/start"
+            )
+
+        assert response.status_code == 400
+        assert "10 minutes" in response.json()["detail"]
+        ready.session.update_many.assert_not_awaited()
+
+    def test_visit_can_be_started_within_10_minutes(
+        self, therapist_client, ready
+    ):
+        _queue(
+            ready,
+            _session(
+                date=datetime(2026, 11, 22),
+                time="15:30",
+            ),
+            _running(),
+        )
+        with patch("app.services.session.nepal_now",return_value=datetime(2026, 11, 22, 15, 20),):
+            response = therapist_client.post(
+                "/api/v1/sessions/session-1/start"
+            )
+
+        assert response.status_code == 200
+        ready.session.update_many.assert_awaited()
+
+
+    @pytest.mark.parametrize(
+        "current_time",
+        [
+            datetime(2026, 11, 22, 15, 30),
+            datetime(2026, 11, 22, 16, 0),
+        ],
+    )
+    def test_visit_can_be_started_at_or_after_scheduled_time(
+        self,
+        therapist_client,
+        ready,
+        current_time,
+    ):
+        _queue(
+            ready,
+            _session(
+                date=datetime(2026, 11, 22),
+                time="15:30",
+            ),
+            _running(),
+        )
+
+        with patch(
+            "app.services.session.nepal_now",
+            return_value=current_time,
+        ):
+            response = therapist_client.post(
+                "/api/v1/sessions/session-1/start"
+            )
+
+        assert response.status_code == 200
+
+
+
     def test_start_marks_the_visit_running_and_stamps_it(self, therapist_client, ready):
         _queue(ready, _session(), _running())
 
@@ -191,7 +269,7 @@ class TestStart:
         response = therapist_client.post("/api/v1/sessions/session-1/start")
 
         assert response.status_code == 400
-        assert "later day" in response.json()["detail"]
+        assert "scheduled time" in response.json()["detail"]
         ready.session.update_many.assert_not_awaited()
 
     def test_one_visit_at_a_time(self, therapist_client, ready):

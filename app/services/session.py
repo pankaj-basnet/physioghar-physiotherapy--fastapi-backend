@@ -16,6 +16,8 @@ from datetime import datetime, date, timedelta
 logger = logging.getLogger(__name__)
 
 
+EARLY_START_WINDOW_MINUTES = 10
+
 def _enrich_session(s, payment=None):
     if s is None:
         return {"id": "", "therapistName": "", "patientName": "", "patientPhone": ""}
@@ -582,7 +584,7 @@ async def start_session(
     from two tabs: exactly one caller wins and the other is told it already
     started. There is deliberately no path back to ``SCHEDULED``.
     """
-    from app.clock import nepal_today
+    # from app.clock import nepal_today
 
     # A visit left running by the old code (no start instant) must not block
     # the new one-at-a-time rule forever; clear it before checking.
@@ -604,15 +606,36 @@ async def start_session(
         return None, START_BLOCKED[status]
 
     # Times are stored as Asia/Kathmandu wall-clock; "today" means Nepal's today.
-    scheduled = getattr(session, "date", None)
-    if scheduled is not None:
-        today = nepal_today()
-        if (scheduled.year, scheduled.month, scheduled.day) > (
-            today.year,
-            today.month,
-            today.day,
-        ):
-            return None, "TOO_EARLY"
+    scheduled_date = getattr(session, "date", None)
+    scheduled_time = getattr(session, "time", None)
+
+    if scheduled_date is None or not scheduled_time:
+        return None, "TOO_EARLY"
+
+    scheduled_day = (
+        scheduled_date.date()
+        if isinstance(scheduled_date, datetime)
+        else scheduled_date
+    )
+
+    try:
+        hour_text, minute_text = str(scheduled_time).strip().split(":", 2)[:2]
+        scheduled_at = datetime(
+            scheduled_day.year,
+            scheduled_day.month,
+            scheduled_day.day,
+            int(hour_text),
+            int(minute_text),
+        )
+    except (AttributeError, TypeError, ValueError):
+        return None, "TOO_EARLY"
+
+    allowed_start = scheduled_at - timedelta(
+        minutes=EARLY_START_WINDOW_MINUTES
+    )
+
+    if nepal_now() < allowed_start:
+        return None, "TOO_EARLY"
 
     # One visit at a time, like one ride at a time: starting a second while one
     # is running would leave two timers the therapist cannot account for.
