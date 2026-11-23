@@ -1249,7 +1249,7 @@ async def update_verification_endpoint(
                 therapist_id=existing.therapistId,
                 approved=True,
             )
-        elif new_status == "Rejected":
+        elif new_status == "Rejected" and user.status != "APPROVED":
             background_tasks.add_task(
                 send_application_rejected_email,
                 user.email,

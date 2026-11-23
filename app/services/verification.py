@@ -100,30 +100,31 @@ async def update_verification(db: Prisma, verification_id: str, data: dict):
         include={"therapist": {"include": {"user": True}}},
     )
 
-    # Approving or rejecting a verification controls whether the therapist can
-    # log in. Pending/rejected therapists are blocked from signing in.
+    # The first review of an application decides whether the therapist can log
+    # in: pending/rejected therapists are blocked. Once approved, a verdict on
+    # one document (a replacement, say) says nothing about the account and must
+    # never lock the therapist out.
     new_status = data.get("status")
-    if new_status in ("Verified", "Rejected"):
-        user = updated.therapist.user if updated.therapist else None
-        if user:
-            await db.user.update(
-                where={"id": user.id},
-                data={"status": "APPROVED" if new_status == "Verified" else "REJECTED"},
-            )
-            from app.services.points import (
-                award_referral_for_verified_therapist,
-                reverse_referral_for_referee,
-            )
+    user = updated.therapist.user if updated.therapist else None
+    if new_status in ("Verified", "Rejected") and user and user.status != "APPROVED":
+        approved = new_status == "Verified"
+        await db.user.update(
+            where={"id": user.id},
+            data={"status": "APPROVED" if approved else "REJECTED"},
+        )
+        from app.services.points import (
+            award_referral_for_verified_therapist,
+            reverse_referral_for_referee,
+        )
 
-            if new_status == "Rejected":
-                await reverse_referral_for_referee(db, user.id, "Referred therapist rejected")
-            else:
-                await award_referral_for_verified_therapist(db, user.id)
-        if updated.therapist:
-            await db.therapist.update(
-                where={"id": updated.therapistId},
-                data={"applicationStatus": "APPROVED" if new_status == "Verified" else "REJECTED"},
-            )
+        if approved:
+            await award_referral_for_verified_therapist(db, user.id)
+        else:
+            await reverse_referral_for_referee(db, user.id, "Referred therapist rejected")
+        await db.therapist.update(
+            where={"id": updated.therapistId},
+            data={"applicationStatus": "APPROVED" if approved else "REJECTED"},
+        )
 
     return _build_verification_response(updated)
 

@@ -167,3 +167,12 @@ def is_immutable_photo_file(filename: str) -> bool:
     clients to cache them for a year.
     """
     return bool(_PHOTO_NAME.match(filename) or _THUMB_NAME.match(filename))
+
+
+def is_public_therapist_file(filename: str) -> bool:
+    """Files in a therapist's folder that any signed-in user may read.
+
+    The profile photo and its thumbnail. Everything else in the folder is a
+    verification document (licence, citizenship ID, certificates).
+    """
+    return is_immutable_photo_file(filename)
