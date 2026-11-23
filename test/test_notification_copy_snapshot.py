@@ -148,6 +148,12 @@ async def _application(db, **kwargs):
     )
 
 
+async def _document(db, **kwargs):
+    await events.notify_document_decided(
+        db, user_id=THERAPIST_USER_ID, therapist_id="therapist-1", **kwargs
+    )
+
+
 async def _rate_change(db, **kwargs):
     await events.notify_rate_change_decided(
         db, "rate-1", therapist_id="therapist-1", **kwargs
@@ -303,6 +309,20 @@ SCENARIOS = {
     "application_rejected_nameless_no_note": (
         {},
         lambda db: _application(db, approved=False),
+    ),
+    "document_verified": (
+        {},
+        lambda db: _document(db, document="Educational Certificate", approved=True),
+    ),
+    "document_rejected_with_note": (
+        {},
+        lambda db: _document(
+            db, document="Citizenship / ID", approved=False, note="Photo is blurry"
+        ),
+    ),
+    "document_rejected_no_note": (
+        {},
+        lambda db: _document(db, document="NMC license", approved=False),
     ),
     "rate_change_approved": (
         {},

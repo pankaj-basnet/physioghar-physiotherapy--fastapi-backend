@@ -129,6 +129,7 @@ VERB = Placeholder("verb", "will visit you")
 REBOOK_HINT = Placeholder("rebook_hint", "You can book another time from the app.")
 AMOUNT = Placeholder("amount", "Rs 1,500")
 REASON_NOTE = Placeholder("reason_note", "Reason: The session was attended")
+DOCUMENT = Placeholder("document", "Educational Certificate")
 YOUR = Placeholder("your", "Anita, your")
 DATES = Placeholder("dates", "2026-06-20 to 2026-06-24")
 POINTS = Placeholder("points", "250")
@@ -503,6 +504,25 @@ _DEFS: tuple[TemplateDef, ...] = (
         "Rate change not approved",
         "Your rate change request was not approved. {reason_note} Your current "
         "rate stays as it is.",
+    ),
+    TemplateDef(
+        _N.DOCUMENT_VERIFIED,
+        _T,
+        "An admin verified a replacement document of an approved therapist. "
+        "`document` is its kind, such as \"Educational Certificate\".",
+        (DOCUMENT,),
+        "Document verified",
+        "Your {document} was verified.",
+    ),
+    TemplateDef(
+        _N.DOCUMENT_REJECTED,
+        _T,
+        "An admin rejected a replacement document of an approved therapist. "
+        "`reason_note` is empty when no note was given.",
+        (DOCUMENT, REASON_NOTE),
+        "Document not accepted",
+        "Your {document} was not accepted. {reason_note} Upload a new copy from "
+        "Update bio & portfolio. Your account is not affected.",
     ),
     TemplateDef(
         _N.LEAVE_APPROVED,

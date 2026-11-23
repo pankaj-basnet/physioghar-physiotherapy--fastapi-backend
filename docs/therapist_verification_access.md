@@ -60,6 +60,7 @@ fails if the set of open routes changes without that list being updated.
 |---|---|
 | Account | `GET/PUT /auth/me`, `POST /auth/change-password`, `POST /auth/logout-all`, `POST /auth/delete-account`, `POST /auth/email-change/request`, `POST /auth/email-change/confirm`, `POST /auth/phone/send-otp`, `POST /auth/phone/verify-otp`; public ones need no token: `POST /auth/logout`, password reset (`/auth/forgot-password`, `/auth/reset-password`) |
 | Application and profile | `GET /therapists/me`, `GET/PUT /therapists/me/profile`, `GET /therapists/me/application-status`, `GET /therapists/me/application-sections`, `PUT /therapists/me/application` |
+| Bio and portfolio | `GET /therapists/me/portfolio/options`, `POST /therapists/me/documents/{slot}`, `POST /therapists/me/certifications`, `PUT` and `DELETE /therapists/me/certifications/{id}`, `POST /therapists/me/work-photos`, `DELETE /therapists/me/work-photos/{id}` (see `therapist_portfolio.md`) |
 | Their documents and photo | `POST /uploads/therapist-application` (public), `POST /uploads/therapists/{id}`, `POST /uploads/therapists/{id}/documents`, `POST` and `DELETE /uploads/therapists/{id}/photo`, `GET /uploads/therapists/{id}/{file}`, `GET /uploads/applications/{session}/{file}` |
 | Notifications | `GET /notifications`, `POST /notifications/read-all`, `POST /notifications/{id}/read`, `POST /notifications/devices`, `POST /notifications/devices/unregister`, `GET/PUT /notifications/preferences` |
 | Referral | `GET /points/me/referrals` (code and link, read only) |
@@ -106,8 +107,10 @@ consumed, so the applicant can fix the form and retry with the same code.
 - The location is the city (`Therapist.city` / `User.city`): the only location the
   signup and the application collect. `User.address` stays optional.
 - A document counts when it has a file and an admin has not marked it `Rejected`.
-  The type is matched loosely: `certif…` is the certification; `nmc` or `licen…` is
-  the licence. The clients send `NMC license` and `Certification`.
+  The certification is an exact type (`Certification`, `Certificate`, `Degree
+  Certificate`, `Educational Certificate`; an `Experience Certificate` does not
+  count); `nmc` or `licen…` is the licence, matched loosely. The clients send
+  `NMC license` and `Certification`.
 - The submit check judges the application as it would stand after the request:
   what is stored, with the `personal` fields in the request laid over it.
 
@@ -125,8 +128,21 @@ The original `status` (`INCOMPLETE`, `SUBMITTED`, `CHANGES_REQUIRED`, `APPROVED`
 | `missing` | codes of what is not met: `PHONE`, `LOCATION`, `NMC_LICENSE`, `CERTIFICATION` |
 | `missingMessages` | the same, as the messages in the table above |
 
+## Documents after approval
+
+Only the first review of an application decides the account: a verdict on a
+document (`PUT /admin/verifications/{id}`) changes `User.status`,
+`Therapist.applicationStatus`, the referral award/reversal and the
+approval/rejection email only while the therapist is not yet `APPROVED`. A
+document rejected after approval leaves the account approved.
+
+Files in `Upload/Therapists/{id}/` (`GET /uploads/therapists/{id}/{file}`): the
+profile photo, the work photos and their thumbnails are readable by any signed-in user; every other
+file (licence, citizenship ID, certificates) only by its owner and admins (403
+otherwise, also for an unknown therapist id).
+
 ## Not covered here
 
-Emails and notifications for approval and rejection are unchanged. A therapist
+Emails and notifications for the first approval and rejection are unchanged. A therapist
 the admin has rejected keeps a valid token until it expires and can still read
 `/auth/me` and the application routes, which is how the apps show them why.

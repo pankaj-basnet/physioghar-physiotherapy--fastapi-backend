@@ -105,6 +105,14 @@ ALLOWED_FOR_PENDING = {
     "GET /api/v1/therapists/me/application-status",
     "GET /api/v1/therapists/me/application-sections",
     "PUT /api/v1/therapists/me/application",
+    # bio and portfolio: certifications, work photos, replacing a document
+    "GET /api/v1/therapists/me/portfolio/options",
+    "POST /api/v1/therapists/me/documents/{slot}",
+    "POST /api/v1/therapists/me/certifications",
+    "PUT /api/v1/therapists/me/certifications/{certification_id}",
+    "DELETE /api/v1/therapists/me/certifications/{certification_id}",
+    "POST /api/v1/therapists/me/work-photos",
+    "DELETE /api/v1/therapists/me/work-photos/{photo_id}",
     # their own documents and photo
     "POST /api/v1/uploads/therapists/{therapist_id}",
     "POST /api/v1/uploads/therapists/{therapist_id}/documents",
@@ -192,6 +200,19 @@ def test_the_gated_set_is_not_empty_and_covers_every_working_router():
         "therapist", "points", "packages", "payments", "cart", "rate-change",
     ):
         assert needed in prefixes, needed
+
+
+def test_the_service_area_routes_are_blocked_for_a_pending_therapist():
+    # SCRUM-151: a base point decides which requests reach a therapist, so it is
+    # set only after approval; the place search is the same screen's helper.
+    new_routes = {
+        "GET /api/v1/places/search",
+        "GET /api/v1/places/in-range",
+        "GET /api/v1/therapists/me/service-area",
+        "PUT /api/v1/therapists/me/service-area",
+    }
+    assert new_routes <= {_id(r) for r in GATED}
+    assert not new_routes & ALLOWED_FOR_PENDING
 
 
 # --- blocked routes: 403, never 401 ------------------------------------------
