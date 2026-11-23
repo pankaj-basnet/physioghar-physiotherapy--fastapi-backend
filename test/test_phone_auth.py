@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import get_current_user, get_db
+from app import get_current_user, get_current_user_lenient, get_db
 from app.config import settings
 from app.exceptions import register_exception_handlers
 from app.routers import auth_router
@@ -47,6 +47,7 @@ class Harness:
 
     def act_as(self, user):
         self.app.dependency_overrides[get_current_user] = lambda: user
+        self.app.dependency_overrides[get_current_user_lenient] = lambda: user
 
     def post(self, path, json=None, headers=None):
         return self.client.post(f"{BASE}{path}", json=json, headers=headers)

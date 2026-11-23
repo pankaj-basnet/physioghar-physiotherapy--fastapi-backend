@@ -14,7 +14,7 @@ from prisma.errors import UniqueViolationError
 from app import (
     TokenResponse,
     delete_user_devices,
-    get_current_user,
+    get_current_user_lenient,
     get_db,
     hash_password,
     update_user,
@@ -82,7 +82,7 @@ def _rate_limited(refused: OtpRefusedError) -> RateLimitedError:
 @router.post("/send-otp", status_code=status.HTTP_202_ACCEPTED)
 async def send_verification_code(
     request: Request,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     phone = current_user.phoneE164
@@ -135,7 +135,7 @@ async def send_verification_code(
 @router.post("/verify-otp")
 async def verify_phone(
     data: PhoneCodeRequest,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     phone = current_user.phoneE164

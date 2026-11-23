@@ -95,6 +95,17 @@ async def health():
 
 NOW = datetime(2024, 6, 15, 10, 30, 0)
 
+# What a therapist signup must carry since SCRUM-136: a phone, a location (city)
+# and both documents. Merge into any therapist signup body that should succeed.
+THERAPIST_SIGNUP_REQUIRED = {
+    "phone": "9812345678",
+    "city": "Kathmandu",
+    "documents": [
+        {"documentType": "NMC license", "url": "/api/v1/uploads/applications/session-1/license.pdf"},
+        {"documentType": "Certification", "url": "/api/v1/uploads/applications/session-1/cert.pdf"},
+    ],
+}
+
 MOCK_PATIENT = SimpleNamespace(
     id="patient-1",
     name="Test Patient",
@@ -363,15 +374,21 @@ def patient_client(client):
 
 @pytest.fixture
 def therapist_client(client):
+    # Both: routes a not-yet-approved therapist may use depend on the lenient
+    # variant (SCRUM-136), the rest on get_current_user.
     _test_app.dependency_overrides[get_current_user] = lambda: MOCK_THERAPIST_USER
+    _test_app.dependency_overrides[get_current_user_lenient] = lambda: MOCK_THERAPIST_USER
     yield client
     _test_app.dependency_overrides.pop(get_current_user, None)
+    _test_app.dependency_overrides.pop(get_current_user_lenient, None)
 
 
 @pytest.fixture
 def admin_client(client):
     _test_app.dependency_overrides[get_current_user] = lambda: MOCK_ADMIN
+    _test_app.dependency_overrides[get_current_user_lenient] = lambda: MOCK_ADMIN
     _test_app.dependency_overrides[get_admin_user] = lambda: MOCK_ADMIN
     yield client
     _test_app.dependency_overrides.pop(get_current_user, None)
+    _test_app.dependency_overrides.pop(get_current_user_lenient, None)
     _test_app.dependency_overrides.pop(get_admin_user, None)

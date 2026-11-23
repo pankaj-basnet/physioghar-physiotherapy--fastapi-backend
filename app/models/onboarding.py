@@ -33,9 +33,26 @@ class ApplicationSectionFeedback(BaseModel):
     message: str
 
 
+class ApplicationDocumentStatus(BaseModel):
+    id: str
+    documentType: str
+    documentUrl: str | None = None
+    fileName: str | None = None
+    fileSize: int | None = None
+    status: str
+    note: str | None = None
+    uploadedAt: str | None = None
+
+
 class ApplicationStatusResponse(BaseModel):
     status: str
     feedback: list[ApplicationSectionFeedback] = []
+    verificationStatus: str = "PENDING"
+    documents: list[ApplicationDocumentStatus] = []
+    note: str | None = None
+    isComplete: bool = False
+    missing: list[str] = []
+    missingMessages: list[str] = []
 
     class Config:
         from_attributes = True

@@ -115,7 +115,11 @@ class TestSignup:
             json=_signup_body(
                 role="THERAPIST",
                 phone=MESSY,
-                documents=[{"documentType": "Practice license", "url": "/u/1"}],
+                city="Kathmandu",
+                documents=[
+                    {"documentType": "Practice license", "url": "/u/1"},
+                    {"documentType": "Certification", "url": "/u/2"},
+                ],
             ),
         )
 

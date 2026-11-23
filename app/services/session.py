@@ -117,6 +117,10 @@ ACTIVE_SLOT_STATUSES = ["SCHEDULED", "IN_PROGRESS"]
 #: Raised / returned when the patient already has a visit at that time.
 PATIENT_CONFLICT = "PATIENT_CONFLICT"
 PATIENT_CONFLICT_MESSAGE = "You already have a visit booked at this time — please choose another."
+# create_session refuses a therapist who is not verified (see therapist_access.py).
+THERAPIST_NOT_BOOKABLE = "This therapist is not available for booking."
+# Every UserStatus except APPROVED.
+UNBOOKABLE_STATUSES = ("PENDING", "REJECTED")
 
 
 async def _active_session_at(
@@ -245,9 +249,17 @@ async def create_session(db: Prisma, data: dict):
     # A missing or stale therapist ID is a bad foreign-key value and will make
     # Prisma reject the insert with a database-level error. Fail fast here so
     # clients get a clean validation error instead of a 500.
-    therapist = await db.therapist.find_unique(where={"id": therapist_id})
+    therapist = await db.therapist.find_unique(
+        where={"id": therapist_id}, include={"user": True}
+    )
     if therapist is None:
         raise ValueError("Invalid therapist selected")
+
+    # Only a verified therapist can be booked. The listings already hide the
+    # others, but a direct call with a pending or rejected therapist's id must
+    # not create a session either (SCRUM-136): they cannot accept or run it.
+    if getattr(getattr(therapist, "user", None), "status", None) in UNBOOKABLE_STATUSES:
+        raise ValueError(THERAPIST_NOT_BOOKABLE)
 
     # An INFO_ONLY therapist is a directory entry visited at their workplace,
     # with no slots to book. Enforced here rather than only in the UI, so a

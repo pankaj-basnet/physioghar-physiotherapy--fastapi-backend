@@ -14,7 +14,7 @@ from app.services.referrals import (
     resolve_referrer,
 )
 
-from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
+from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER, THERAPIST_SIGNUP_REQUIRED
 
 NOW = datetime.now(timezone.utc)
 
@@ -131,7 +131,9 @@ def test_one_link_format_for_everyone():
 def _verified(email):
     return SimpleNamespace(
         id="otp-1", email=email, code="123456", purpose="signup",
-        used=True, attempts=0, createdAt=NOW, expiresAt=NOW + timedelta(minutes=5),
+        used=True, attempts=0, createdAt=NOW,
+        # From now, not from import time: a full run outlasts five minutes.
+        expiresAt=datetime.now(timezone.utc) + timedelta(minutes=5),
     )
 
 
@@ -150,6 +152,7 @@ THERAPIST_SIGNUP = {
     "password": "Secret123!",
     "role": "THERAPIST",
     "specialty": "Physiotherapy",
+    **THERAPIST_SIGNUP_REQUIRED,
 }
 
 

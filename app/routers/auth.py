@@ -34,7 +34,6 @@ from app import (
     generate_referral_code,
     notify_referral_joined,
     generate_temp_password,
-    get_current_user,
     get_current_user_lenient,
     get_db,
     hash_password,
@@ -59,8 +58,25 @@ from app.services.otp import (
 )
 from app.services.phone import phone_columns, set_user_phone
 from app.services.payout_retention import prepare_user_deletion
+from app.services.therapist_access import NOT_APPROVED_MESSAGE
+from app.services.therapist_requirements import require_complete_signup
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
+
+
+def refuse_unapproved_login(user) -> None:
+    """Sign-in gate for therapists (SCRUM-136).
+
+    A PENDING therapist signs in and gets the restricted view (every working
+    route answers 403 until approval, see app/services/therapist_access.py).
+    Only a REJECTED one (which is also what an admin suspension stores) is
+    refused here, with the same message the restricted routes use.
+    """
+    if user.role == "THERAPIST" and user.status not in ("APPROVED", "PENDING"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=NOT_APPROVED_MESSAGE,
+        )
 
 
 async def _user_with_photo(db: Prisma, user) -> UserResponse:
@@ -168,16 +184,7 @@ async def login_with_otp(data: VerifyOtpRequest, db: Prisma = Depends(get_db)):
             detail="No account found with this email",
         )
 
-    if user.role == "THERAPIST" and user.status != "APPROVED":
-        detail = (
-            "Your application is under review. You will be able to log in once it is approved."
-            if user.status == "PENDING"
-            else "Your application was not approved. Please contact support."
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
+    refuse_unapproved_login(user)
 
     return await token_response(db, user)
 
@@ -222,6 +229,12 @@ async def signup(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid role",
         )
+
+    # Admins verify a therapist from what they give here, so the phone, the
+    # location and both documents are not optional. Checked before the OTP is
+    # consumed so the applicant can fix the form and retry with the same code.
+    if role_val == "THERAPIST":
+        require_complete_signup(payload)
 
     user_data = {
         "name": payload["name"],
@@ -336,16 +349,7 @@ async def login(data: LoginRequest, db: Prisma = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
-    if user.role == "THERAPIST" and user.status != "APPROVED":
-        detail = (
-            "Your application is under review. You will be able to log in once it is approved."
-            if user.status == "PENDING"
-            else "Your application was not approved. Please contact support."
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
+    refuse_unapproved_login(user)
     return await token_response(db, user)
 
 
@@ -360,7 +364,7 @@ async def me(
 @router.put("/me", response_model=UserResponse)
 async def update_my_profile(
     data: UserUpdate,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     fields = data.model_dump(exclude_none=True)
@@ -457,7 +461,7 @@ async def reset_password(data: ResetPasswordRequest, db: Prisma = Depends(get_db
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
 async def change_password(
     data: ChangePasswordRequest,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     # A Google-created account's stored password is a random secret the user
@@ -521,7 +525,7 @@ async def _email_taken(db: Prisma, email: str, *, except_user_id: str) -> bool:
 async def request_email_change(
     data: EmailChangeRequest,
     background_tasks: BackgroundTasks,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Step 1: mail a code to the NEW address. Nothing changes until step 2."""
@@ -558,7 +562,7 @@ async def request_email_change(
 async def confirm_email_change(
     data: EmailChangeConfirmRequest,
     background_tasks: BackgroundTasks,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Step 2: the code mailed to the new address proves it is theirs. Sessions
@@ -601,7 +605,7 @@ async def confirm_email_change(
 @router.post("/delete-account", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_account(
     data: DeleteAccountRequest,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     if data.password:
@@ -626,7 +630,7 @@ async def logout():
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 async def logout_all_devices(
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     await bump_token_version(db, current_user.id)
@@ -679,16 +683,7 @@ async def google_auth(
             joiner_user_id=user.id,
         )
 
-    if user.role == "THERAPIST" and user.status != "APPROVED":
-        detail = (
-            "Your application is under review. You will be able to log in once it is approved."
-            if user.status == "PENDING"
-            else "Your application was not approved. Please contact support."
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
+    refuse_unapproved_login(user)
 
     return await token_response(db, user)
 

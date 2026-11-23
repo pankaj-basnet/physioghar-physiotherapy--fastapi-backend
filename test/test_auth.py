@@ -16,7 +16,7 @@ from app.services.auth import create_access_token, hash_password
 from app.services.otp import claim_key, create_otp, verify_otp
 from app.services.phone import InvalidPhoneError, normalize_nepal_mobile
 
-from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER
+from .conftest import MOCK_PATIENT, MOCK_THERAPIST_USER, THERAPIST_SIGNUP_REQUIRED
 from .otp_fakes import FakeOtpTable, otp_row
 
 SIGNUP_DATA = {
@@ -352,6 +352,7 @@ class TestTherapistSignupApproval:
                 "password": "Secret123!",
                 "role": "THERAPIST",
                 "specialty": "Physiotherapy",
+                **THERAPIST_SIGNUP_REQUIRED,
             },
         )
 
@@ -384,6 +385,7 @@ class TestTherapistSignupApproval:
                 "email": "newtherapist@test.com",
                 "role": "THERAPIST",
                 "specialty": "Physiotherapy",
+                **THERAPIST_SIGNUP_REQUIRED,
             },
         )
 
@@ -442,22 +444,32 @@ class TestLoginTherapistApprovalGate:
         )
 
     @patch("app.routers.auth.authenticate_user")
-    def test_login_pending_therapist_blocked(self, mock_auth, client):
+    @patch("app.routers.auth.create_access_token", return_value="mock-token")
+    def test_login_pending_therapist_signs_in(self, mock_token, mock_auth, client):
+        # SCRUM-136: a pending therapist logs in and sees the restricted view;
+        # the API gates the working routes, not the sign-in.
         mock_auth.return_value = self._therapist("PENDING")
 
         response = client.post("/api/v1/auth/login", json=LOGIN_DATA)
 
-        assert response.status_code == 403
-        assert "under review" in response.json()["detail"]
+        assert response.status_code == 200
+        body = response.json()
+        assert body["access_token"] == "mock-token"
+        assert body["user"]["status"] == "PENDING"
+        assert body["user"]["role"] == "THERAPIST"
 
     @patch("app.routers.auth.authenticate_user")
-    def test_login_rejected_therapist_blocked(self, mock_auth, client):
+    @patch("app.routers.auth.create_access_token")
+    def test_login_rejected_therapist_blocked(self, mock_token, mock_auth, client):
         mock_auth.return_value = self._therapist("REJECTED")
 
         response = client.post("/api/v1/auth/login", json=LOGIN_DATA)
 
         assert response.status_code == 403
-        assert "not approved" in response.json()["detail"]
+        assert response.json()["detail"] == (
+            "Your application was not approved. Please contact support."
+        )
+        mock_token.assert_not_called()
 
     @patch("app.routers.auth.authenticate_user")
     @patch("app.routers.auth.create_access_token", return_value="mock-token")

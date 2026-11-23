@@ -18,6 +18,12 @@ def _build_verification_response(v):
         "severity": v.severity,
         "reportedBy": v.reportedBy,
         "phone": v.phone if v.phone else (v.therapist.user.phone if v.therapist and v.therapist.user else None),
+        # Where the therapist says they work, so a reviewer has the location next
+        # to the documents (SCRUM-136).
+        "city": (getattr(v.therapist, "city", None) if v.therapist else None)
+        or (getattr(v.therapist.user, "city", None) if v.therapist and v.therapist.user else None)
+        or None,
+        "address": getattr(v.therapist.user, "address", None) if v.therapist and v.therapist.user else None,
         "createdAt": v.createdAt,
         "updatedAt": v.updatedAt,
     }

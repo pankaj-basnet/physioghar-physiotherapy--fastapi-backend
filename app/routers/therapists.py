@@ -17,6 +17,7 @@ from app import (
     create_therapist,
     delete_therapist,
     get_current_user,
+    get_current_user_lenient,
     get_db,
     get_or_404,
     get_public_reviews,
@@ -141,7 +142,7 @@ async def list_therapists(
 
 @router.get("/me", response_model=TherapistSelfResponse)
 async def my_profile(
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     if current_user.role != Role.THERAPIST:
@@ -160,7 +161,7 @@ async def my_profile(
 
 @router.get("/me/profile", response_model=TherapistProfileResponse)
 async def my_full_profile(
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     if current_user.role != Role.THERAPIST:
@@ -174,7 +175,7 @@ async def my_full_profile(
 @router.put("/me/profile", response_model=TherapistProfileResponse)
 async def update_my_profile(
     data: TherapistProfileUpdate,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     import logging

@@ -10,11 +10,12 @@ from app import (
     get_therapist_user,
     update_therapist_application,
 )
+from app.services.therapist_application import ensure_application_complete
 
 router = APIRouter(prefix="/therapists", tags=["Therapists"])
 
 
-@router.get("/me/application-status")
+@router.get("/me/application-status", response_model=ApplicationStatusResponse)
 async def therapist_application_status(
     current_user=Depends(get_therapist_user),
     db: Prisma = Depends(get_db),
@@ -36,6 +37,9 @@ async def update_application(
     current_user=Depends(get_therapist_user),
     db: Prisma = Depends(get_db),
 ):
+    # The submit step: nothing reaches review without the phone, the location
+    # and both documents.
+    await ensure_application_complete(db, current_user.id, data)
     result = await update_therapist_application(db, current_user.id, data)
     if result.get("success"):
         from app.services.notification import log_admin_notification

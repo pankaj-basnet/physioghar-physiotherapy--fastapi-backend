@@ -6,7 +6,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Q
 from prisma import Prisma
 from prisma.enums import Role
 
-from app import get_current_user, get_db, get_optional_user, settings
+from app import (
+    get_current_user,
+    get_current_user_lenient,
+    get_db,
+    get_optional_user,
+    settings,
+)
 from app.database import db
 from app.services.photo_policy import HIDDEN_STATUSES, is_real_booking
 from app.services.prescriptions import (
@@ -227,7 +233,7 @@ async def upload_therapist_application(
 async def serve_application_file(
     session: str,
     filename: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     session = _validate_application_session(session)
@@ -337,7 +343,7 @@ async def serve_file(
 async def serve_therapist_file(
     therapist_id: str,
     filename: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
 ):
     therapist_id = _sanitize_id(therapist_id)
     file_path = (THERAPISTS_ROOT / therapist_id / filename).resolve()
@@ -357,7 +363,7 @@ async def serve_therapist_file(
 async def upload_therapist_file(
     therapist_id: str,
     files: list[UploadFile] = File(...),
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     therapist_id = _sanitize_id(therapist_id)
@@ -412,7 +418,7 @@ async def upload_therapist_documents(
     therapist_id: str,
     files: list[UploadFile] = File(...),
     documentType: str = Form("Additional document"),
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Upload verification documents for a therapist (own profile or admin).
@@ -469,7 +475,7 @@ async def upload_therapist_documents(
 async def upload_therapist_photo(
     therapist_id: str,
     file: UploadFile = File(...),
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Upload a profile photo for a therapist (own profile or admin).
@@ -523,7 +529,7 @@ async def upload_therapist_photo(
 @router.delete("/therapists/{therapist_id}/photo")
 async def delete_therapist_photo(
     therapist_id: str,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
     """Remove the profile photo for a therapist (own profile or admin).
