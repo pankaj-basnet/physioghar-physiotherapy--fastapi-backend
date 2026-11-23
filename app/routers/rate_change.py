@@ -6,7 +6,6 @@ from app import (
     RateChangeListResponse,
     RateChangeRequestCreate,
     RateChangeRequestResponse,
-    approve_rate_change,
     create_rate_change,
     get_current_user,
     get_db,
@@ -14,9 +13,10 @@ from app import (
     get_therapist_by_user,
     get_therapist_rate_changes,
     notify_rate_change_decided,
-    reject_rate_change,
 )
 from app.deps import get_admin_user
+from app.models.rate_change import RateChangeCurrentResponse, RateChangeDecision
+from app.services.rate_change import decide_rate_change, get_rate_change_current
 
 router = APIRouter(prefix="/rate-change", tags=["Rate change"])
 
@@ -30,7 +30,11 @@ async def _resolve_therapist(current_user, db: Prisma):
     return therapist
 
 
-@router.post("")
+@router.post(
+    "",
+    response_model=RateChangeRequestResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 async def request_rate_change(
     data: RateChangeRequestCreate,
     current_user=Depends(get_current_user),
@@ -40,7 +44,16 @@ async def request_rate_change(
     return await create_rate_change(db, therapist.id, data.model_dump())
 
 
-@router.get("")
+@router.get("/current", response_model=RateChangeCurrentResponse)
+async def current_rate_change(
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    therapist = await _resolve_therapist(current_user, db)
+    return await get_rate_change_current(db, therapist)
+
+
+@router.get("", response_model=RateChangeListResponse)
 async def list_rate_changes(
     skip: int = 0,
     limit: int = 20,
@@ -58,45 +71,47 @@ async def list_rate_changes(
     return RateChangeListResponse(items=items, total=len(items))
 
 
-@router.put("/{request_id}/approve")
+@router.put("/{request_id}/approve", response_model=RateChangeRequestResponse)
 async def approve_request(
     request_id: str,
     background_tasks: BackgroundTasks,
-    data: dict = {},
-    _=Depends(get_admin_user),
+    data: RateChangeDecision | None = None,
+    admin=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    result = await approve_rate_change(db, request_id, data.get("adminNotes", ""))
-    if not result.get("success"):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=result["error"])
+    notes = data.adminNotes if data else None
+    result = await decide_rate_change(
+        db, admin, request_id, approve=True, notes=notes
+    )
     background_tasks.add_task(
         notify_rate_change_decided,
         db,
         request_id,
         therapist_id=result["therapistId"],
         approved=True,
-        new_rate=result.get("newRate"),
+        new_rate=result["rateTo"],
     )
     return result
 
 
-@router.put("/{request_id}/reject")
+@router.put("/{request_id}/reject", response_model=RateChangeRequestResponse)
 async def reject_request(
     request_id: str,
     background_tasks: BackgroundTasks,
-    data: dict = {},
-    _=Depends(get_admin_user),
+    data: RateChangeDecision | None = None,
+    admin=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
-    result = await reject_rate_change(db, request_id, data.get("adminNotes", ""))
-    if not result.get("success"):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=result["error"])
+    notes = data.adminNotes if data else None
+    result = await decide_rate_change(
+        db, admin, request_id, approve=False, notes=notes
+    )
     background_tasks.add_task(
         notify_rate_change_decided,
         db,
         request_id,
         therapist_id=result["therapistId"],
         approved=False,
-        admin_notes=data.get("adminNotes", ""),
+        admin_notes=result["adminNotes"],
     )
     return result

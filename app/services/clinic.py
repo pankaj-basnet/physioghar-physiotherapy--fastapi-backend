@@ -1,5 +1,7 @@
 from prisma import Prisma
 
+PHOTOS = {"photos": {"order_by": {"sortOrder": "asc"}}}
+
 
 async def get_clinics(
     db: Prisma,
@@ -7,8 +9,16 @@ async def get_clinics(
     limit: int = 100,
     search: str | None = None,
     city: str | None = None,
+    include_hidden: bool = False,
+    review_status: str | None = None,
 ) -> tuple[list, int]:
     where: dict = {}
+    # Clinics waiting for review, rejected or paused are for their owner and
+    # admins only.
+    if not include_hidden:
+        where.update({"reviewStatus": "APPROVED", "isActive": True})
+    elif review_status:
+        where["reviewStatus"] = review_status
     if search:
         where["OR"] = [
             {"name": {"contains": search, "mode": "insensitive"}},
@@ -18,13 +28,15 @@ async def get_clinics(
     if city:
         where["city"] = {"contains": city, "mode": "insensitive"}
 
-    clinics = await db.clinic.find_many(where=where, skip=skip, take=limit, order={"createdAt": "desc"})
+    clinics = await db.clinic.find_many(
+        where=where, skip=skip, take=limit, order={"createdAt": "desc"}, include=PHOTOS
+    )
     total = await db.clinic.count(where=where)
     return clinics, total
 
 
 async def get_clinic(db: Prisma, clinic_id: str):
-    return await db.clinic.find_unique(where={"id": clinic_id})
+    return await db.clinic.find_unique(where={"id": clinic_id}, include=PHOTOS)
 
 
 async def create_clinic(

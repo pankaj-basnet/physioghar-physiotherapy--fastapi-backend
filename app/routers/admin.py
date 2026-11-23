@@ -156,6 +156,7 @@ from app.services.refund import (
     update_refund,
 )
 from app.services.activity_log import log_admin_activity, get_activity_logs
+from app.services.rate_change import price_change_metadata
 from app.services.session import (
     INVALID_SLOT,
     PATIENT_CONFLICT,
@@ -303,10 +304,11 @@ async def update_therapist_admin(
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
+    payload = data.model_dump(exclude_none=True)
+    current, _user = await resolve_therapist_user(db, therapist_id)
+    price_change = price_change_metadata(current, payload.get("price")) if current else {}
     try:
-        result = await update_admin_therapist(
-            db, therapist_id, data.model_dump(exclude_none=True)
-        )
+        result = await update_admin_therapist(db, therapist_id, payload)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
@@ -315,7 +317,7 @@ async def update_therapist_admin(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     await log_admin_activity(
         db, _.id, "UPDATE_THERAPIST", "Therapist", therapist_id,
-        {"name": result.get("name")},
+        {"name": result.get("name"), **price_change},
     )
     return result
 
