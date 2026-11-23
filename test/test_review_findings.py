@@ -89,7 +89,7 @@ class TestStatusPermissions:
         ):
             response = therapist_client.post("/api/v1/sessions/session-1/start")
         assert response.status_code == 400
-        assert "later day" in response.json()["detail"]
+        assert "scheduled time" in response.json()["detail"]
         mock_db.session.update_many.assert_not_awaited()
 
     def test_moving_a_visit_goes_through_reschedule(self, patient_client, mock_db):
