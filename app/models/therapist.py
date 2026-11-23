@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from app.media import first_photo_url, thumb_url
 from app.models.auth import validate_dob_value
@@ -29,6 +29,12 @@ class _CoverageChecks(BaseModel):
         if value is not None and not NEPAL_LNG[0] <= value <= NEPAL_LNG[1]:
             raise ValueError("The service location must be in Nepal")
         return value
+
+    @model_validator(mode="after")
+    def _point_is_whole(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be sent together")
+        return self
 
 
 class TherapistCreate(BaseModel):
@@ -96,6 +102,7 @@ class TherapistProfileResponse(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     serviceRadiusKm: int | None = None
+    baseLocationLabel: str | None = None
 
     class Config:
         from_attributes = True
@@ -175,15 +182,16 @@ class TherapistResponse(BaseModel):
     listingType: str = "BOOKABLE"
     clinic: ClinicBrief | None = None
 
-    # Home-visit coverage, for the map. Null until geocoded.
-    latitude: float | None = None
-    longitude: float | None = None
+    # Home-visit coverage: the area's name and how far they travel. The exact
+    # base point is private (see TherapistSelfResponse); a patient sees the area.
     serviceRadiusKm: int | None = None
+    baseLocationLabel: str | None = None
 
     # Only filled when the list was asked for with the patient's point
-    # (`lat`/`lng`): how far the therapist is, and whether that is inside their
-    # service radius. Null when either side has no coordinates. Informational:
-    # the booking itself is checked server-side.
+    # (`lat`/`lng`): how far the therapist is (to the nearest 0.5 km, so the
+    # base point cannot be worked out), and whether the booking rule covers the
+    # patient. Null when it could not be judged. Informational: the booking
+    # itself is checked server-side.
     distanceKm: float | None = None
     covers: bool | None = None
 
@@ -217,6 +225,8 @@ class TherapistSelfResponse(TherapistResponse):
 
     email: str | None = None
     dob: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 class TherapistListResponse(BaseModel):

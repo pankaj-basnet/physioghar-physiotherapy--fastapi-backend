@@ -12,6 +12,7 @@ from app.services.review import get_review_page, review_item
 from app.services.review_rules import display_name
 from app.services.session_completion import completion_fields
 from app.services.referrals import ensure_referral_code, referral_link
+from app.services.therapist_service_area import moves_base_point
 
 
 async def get_therapists(
@@ -127,6 +128,7 @@ async def get_therapist_profile(db: Prisma, user_id: str):
         "latitude": therapist.latitude,
         "longitude": therapist.longitude,
         "serviceRadiusKm": therapist.serviceRadiusKm,
+        "baseLocationLabel": getattr(therapist, "baseLocationLabel", None),
     }
 
 
@@ -160,6 +162,8 @@ async def update_therapist_profile(db: Prisma, user_id: str, data: dict):
 
     existing = await db.therapist.find_unique(where={"userId": user_id})
     if existing:
+        if moves_base_point(existing, therapist_fields):
+            therapist_fields["baseLocationLabel"] = None
         if therapist_fields:
             await db.therapist.update(where={"userId": user_id}, data=therapist_fields)
     else:

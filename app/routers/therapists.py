@@ -36,7 +36,9 @@ from app import (
 
 from app.models.therapist import TherapistSelfResponse
 from app.models.visit_location import in_nepal
+from app.services.coverage import round_public_km
 from app.services.platform_fee import add_patient_prices
+from app.services.therapist_service_area import moves_base_point
 from app.services.service_area_check import coverage_decision, linked_area_names
 
 router = APIRouter(prefix="/therapists", tags=["Therapists"])
@@ -136,7 +138,7 @@ async def list_therapists(
                 linked_areas=links.get(row.id, []),
             )
             item.covers = covers
-            item.distanceKm = round(distance, 1) if distance is not None else None
+            item.distanceKm = round_public_km(distance)
     return TherapistListResponse(therapists=items, total=total)
 
 
@@ -330,6 +332,10 @@ async def update_therapist_profile(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
 
     payload = data.model_dump(exclude_none=True)
+    # The label names the old point; a moved point has no name until the
+    # therapist saves their service area again.
+    if moves_base_point(therapist, payload):
+        payload["baseLocationLabel"] = None
 
     # Listing type and clinic decide whether someone can be booked at all, so
     # they stay with admins. A therapist setting their own would let them opt
