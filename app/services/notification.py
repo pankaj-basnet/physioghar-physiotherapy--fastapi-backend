@@ -11,6 +11,7 @@ ACTION_MAP = {
     "payout": ("Review payout", "/admin/payout-requests", "payout"),
     "refund": ("View refunds", "/admin/refunds", "refund"),
     "leave": ("View leaves", "/admin/leave", "leave"),
+    "rate": ("Review rate request", "/admin/rate-requests", "rate"),
     "verification": ("Review application", "/admin/verification", "verification"),
     "therapist": ("Review therapist", "/admin/therapists", "therapist"),
     "system": (None, None, None),

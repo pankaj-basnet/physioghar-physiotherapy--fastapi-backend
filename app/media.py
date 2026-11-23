@@ -104,6 +104,10 @@ def process_profile_photo(content: bytes) -> tuple[bytes, bytes]:
 
 _PHOTO_NAME = re.compile(r"^photo-(?P<token>[0-9a-f]+)\.(?P<ext>[A-Za-z0-9]+)$")
 _THUMB_NAME = re.compile(r"^thumb-(?P<token>[0-9a-f]+)\.jpg$")
+# A therapist's work photos live in the same folder under their own prefix, so
+# they are never mistaken for (or deleted with) the profile photo.
+_WORK_NAME = re.compile(r"^work-(?P<token>[0-9a-f]+)\.jpg$")
+_WORK_THUMB_NAME = re.compile(r"^work-thumb-(?P<token>[0-9a-f]+)\.jpg$")
 
 
 def _split(url: str) -> tuple[str, str]:
@@ -159,6 +163,20 @@ def thumb_token(filename: str) -> str | None:
     return match.group("token") if match else None
 
 
+def work_photo_token(url: str) -> str | None:
+    """The id shared by a work photo and its thumbnail, or None."""
+    match = _WORK_NAME.match(_split(url)[1])
+    return match.group("token") if match else None
+
+
+def work_thumb_url(url: str) -> str | None:
+    token = work_photo_token(url)
+    if token is None:
+        return None
+    directory, _ = _split(url)
+    return f"{directory}/work-thumb-{token}.jpg"
+
+
 def is_immutable_photo_file(filename: str) -> bool:
     """Photo and thumbnail files never change once written.
 
@@ -166,4 +184,19 @@ def is_immutable_photo_file(filename: str) -> bool:
     given URL always means the same bytes. That is what makes it safe to tell
     clients to cache them for a year.
     """
-    return bool(_PHOTO_NAME.match(filename) or _THUMB_NAME.match(filename))
+    return bool(
+        _PHOTO_NAME.match(filename)
+        or _THUMB_NAME.match(filename)
+        or _WORK_NAME.match(filename)
+        or _WORK_THUMB_NAME.match(filename)
+    )
+
+
+def is_public_therapist_file(filename: str) -> bool:
+    """Files in a therapist's folder that any signed-in user may read.
+
+    The profile photo, the work photos and their thumbnails. Everything else in
+    the folder is a verification document (licence, citizenship ID,
+    certificates).
+    """
+    return is_immutable_photo_file(filename)

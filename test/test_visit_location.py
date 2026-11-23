@@ -89,6 +89,8 @@ class TestBookingStoresIt:
         assert data["landmark"] == "Blue gate"
 
     def test_a_clinic_visit_drops_it(self, patient_client, mock_db):
+        # A clinic booking needs a therapist whose work mode offers the clinic.
+        mock_db.therapist.find_unique.return_value.workMode = "BOTH"
         mock_db.session.count.return_value = 0
         mock_db.session.create.return_value = MOCK_SESSION
 

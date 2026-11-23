@@ -38,18 +38,25 @@ MESSAGES = {
 
 REJECTED_DOCUMENT_STATUS = "Rejected"
 
+# The document types that are the certification: an exact match, because a
+# substring match let an "Experience Certificate" stand in for the degree.
+CERTIFICATION_TYPES = frozenset(
+    {"certification", "certificate", "degree certificate", "educational certificate"}
+)
+
 
 def document_kind(document_type: str | None) -> str | None:
     """Which required document a stored ``documentType`` is, or None.
 
-    The clients send ``NMC license`` and ``Certification``; the match is loose
-    (case, spelling licence/license) so a hand-entered admin type such as
-    ``Practice license`` still counts as the licence.
+    The clients send ``NMC license`` and ``Certification``. The certification is
+    matched exactly (case and spacing aside, see ``CERTIFICATION_TYPES``); the
+    licence loosely (spelling licence/license) so a hand-entered admin type such
+    as ``Practice license`` still counts as the licence.
     """
-    text = (document_type or "").strip().lower()
+    text = " ".join((document_type or "").lower().split())
     if not text:
         return None
-    if "certif" in text:
+    if text in CERTIFICATION_TYPES:
         return CERTIFICATION
     if "nmc" in text or "licen" in text:
         return NMC_LICENSE

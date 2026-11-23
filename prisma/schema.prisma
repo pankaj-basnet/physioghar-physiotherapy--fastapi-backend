@@ -221,12 +221,15 @@ model Therapist {
   /// Workplace. Hours, services, address and phone all resolve through the
   /// clinic rather than being duplicated onto the therapist.
   clinicId   String?
-  clinic     Clinic?  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  clinic     Clinic?  @relation("ClinicWorkplace", fields: [clinicId], references: [id], onDelete: SetNull)
 
   /// Home-visit coverage. Null until geocoded.
   latitude        Float?
   longitude       Float?
   serviceRadiusKm Int?
+  /// Area name the therapist picked for the base point ("Pulchowk, Lalitpur"):
+  /// what patients see instead of the point itself.
+  baseLocationLabel String?
 
   sessionsOverride       Int?
   reviewsOverride        Int?
@@ -254,6 +257,23 @@ model Therapist {
   verifications Verification[]
   applicationFeedbacks TherapistApplicationFeedback[]
 
+  /// Where the therapist sees patients. Home visits stay the default.
+  workMode     WorkMode @default(HOME_VISIT)
+  ownedClinics Clinic[] @relation("ClinicOwner")
+
+  /// Shown under the name on the public profile. At most 80 characters.
+  headline    String?
+  /// What the therapist practises, in the order they chose. `specialty` is
+  /// always the first of these (the package and listing filters match on it).
+  specialties String[] @default([])
+  /// Language codes: ne, en, hi.
+  languages   String[] @default([])
+  /// When the therapist confirmed they will not publish patients' faces in work
+  /// photos without consent.
+  workPhotoConsentAt DateTime?
+  certifications TherapistCertification[]
+  workPhotos     TherapistWorkPhoto[]
+
   @@index([city])
   @@index([specialty])
   @@index([city, specialty])
@@ -274,12 +294,20 @@ model Verification {
   severity     String?
   reportedBy   String?
   phone        String?
+  /// Which required document this is: NMC_LICENSE, CITIZENSHIP_ID,
+  /// EDUCATION_CERT or EXPERIENCE_CERT. Null on rows that predate the slots
+  /// (the code derives it from `documentType`).
+  slot         String?
+  /// Set when a newer document of the same slot took over. The file is kept
+  /// for 30 days, then deleted.
+  supersededAt DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   @@index([therapistId])
   @@index([status])
   @@index([therapistId, status])
+  @@index([therapistId, slot])
 }
 
 model Product {
@@ -841,7 +869,16 @@ model RateChangeRequest {
   adminNotes  String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  /// MORE_EXPERIENCE | NEW_CERTIFICATION | HIGH_DEMAND | OTHER; null on requests filed with free text only.
+  reasonCode  String?
+  details     String?
+  decidedAt   DateTime?
+  decidedBy   String?
 
+  // One open request per therapist is a partial unique index Prisma cannot
+  // express: `RateChangeRequest_one_pending_key` in
+  // `migrations/20261123100000_rate_change_request_reason_and_decision`.
+  // `prisma migrate dev` will offer to drop it -- decline.
   @@index([therapistId])
   @@index([status])
   @@index([therapistId, status])
@@ -1056,10 +1093,25 @@ model Clinic {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  therapists Therapist[]
+  therapists Therapist[] @relation("ClinicWorkplace")
   sessions   Session[]
 
+  /// Set when a therapist created the clinic themselves; null for the
+  /// admin-managed, shared ones.
+  ownerTherapistId String?
+  owner            Therapist? @relation("ClinicOwner", fields: [ownerTherapistId], references: [id], onDelete: SetNull)
+  /// Fixed keys, validated by the API (see app/services/clinic_owner.py).
+  facilities       String[]   @default([])
+  /// "Open for bookings". Needs at least two photos.
+  isActive         Boolean    @default(true)
+  /// Clinics a therapist created stay PENDING until an admin approves them.
+  reviewStatus     ClinicReviewStatus @default(APPROVED)
+  reviewNote       String?
+  photos           ClinicPhoto[]
+
   @@index([city])
+  @@index([ownerTherapistId])
+  @@index([reviewStatus])
 }
 
 model Package {
@@ -1380,4 +1432,63 @@ model PatientConsent {
   @@index([userId, formVersionId])
   @@index([formVersionId])
   @@index([familyMemberId])
+}
+
+enum WorkMode {
+  HOME_VISIT
+  CLINIC
+  BOTH
+}
+
+enum ClinicReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model ClinicPhoto {
+  id        String   @id @default(cuid())
+  clinicId  String
+  clinic    Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  /// ENTRANCE, ROOM, WAITING_AREA or OTHER.
+  caption   String   @default("OTHER")
+  url       String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([clinicId])
+}
+
+/// A course or certificate the therapist lists on their profile (SCRUM-150).
+model TherapistCertification {
+  id          String    @id @default(cuid())
+  therapistId String
+  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  title       String
+  issuer      String
+  year        Int?
+  fileUrl     String?
+  fileName    String?
+  fileSize    Int?
+  showOnPublicProfile Boolean @default(true)
+  /// Same vocabulary as Verification.status. Patients see a tick only on Verified.
+  status      String    @default("Pending review")
+  note        String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([therapistId])
+}
+
+/// A photo of the therapist's setup or work, live as soon as it is uploaded.
+model TherapistWorkPhoto {
+  id          String    @id @default(cuid())
+  therapistId String
+  therapist   Therapist @relation(fields: [therapistId], references: [id], onDelete: Cascade)
+  /// /api/v1/uploads/therapists/{id}/work-<token>.jpg; the thumbnail is work-thumb-<token>.jpg.
+  url         String
+  position    Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  @@index([therapistId])
 }

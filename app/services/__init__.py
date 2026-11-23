@@ -284,9 +284,8 @@ from app.services.therapist_application import (
     update_therapist_application,
 )
 from app.services.rate_change import (
-    approve_rate_change,
     create_rate_change,
+    decide_rate_change,
     get_rate_changes_for_admin,
     get_therapist_rate_changes,
-    reject_rate_change,
 )

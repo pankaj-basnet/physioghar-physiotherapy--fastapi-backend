@@ -372,12 +372,15 @@ class TestServing:
         assert "max-age=31536000" in cache and "immutable" in cache
         assert "private" in cache, "behind a login, so no shared cache"
 
-    def test_a_document_is_not_cached_that_way(self, patient_client, therapist_dir):
+    def test_a_document_is_not_cached_that_way(self, therapist_client, mock_db, therapist_dir):
         folder = therapist_dir / "therapist-1"
         folder.mkdir()
         (folder / "licence.pdf").write_bytes(b"%PDF-1.4")
+        mock_db.therapist.find_unique.return_value = SimpleNamespace(
+            id="therapist-1", userId="therapist-user-1"
+        )
 
-        res = patient_client.get("/api/v1/uploads/therapists/therapist-1/licence.pdf")
+        res = therapist_client.get("/api/v1/uploads/therapists/therapist-1/licence.pdf")
 
         assert res.status_code == 200
         assert "immutable" not in res.headers.get("cache-control", "")

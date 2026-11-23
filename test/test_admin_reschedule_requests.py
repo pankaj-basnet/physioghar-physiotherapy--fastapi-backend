@@ -340,6 +340,7 @@ class TestNavBadge:
             "pendingRefunds": 2,
             "pendingVerifications": 3,
             "pendingRescheduleRequests": 4,
+            "pendingRateChanges": 0,
         }
         where = mock_db.session.count.await_args.kwargs["where"]
         assert where == {"status": {"in": ["RESCHEDULE_REQUESTED", "DECLINE_REQUESTED"]}}

@@ -35,8 +35,13 @@ from app import (
 )
 
 from app.models.therapist import TherapistSelfResponse
+from app.services import portfolio
 from app.models.visit_location import in_nepal
+from app.services.coverage import round_public_km
 from app.services.platform_fee import add_patient_prices
+from app.services.rate_change import guard_direct_price_write, price_change_metadata
+from app.services.activity_log import log_admin_activity
+from app.services.therapist_service_area import moves_base_point
 from app.services.service_area_check import coverage_decision, linked_area_names
 
 router = APIRouter(prefix="/therapists", tags=["Therapists"])
@@ -136,7 +141,7 @@ async def list_therapists(
                 linked_areas=links.get(row.id, []),
             )
             item.covers = covers
-            item.distanceKm = round(distance, 1) if distance is not None else None
+            item.distanceKm = round_public_km(distance)
     return TherapistListResponse(therapists=items, total=total)
 
 
@@ -178,28 +183,19 @@ async def update_my_profile(
     current_user=Depends(get_current_user_lenient),
     db: Prisma = Depends(get_db),
 ):
-    import logging
-    logger = logging.getLogger(__name__)
-    
     if current_user.role != Role.THERAPIST:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-    
-    try:
-        logger.warning(f"Updating therapist profile for user {current_user.id}, data: {data.model_dump(exclude_none=True)}")
-        profile = await update_therapist_profile_svc(
-            db, current_user.id, data.model_dump(exclude_none=True)
-        )
-        logger.warning(f"Profile after update: {profile}")
-        if not profile:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-        return TherapistProfileResponse(**profile)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error updating therapist profile for user {current_user.id}: {type(e).__name__}: {e}")
-        import traceback
-        logger.error(traceback.format_exc())
-        raise
+    await guard_direct_price_write(
+        current_user,
+        await get_therapist_by_user(db, current_user.id),
+        data.price,
+    )
+    profile = await update_therapist_profile_svc(
+        db, current_user.id, data.model_dump(exclude_none=True)
+    )
+    if not profile:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return TherapistProfileResponse(**profile)
 
 
 @router.get("/{therapist_id}/slots", response_model=SlotRangeResponse)
@@ -270,7 +266,7 @@ async def get_therapist_by_id(
     await _require_visible(db, therapist, requester)
     response = TherapistResponse.model_validate(therapist)
     await add_patient_prices(db, [response])
-    return response
+    return response.model_copy(update=await portfolio.public_extras(db, therapist))
 
 
 @router.get("/{therapist_id}/reviews", response_model=ReviewPage)
@@ -330,6 +326,10 @@ async def update_therapist_profile(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
 
     payload = data.model_dump(exclude_none=True)
+    # The label names the old point; a moved point has no name until the
+    # therapist saves their service area again.
+    if moves_base_point(therapist, payload):
+        payload["baseLocationLabel"] = None
 
     # Listing type and clinic decide whether someone can be booked at all, so
     # they stay with admins. A therapist setting their own would let them opt
@@ -349,7 +349,17 @@ async def update_therapist_profile(
             detail="listingType must be BOOKABLE or INFO_ONLY",
         )
 
+    await guard_direct_price_write(current_user, therapist, payload.get("price"))
+    price_change = (
+        price_change_metadata(therapist, payload.get("price")) if is_admin else {}
+    )
+
     updated = await update_therapist(db, therapist_id, payload)
+    if price_change:
+        await log_admin_activity(
+            db, current_user.id, "UPDATE_THERAPIST", "Therapist", therapist_id,
+            {"name": updated.name, **price_change},
+        )
     return TherapistResponse.model_validate(updated)
 
 
