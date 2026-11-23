@@ -7,6 +7,9 @@ from prisma import Prisma
 from prisma.enums import Role
 
 from app import (
+    PatientAddressCreate,
+    PatientAddressResponse,
+    PatientAddressUpdate,
     FamilyMemberCreate,
     FamilyMemberUpdate,
     OnboardingCompleteRequest,
@@ -15,6 +18,10 @@ from app import (
     PatientProfileResponse,
     PatientProfileUpdate,
     ReferralResponse,
+    create_patient_address,
+    delete_patient_address,
+    update_patient_address,
+    get_patient_addresses,
     complete_onboarding,
     get_current_user,
     get_db,
@@ -313,4 +320,66 @@ async def delete_family_member(
         raise HTTPException(status_code=404, detail="Family member not found")
 
     await db.familymember.delete(where={"id": member_id})
+    return {"success": True}
+
+
+@router.get("/me/addresses", response_model=list[PatientAddressResponse])
+async def list_my_addresses(
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    addresses = await get_patient_addresses(db, current_user.id)
+    if addresses is None:
+        raise HTTPException(status_code=404, detail="Patient profile not found")
+    return addresses
+
+
+@router.post(
+    "/me/addresses",
+    response_model=PatientAddressResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_my_address(
+    data: PatientAddressCreate,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    address = await create_patient_address(
+        db, current_user.id, data.model_dump(exclude_unset=True)
+    )
+    if address is None:
+        raise HTTPException(status_code=404, detail="Patient profile not found")
+    return address
+
+
+@router.put(
+    "/me/addresses/{address_id}",
+    response_model=PatientAddressResponse,
+)
+async def edit_my_address(
+    address_id: str,
+    data: PatientAddressUpdate,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    address = await update_patient_address(
+        db,
+        current_user.id,
+        address_id,
+        data.model_dump(exclude_unset=True, exclude_none=True),
+    )
+    if address is None:
+        raise HTTPException(status_code=404, detail="Address not found")
+    return address
+
+
+@router.delete("/me/addresses/{address_id}")
+async def remove_my_address(
+    address_id: str,
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    deleted = await delete_patient_address(db, current_user.id, address_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Address not found")
     return {"success": True}

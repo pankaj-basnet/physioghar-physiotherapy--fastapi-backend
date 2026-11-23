@@ -151,6 +151,10 @@ from app.services.patient import (
     get_patient_profile,
     get_patient_referral,
     upsert_patient_profile,
+    get_patient_addresses,
+    create_patient_address,
+    update_patient_address,
+    delete_patient_address,
 )
 from app.services.review import (
     attach_review_state,
