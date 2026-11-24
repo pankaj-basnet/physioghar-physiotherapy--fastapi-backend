@@ -61,10 +61,12 @@ from app.services.payments import COMPLETED as PAYMENT_COMPLETED
 from app.services.payments import PENDING as PAYMENT_PENDING
 from app.services.payments import events as payment_events
 from app.services.payments.booking import promote_hold_after_payment
+from app.services.payments.gateway import GatewayUnsupported
 from app.services.payments.money import gateway_total, quantize, to_decimal
 from app.services.payments.reconciliation import reconcile
 from app.services.payments.service import (
     find_attempt_by_reference,
+    lookup_with_provider,
     process_verification,
     resolve_callback_payment,
     start_attempt,
@@ -337,29 +339,41 @@ async def process_booking_payment(
             ),
         )
 
-    payment = await create_payment(
-        db,
-        {
-            "userId": current_user.id,
-            "amount": amount,
-            "method": method.upper(),
-            "sessionId": session["id"],
-            "currency": "NPR",
-            "platformFee": platform_fee,
-            "paymentType": data.paymentType,
-            # Card details and client-claimed references are not taken from
-            # the browser any more: a gateway sets transactionRef itself.
-            "transactionRef": "ZERO-AMOUNT" if amount == 0 else None,
-            "walletMobile": data.walletMobile,
-            "billingCountry": data.billingCountry,
-            "provider": gateway.name if is_gateway else "manual",
-            "idempotencyKey": idempotency_key,
-            # Gateway payments are PENDING until the provider confirms them.
-            # Cash is PENDING too: it is collected at the visit, and becomes
-            # COMPLETED when the visit is marked complete.
-            "status": PAYMENT_COMPLETED if amount == 0 else PAYMENT_PENDING,
-        },
-    )
+    payment_data = {
+        "userId": current_user.id,
+        "amount": amount,
+        "method": method.upper(),
+        "sessionId": session["id"],
+        "currency": "NPR",
+        "platformFee": platform_fee,
+        "paymentType": data.paymentType,
+        # Card details and client-claimed references are not taken from
+        # the browser any more: a gateway sets transactionRef itself.
+        "transactionRef": "ZERO-AMOUNT" if amount == 0 else None,
+        "walletMobile": data.walletMobile,
+        "billingCountry": data.billingCountry,
+        "provider": gateway.name if is_gateway else "manual",
+        "idempotencyKey": idempotency_key,
+        # Gateway payments are PENDING until the provider confirms them.
+        # Cash is PENDING too: it is collected at the visit, and becomes
+        # COMPLETED when the visit is marked complete.
+        "status": PAYMENT_COMPLETED if amount == 0 else PAYMENT_PENDING,
+    }
+    try:
+        payment = await create_payment(db, payment_data)
+    except Exception as exc:
+        if type(exc).__name__ != "UniqueViolationError" or not idempotency_key:
+            raise
+        # Two first requests with the same key both looked up "no payment";
+        # the unique index decided the winner. Do not leave our duplicate
+        # session behind, and hand back exactly what the winner created.
+        previous = await db.payment.find_first(
+            where={"userId": current_user.id, "idempotencyKey": idempotency_key}
+        )
+        if previous is None:
+            raise
+        await _cancel_booking(db, session["id"])
+        return await _replay_idempotent_booking(db, previous, current_user)
 
     if is_cash(method) and amount > 0:
         from app.services.notification import log_admin_notification
@@ -511,8 +525,23 @@ async def confirm_payment(
         )
 
     try:
-        verification = await verify_with_provider(db, payment, gateway, data.params, attempt)
-    except (GatewayConfigError, GatewayError) as exc:
+        if ref:
+            verification = await verify_with_provider(db, payment, gateway, data.params, attempt)
+        else:
+            # No callback parameters: the app is recovering an interrupted
+            # checkout and has no signed blob to forward. Ask the provider
+            # server-to-server using the attempt we issued; treating empty
+            # params as a callback would fail eSewa payments that succeeded.
+            verification = await lookup_with_provider(db, payment, gateway, attempt)
+            if verification.status != PAYMENT_COMPLETED:
+                # A refresh is not a callback. "NOT_FOUND"/"PENDING" can be a
+                # wallet still settling; it must not cancel the hold. Let
+                # reconciliation ask again with an explicit verdict.
+                return PaymentConfirmResponse(
+                    payment=PaymentResponse.model_validate(payment),
+                    result=PAYMENT_PENDING,
+                )
+    except (GatewayConfigError, GatewayError, GatewayUnsupported) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Payment gateway error: {exc}",

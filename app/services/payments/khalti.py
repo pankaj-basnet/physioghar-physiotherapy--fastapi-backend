@@ -32,14 +32,30 @@ _REFUND_URLS = {
     "live": "https://khalti.com/api/merchant-transaction/{txn}/refund/",
 }
 
-# Khalti lookup treats exactly these as conclusive failures.
-_FAILED_STATUSES = {"Canceled", "Cancelled", "Expired", "Failed", "User canceled"}
+# Khalti lookup treats exactly these as conclusive failures. A refund (full
+# or partial) is not a success either: the money is not available to book a
+# visit, so it ends the checkout rather than promoting a hold.
+_FAILED_STATUSES = {
+    "Canceled", "Cancelled", "Expired", "Failed", "User canceled",
+    "Refunded", "Partially Refunded",
+}
 
 _TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 
 
 def _base_url(env: str) -> str:
     return _BASE_URLS.get(env, _BASE_URLS["test"])
+
+
+def _json_body(resp, context: str) -> dict:
+    """A 200 from Khalti can still carry an HTML error page or a JSON array."""
+    try:
+        body = resp.json()
+    except ValueError:
+        raise GatewayError(f"Khalti {context} returned unreadable JSON")
+    if not isinstance(body, dict):
+        raise GatewayError(f"Khalti {context} returned an unexpected response")
+    return body
 
 
 def _error_detail(resp) -> str:
@@ -114,7 +130,7 @@ class KhaltiGateway(PaymentGateway):
                 f"Khalti initiate failed ({resp.status_code}): {_error_detail(resp)}"
             )
 
-        data = resp.json()
+        data = _json_body(resp, "initiate")
         pidx = data.get("pidx")
         if not pidx:
             raise GatewayError("Khalti initiate returned no pidx")
@@ -177,37 +193,43 @@ class KhaltiGateway(PaymentGateway):
                 f"Khalti lookup failed ({resp.status_code}): {_error_detail(resp)}"
             )
 
-        data = resp.json()
+        data = _json_body(resp, "lookup")
         status = data.get("status", "")
 
+        # The lookup is bound to a pidx we requested; if Khalti also names the
+        # order, it must be ours. A mismatched order id is never spent on this
+        # payment, even when the amount happens to agree.
+        order_id = data.get("purchase_order_id")
+        if order_id is not None and str(order_id) != f"pymt-{payment.id}":
+            return GatewayVerification(FAILED, detail="Khalti order id does not match this payment")
+
         if status == "Completed":
-            # Bind the settled amount to this payment (Khalti reports paisa).
-            # Without this check a small completed payment could be replayed to
-            # confirm a much larger one.
+            # Only "Completed" means the money arrived. Bind the settled amount
+            # to this payment (Khalti reports paisa). Exact paisa equality:
+            # int(Decimal(...)) used to silently truncate a fractional amount
+            # and accept it as the whole-rupee charge.
             total_amount = data.get("total_amount")
             if total_amount is None:
                 return GatewayVerification(
                     FAILED, detail="Khalti did not return a settled amount"
                 )
             try:
-                paid_paisa = int(Decimal(str(total_amount)))
+                paid = Decimal(str(total_amount))
+                expected = Decimal(to_minor_units(payment.amount, "NPR"))
             except Exception:
                 return GatewayVerification(FAILED, detail="Khalti returned an invalid amount")
-            expected_paisa = to_minor_units(payment.amount, "NPR")
-            if paid_paisa != expected_paisa:
+            if paid != expected:
                 return GatewayVerification(
                     FAILED, detail="Khalti amount does not match the payment amount"
                 )
             return GatewayVerification(
                 COMPLETED,
                 ref=data.get("transaction_id") or None,
-                amount=Decimal(paid_paisa) / 100,
+                amount=paid / 100,
+                detail=f"Khalti status: {status}",
             )
         if status in _FAILED_STATUSES:
             return GatewayVerification(CANCELLED, detail=f"Khalti status: {status}")
-        if status == "Refunded" or status == "Partially Refunded":
-            return GatewayVerification(COMPLETED, ref=data.get("transaction_id") or None,
-                                       detail=f"Khalti status: {status}")
         return GatewayVerification(PENDING, detail=f"Khalti status: {status}")
 
     async def refund(

@@ -504,6 +504,12 @@ class TestConfirmPromotesTheHold:
         ]
         assert refund_flags, "somebody paid for a slot they did not get"
 
+        refund_cases = [
+            c for c in mock_db.refund.create.call_args_list
+            if c.kwargs.get("data", {}).get("paymentId") == "pymt-hold-1"
+        ]
+        assert refund_cases, "the admin notice promised a refund case — one must exist"
+
     def test_a_failed_verification_leaves_the_hold_alone(
         self, patient_client, mock_db
     ):
