@@ -26,6 +26,22 @@ class TestListTherapists:
         assert len(body["therapists"]) == 1
         assert body["therapists"][0]["id"] == "therapist-1"
 
+    def test_list_tolerates_relations_that_were_not_included(self, client, mock_db):
+        # A real Prisma row fetched without `include` carries None for the
+        # certifications/workPhotos relations; the list used to 500 on it.
+        from types import SimpleNamespace
+
+        row = SimpleNamespace(**{**vars(MOCK_THERAPIST_PROFILE), "certifications": None, "workPhotos": None})
+        mock_db.therapist.find_many.return_value = [row]
+        mock_db.therapist.count.return_value = 1
+
+        response = client.get("/api/v1/therapists")
+
+        assert response.status_code == 200
+        therapist = response.json()["therapists"][0]
+        assert therapist["certifications"] == []
+        assert therapist["workPhotos"] == []
+
     def test_list_shows_the_price_with_the_platform_fee(self, client, mock_db):
         from types import SimpleNamespace
 

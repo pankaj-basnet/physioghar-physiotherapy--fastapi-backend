@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 SLIDING_WINDOW_SCRIPT = """
+-- KEYS[1] = key prefix; ARGV = key, limit, window, now (see
+-- RedisStorage.check_and_increment). Keys are "{prefix}:{key}:{window id}",
+-- the same format get_remaining/reset read.
 local key_prefix = KEYS[1]
-local identifier = ARGV[1]
-local endpoint = ARGV[2]
-local limit = tonumber(ARGV[3])
-local window = tonumber(ARGV[4])
-local now = tonumber(ARGV[5])
+local key = ARGV[1]
+local limit = tonumber(ARGV[2])
+local window = tonumber(ARGV[3])
+local now = tonumber(ARGV[4])
 
 local current_wid = math.floor(now / window)
 local prev_wid = current_wid - 1
 
-local current_key = key_prefix .. ":" .. identifier .. ":" .. endpoint .. ":" .. current_wid
-local prev_key = key_prefix .. ":" .. identifier .. ":" .. endpoint .. ":" .. prev_wid
+local current_key = key_prefix .. ":" .. key .. ":" .. current_wid
+local prev_key = key_prefix .. ":" .. key .. ":" .. prev_wid
 
 local prev_count = tonumber(redis.call("GET", prev_key) or "0")
 

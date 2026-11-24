@@ -16,6 +16,7 @@ from app import (
     pagination_params,
     settings,
 )
+from app.services.notification_events import notify_document_decided
 from app.services.email.notifications import (
     send_account_verified_email,
     send_application_rejected_email,
@@ -155,6 +156,7 @@ from app.services.refund import (
     update_refund,
 )
 from app.services.activity_log import log_admin_activity, get_activity_logs
+from app.services.rate_change import price_change_metadata
 from app.services.session import (
     INVALID_SLOT,
     PATIENT_CONFLICT,
@@ -302,10 +304,11 @@ async def update_therapist_admin(
     _=Depends(get_admin_user),
     db: Prisma = Depends(get_db),
 ):
+    payload = data.model_dump(exclude_none=True)
+    current, _user = await resolve_therapist_user(db, therapist_id)
+    price_change = price_change_metadata(current, payload.get("price")) if current else {}
     try:
-        result = await update_admin_therapist(
-            db, therapist_id, data.model_dump(exclude_none=True)
-        )
+        result = await update_admin_therapist(db, therapist_id, payload)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
@@ -314,7 +317,7 @@ async def update_therapist_admin(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     await log_admin_activity(
         db, _.id, "UPDATE_THERAPIST", "Therapist", therapist_id,
-        {"name": result.get("name")},
+        {"name": result.get("name"), **price_change},
     )
     return result
 
@@ -849,13 +852,18 @@ async def submit_complaint(
     fabricated safety complaint under a real patient's name and it would look
     genuine in the admin queue and in the notification it fires.
 
-    Admins keep the ability to set them: support records complaints that come
-    in by phone, and those are not filed by the admin personally.
+    Admins keep the ability to set them (and the type): support records
+    complaints that come in by phone, and those are not filed by the admin
+    personally.
     """
     payload = data.model_dump()
     if current_user.role != "ADMIN":
         payload["complainantId"] = current_user.id
         payload["complainantName"] = current_user.name
+        # The admin queues are `patient` / `therapist`: who filed it. The type
+        # is the caller's role, not the client's word: the mobile app sent
+        # `Therapist` (who it is about), which matched neither queue.
+        payload["type"] = current_user.role.lower()
 
     complaint = await create_complaint(db, payload)
     from app.services.notification import log_admin_notification
@@ -1249,7 +1257,7 @@ async def update_verification_endpoint(
                 therapist_id=existing.therapistId,
                 approved=True,
             )
-        elif new_status == "Rejected":
+        elif new_status == "Rejected" and user.status != "APPROVED":
             background_tasks.add_task(
                 send_application_rejected_email,
                 user.email,
@@ -1264,6 +1272,18 @@ async def update_verification_endpoint(
                 therapist_id=existing.therapistId,
                 approved=False,
                 note=payload.get("note") or "",
+            )
+        elif new_status in ("Verified", "Rejected"):
+            # A verdict on a document of an approved therapist (a replacement):
+            # the account is untouched, they only hear about the document.
+            background_tasks.add_task(
+                notify_document_decided,
+                db,
+                user_id=user.id,
+                therapist_id=existing.therapistId,
+                document=existing.documentType,
+                approved=new_status == "Verified",
+                note=payload.get("note"),
             )
 
     new_status = payload.get("status")

@@ -283,6 +283,24 @@
       "refId": "session-1"
     }
   ],
+  "cancelled_for_leave": [
+    {
+      "type": "SESSION_CANCELLED",
+      "recipientRole": "PATIENT",
+      "title": "Session cancelled",
+      "body": "Your Sat, 15 Jun at 09:00 session with Dr. Therapist was cancelled because your therapist is on approved time off. You can book another time from the app.",
+      "refType": "SESSION",
+      "refId": "session-1"
+    },
+    {
+      "type": "SESSION_CANCELLED",
+      "recipientRole": "THERAPIST",
+      "title": "Session cancelled",
+      "body": "The Sat, 15 Jun at 09:00 session with Test Patient was cancelled because your time off was approved.",
+      "refType": "SESSION",
+      "refId": "session-1"
+    }
+  ],
   "started": [
     {
       "type": "SESSION_STARTED",
@@ -542,6 +560,36 @@
       "recipientRole": "THERAPIST",
       "title": "Update on your application",
       "body": "Your therapist application was not approved. You can reapply with updated documents once the issue is resolved.",
+      "refType": "THERAPIST",
+      "refId": "therapist-1"
+    }
+  ],
+  "document_verified": [
+    {
+      "type": "DOCUMENT_VERIFIED",
+      "recipientRole": "THERAPIST",
+      "title": "Document verified",
+      "body": "Your Educational Certificate was verified.",
+      "refType": "THERAPIST",
+      "refId": "therapist-1"
+    }
+  ],
+  "document_rejected_with_note": [
+    {
+      "type": "DOCUMENT_REJECTED",
+      "recipientRole": "THERAPIST",
+      "title": "Document not accepted",
+      "body": "Your Citizenship / ID was not accepted. Reason: Photo is blurry Upload a new copy from Update bio & portfolio. Your account is not affected.",
+      "refType": "THERAPIST",
+      "refId": "therapist-1"
+    }
+  ],
+  "document_rejected_no_note": [
+    {
+      "type": "DOCUMENT_REJECTED",
+      "recipientRole": "THERAPIST",
+      "title": "Document not accepted",
+      "body": "Your NMC license was not accepted. Upload a new copy from Update bio & portfolio. Your account is not affected.",
       "refType": "THERAPIST",
       "refId": "therapist-1"
     }

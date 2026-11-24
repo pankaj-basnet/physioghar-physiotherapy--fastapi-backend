@@ -99,8 +99,10 @@ async def _resolved(db, request_type, approved):
     )
 
 
-async def _cancelled(db, actor):
-    await events.notify_session_cancelled(db, "session-1", actor_user_id=actor)
+async def _cancelled(db, actor, reason=None):
+    await events.notify_session_cancelled(
+        db, "session-1", actor_user_id=actor, reason=reason
+    )
 
 
 async def _payment_received(db):
@@ -144,6 +146,12 @@ async def _refund_delayed(db):
 
 async def _application(db, **kwargs):
     await events.notify_application_decided(
+        db, user_id=THERAPIST_USER_ID, therapist_id="therapist-1", **kwargs
+    )
+
+
+async def _document(db, **kwargs):
+    await events.notify_document_decided(
         db, user_id=THERAPIST_USER_ID, therapist_id="therapist-1", **kwargs
     )
 
@@ -239,6 +247,10 @@ SCENARIOS = {
     "cancelled_by_therapist": ({}, lambda db: _cancelled(db, THERAPIST_USER_ID)),
     "cancelled_by_admin": ({}, lambda db: _cancelled(db, "admin-1")),
     "cancelled_no_actor": ({}, lambda db: _cancelled(db, None)),
+    "cancelled_for_leave": (
+        {},
+        lambda db: _cancelled(db, None, reason="therapist_leave"),
+    ),
     "started": ({}, lambda db: events.notify_session_started(db, "session-1")),
     "completed_rate_request": (
         {"session": _session(endedAt=datetime.now(UTC))},
@@ -303,6 +315,20 @@ SCENARIOS = {
     "application_rejected_nameless_no_note": (
         {},
         lambda db: _application(db, approved=False),
+    ),
+    "document_verified": (
+        {},
+        lambda db: _document(db, document="Educational Certificate", approved=True),
+    ),
+    "document_rejected_with_note": (
+        {},
+        lambda db: _document(
+            db, document="Citizenship / ID", approved=False, note="Photo is blurry"
+        ),
+    ),
+    "document_rejected_no_note": (
+        {},
+        lambda db: _document(db, document="NMC license", approved=False),
     ),
     "rate_change_approved": (
         {},

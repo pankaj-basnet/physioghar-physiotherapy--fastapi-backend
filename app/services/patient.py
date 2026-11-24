@@ -55,7 +55,7 @@ async def missing_booking_fields(db: Prisma, user) -> list[str]:
         missing.append("name")
     if not _filled(getattr(user, "phone", None)):
         missing.append("phone")
-    elif not getattr(user, "phoneVerifiedAt", None):
+    elif settings.booking_requires_verified_phone and not getattr(user, "phoneVerifiedAt", None):
         missing.append("phoneVerified")
     if not _filled(pick("city")):
         missing.append("city")
@@ -346,3 +346,103 @@ async def get_my_patients(
         })
 
     return {"patients": result, "total": total}
+
+
+async def get_patient_addresses(db: Prisma, user_id: str):
+    profile = await db.patientprofile.find_unique(where={"userId": user_id})
+    if not profile:
+        return None
+
+    return await db.patientaddress.find_many(
+        where={"patientId": profile.id},
+        order={"isDefault": "desc"},
+    )
+
+
+async def create_patient_address(db: Prisma, user_id: str, data: dict):
+    profile = await db.patientprofile.find_unique(where={"userId": user_id})
+    if not profile:
+        return None
+
+    address_data = dict(data)
+    requested_default = address_data.pop("isDefault", False)
+
+    async with db.tx() as tx:
+        count = await tx.patientaddress.count(
+            where={"patientId": profile.id}
+        )
+        is_default = requested_default or count == 0
+
+        if is_default:
+            await tx.patientaddress.update_many(
+                where={"patientId": profile.id, "isDefault": True},
+                data={"isDefault": False},
+            )
+
+        return await tx.patientaddress.create(
+            data={
+                **address_data,
+                "patientId": profile.id,
+                "isDefault": is_default,
+            }
+        )
+
+
+async def update_patient_address(
+    db: Prisma, user_id: str, address_id: str, data: dict
+):
+    profile = await db.patientprofile.find_unique(where={"userId": user_id})
+    if not profile:
+        return None
+
+    async with db.tx() as tx:
+        address = await tx.patientaddress.find_unique(
+            where={"id": address_id}
+        )
+        if not address or address.patientId != profile.id:
+            return None
+
+        update_data = dict(data)
+        if update_data.get("isDefault") is True:
+            await tx.patientaddress.update_many(
+                where={"patientId": profile.id, "isDefault": True},
+                data={"isDefault": False},
+            )
+
+        if not update_data:
+            return address
+
+        return await tx.patientaddress.update(
+            where={"id": address_id},
+            data=update_data,
+        )
+
+
+async def delete_patient_address(
+    db: Prisma, user_id: str, address_id: str
+):
+    profile = await db.patientprofile.find_unique(where={"userId": user_id})
+    if not profile:
+        return None
+
+    async with db.tx() as tx:
+        address = await tx.patientaddress.find_unique(
+            where={"id": address_id}
+        )
+        if not address or address.patientId != profile.id:
+            return None
+
+        await tx.patientaddress.delete(where={"id": address_id})
+
+        if address.isDefault:
+            remaining = await tx.patientaddress.find_many(
+                where={"patientId": profile.id},
+                take=1,
+                order={"createdAt": "asc"},
+            )
+            if remaining:
+                await tx.patientaddress.update(
+                    where={"id": remaining[0].id},
+                    data={"isDefault": True},
+                )
+        return True

@@ -84,6 +84,8 @@ class NotificationType(StrEnum):
     RATE_CHANGE_REJECTED = "RATE_CHANGE_REJECTED"
     LEAVE_APPROVED = "LEAVE_APPROVED"
     LEAVE_REJECTED = "LEAVE_REJECTED"
+    DOCUMENT_VERIFIED = "DOCUMENT_VERIFIED"
+    DOCUMENT_REJECTED = "DOCUMENT_REJECTED"
 
     # -- Care record --
     REPORT_UPLOADED = "REPORT_UPLOADED"
@@ -171,6 +173,8 @@ _ACCOUNT = (
     NotificationType.RATE_CHANGE_REJECTED,
     NotificationType.LEAVE_APPROVED,
     NotificationType.LEAVE_REJECTED,
+    NotificationType.DOCUMENT_VERIFIED,
+    NotificationType.DOCUMENT_REJECTED,
     NotificationType.REPORT_UPLOADED,
 )
 _REWARDS = (
@@ -662,14 +666,27 @@ async def notify_request_resolved(
 
 
 async def notify_session_cancelled(
-    db: Prisma, session_id: str, *, actor_user_id: str | None = None
+    db: Prisma,
+    session_id: str,
+    *,
+    actor_user_id: str | None = None,
+    reason: str | None = None,
 ) -> None:
     """A session is off. Both sides hear it, and who did it is in the words."""
     ctx = await _session_context(db, session_id)
     if not ctx:
         return
 
-    if actor_user_id and actor_user_id == ctx.patient_user_id:
+    if reason == "therapist_leave":
+        patient_cancellation = (
+            "Your {} session with {} was cancelled because your therapist "
+            "is on approved time off."
+        ).format(ctx.when, ctx.therapist_name)
+        therapist_cancellation = (
+            "The {} session with {} was cancelled because your time off was approved."
+        ).format(ctx.when, ctx.patient_name)
+        rebook_hint = _REBOOK_HINT
+    elif actor_user_id and actor_user_id == ctx.patient_user_id:
         patient_cancellation = "You cancelled your {} session with {}.".format(
             ctx.when, ctx.therapist_name
         )
@@ -1148,6 +1165,37 @@ async def notify_application_decided(
         },
         ref_type=RefType.THERAPIST,
         ref_id=therapist_id,
+    )
+
+
+async def notify_document_decided(
+    db: Prisma,
+    *,
+    user_id: str,
+    therapist_id: str | None = None,
+    document: str | None = None,
+    approved: bool,
+    note: str | None = None,
+) -> None:
+    """An admin verified or rejected a document of an already approved therapist
+    (a replacement). The account is not touched; this is the only news they get.
+    """
+    await _announce(
+        db,
+        user_id,
+        type=NotificationType.DOCUMENT_VERIFIED
+        if approved
+        else NotificationType.DOCUMENT_REJECTED,
+        audience=Audience.THERAPIST,
+        values={
+            "document": (document or "").strip() or "document",
+            "reason_note": _reason_note(note),
+        },
+        ref_type=RefType.THERAPIST,
+        ref_id=therapist_id,
+        # A new upload of the same kind is a new decision, so every verdict
+        # is announced.
+        once=False,
     )
 
 

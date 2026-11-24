@@ -8,12 +8,15 @@ from app.media import first_photo_url, thumb_url
 from app.clock import is_no_response, nepal_now, slot_is_past
 from app.services.photo_policy import is_real_booking, patient_photo_links
 from app.services.session_completion import completion_fields
+from app.services.clinic_owner import check_booking_type
 from app.services.service_area_check import ensure_in_service_area
 
 from datetime import datetime, date, timedelta
 
 logger = logging.getLogger(__name__)
 
+
+EARLY_START_WINDOW_MINUTES = 10
 
 def _enrich_session(s, payment=None):
     if s is None:
@@ -270,6 +273,11 @@ async def create_session(db: Prisma, data: dict):
             "booked through the app."
         )
 
+    # A visit of a kind the therapist does not offer (their work mode) is
+    # refused, so "patients only see what you turn on" holds for a deep link or a
+    # stale client too. Existing therapists default to home visits only.
+    check_booking_type(therapist, str(data.get("type") or "HOME_VISIT").upper())
+
     # A home visit has to be inside the therapist's service area. Checked
     # before the slot and, in the payment route, before any hold or payment
     # row exists, so a refused booking leaves nothing behind.
@@ -417,13 +425,36 @@ async def get_sessions_for_therapist(
     return _enrich_sessions(sessions, payments), total
 
 
-async def get_all_sessions(db: Prisma, skip=0, limit=100):
+async def get_all_sessions(
+    db: Prisma,
+    skip=0,
+    limit=100,
+    start_date=None,
+    end_date=None,
+    therapist_id=None,
+):
+    """Every session, for an admin.
+
+    Unfiltered it is the newest bookings first. Asked for one therapist or a
+    date range (the Therapist schedules page does), it is that set in visit
+    order, like the therapist's own list, so a visit moved to a later day is
+    not crowded out by newer bookings of other therapists.
+    """
+    where = {"status": {"not": "PENDING_HOLD"}}
+    if therapist_id:
+        where["therapistId"] = therapist_id
+    cond = _date_range(start_date, end_date)
+    if cond:
+        where["date"] = cond
+    filtered = bool(therapist_id or cond)
     sessions = await db.session.find_many(
-        skip=skip, take=limit, order={"createdAt": "desc"},
-        where={"status": {"not": "PENDING_HOLD"}},
+        skip=skip,
+        take=limit,
+        order=[{"date": "asc"}, {"time": "asc"}] if filtered else {"createdAt": "desc"},
+        where=where,
         include={"therapist": True, "familyMember": True},
     )
-    total = await db.session.count(where={"status": {"not": "PENDING_HOLD"}})
+    total = await db.session.count(where=where)
     payments = await _payments_for_sessions(db, [s.id for s in sessions])
     return _enrich_sessions(sessions, payments), total
 
@@ -553,7 +584,7 @@ async def start_session(
     from two tabs: exactly one caller wins and the other is told it already
     started. There is deliberately no path back to ``SCHEDULED``.
     """
-    from app.clock import nepal_today
+    # from app.clock import nepal_today
 
     # A visit left running by the old code (no start instant) must not block
     # the new one-at-a-time rule forever; clear it before checking.
@@ -575,15 +606,36 @@ async def start_session(
         return None, START_BLOCKED[status]
 
     # Times are stored as Asia/Kathmandu wall-clock; "today" means Nepal's today.
-    scheduled = getattr(session, "date", None)
-    if scheduled is not None:
-        today = nepal_today()
-        if (scheduled.year, scheduled.month, scheduled.day) > (
-            today.year,
-            today.month,
-            today.day,
-        ):
-            return None, "TOO_EARLY"
+    scheduled_date = getattr(session, "date", None)
+    scheduled_time = getattr(session, "time", None)
+
+    if scheduled_date is None or not scheduled_time:
+        return None, "TOO_EARLY"
+
+    scheduled_day = (
+        scheduled_date.date()
+        if isinstance(scheduled_date, datetime)
+        else scheduled_date
+    )
+
+    try:
+        hour_text, minute_text = str(scheduled_time).strip().split(":", 2)[:2]
+        scheduled_at = datetime(
+            scheduled_day.year,
+            scheduled_day.month,
+            scheduled_day.day,
+            int(hour_text),
+            int(minute_text),
+        )
+    except (AttributeError, TypeError, ValueError):
+        return None, "TOO_EARLY"
+
+    allowed_start = scheduled_at - timedelta(
+        minutes=EARLY_START_WINDOW_MINUTES
+    )
+
+    if nepal_now() < allowed_start:
+        return None, "TOO_EARLY"
 
     # One visit at a time, like one ride at a time: starting a second while one
     # is running would leave two timers the therapist cannot account for.

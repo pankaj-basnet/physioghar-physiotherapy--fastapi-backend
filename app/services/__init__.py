@@ -151,6 +151,10 @@ from app.services.patient import (
     get_patient_profile,
     get_patient_referral,
     upsert_patient_profile,
+    get_patient_addresses,
+    create_patient_address,
+    update_patient_address,
+    delete_patient_address,
 )
 from app.services.review import (
     attach_review_state,
@@ -284,9 +288,8 @@ from app.services.therapist_application import (
     update_therapist_application,
 )
 from app.services.rate_change import (
-    approve_rate_change,
     create_rate_change,
+    decide_rate_change,
     get_rate_changes_for_admin,
     get_therapist_rate_changes,
-    reject_rate_change,
 )

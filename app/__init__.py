@@ -3,6 +3,9 @@ from app.database import db, get_db
 from app.deps import PaginationParams, get_admin_user, get_current_user, get_current_user_lenient, get_optional_user, get_or_404, get_therapist_user, pagination_params
 
 from app.models import (
+    PatientAddressCreate,
+    PatientAddressResponse,
+    PatientAddressUpdate,
     AdminDashboardStats,
     AdminEarningsResponse,
     AdminEarningsTrendResponse,
@@ -30,7 +33,7 @@ from app.models import (
     BlockRangeResponse,
     BookingPaymentRequest,
     BookingPaymentResponse,
-GatewayInitiationResponse,
+    GatewayInitiationResponse,
     BulkSlotInfo,
     BulkSlotRangeResponse,
     PaymentConfirmRequest,
@@ -165,6 +168,10 @@ GatewayInitiationResponse,
 )
 
 from app.services import (
+    create_patient_address,
+    delete_patient_address,
+    get_patient_addresses,
+    update_patient_address,
     BULK_SLOT_STATUSES,
     BulkSlotRangeError,
     MAX_BULK_THERAPISTS,
@@ -225,7 +232,6 @@ from app.services import (
     apply_recurring_pattern,
     apply_schedule,
     approve_block_request,
-    approve_rate_change,
     authenticate_user,
     block_date,
     block_range,
@@ -362,7 +368,6 @@ from app.services import (
     hash_password,
     open_full_month,
     reject_block_request,
-    reject_rate_change,
     remove_cart_item,
     reschedule_session,
     resolve_session_request,

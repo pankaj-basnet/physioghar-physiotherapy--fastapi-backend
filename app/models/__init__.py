@@ -111,6 +111,9 @@ from app.models.patient import (
     PatientDashboardResponse,
     PatientProfileResponse,
     PatientProfileUpdate,
+    PatientAddressCreate,
+    PatientAddressResponse,
+    PatientAddressUpdate,
     ReferralResponse,
 )
 from app.models.review import (

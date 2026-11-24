@@ -270,7 +270,7 @@ START_ERRORS = {
     ),
     "TOO_EARLY": (
         status.HTTP_400_BAD_REQUEST,
-        "This visit is scheduled for a later day. You can start it on that day.",
+        "This visit can only be started 10 minutes before its scheduled time.",
     ),
     "ANOTHER_RUNNING": (
         status.HTTP_409_CONFLICT,
@@ -447,6 +447,11 @@ async def list_sessions(
     end_date: date | None = Query(
         None, alias="endDate", description="Last visit day to include (YYYY-MM-DD)."
     ),
+    therapist_id: str | None = Query(
+        None,
+        alias="therapistId",
+        description="Admin only: one therapist's sessions. Ignored for other roles.",
+    ),
     current_user=Depends(get_current_user),
     db: Prisma = Depends(get_db),
 ):
@@ -455,7 +460,9 @@ async def list_sessions(
     ``startDate`` / ``endDate`` are optional and inclusive. Without them the
     list is capped by ``limit`` and, ordered oldest first, a therapist with
     more than ``limit`` sessions stops seeing new ones, so clients that show
-    upcoming visits should pass ``startDate``. Admin lists ignore the range.
+    upcoming visits should pass ``startDate``. An admin can narrow the list
+    with the range and ``therapistId`` too; unfiltered it is the newest
+    bookings first.
     """
     if start_date and end_date and start_date > end_date:
         raise HTTPException(
@@ -477,7 +484,9 @@ async def list_sessions(
         )
         await attach_report_flags(db, sessions)
     elif current_user.role == Role.ADMIN:
-        sessions, total = await get_all_sessions(db, **pagination)
+        sessions, total = await get_all_sessions(
+            db, **pagination, **range_kwargs, therapist_id=therapist_id
+        )
     else:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
 
