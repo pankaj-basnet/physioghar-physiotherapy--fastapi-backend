@@ -82,6 +82,8 @@ from app.models import (
     PointGrantResponse,
     PointGrantRequest,
     PointBalanceResponse,
+    TherapistCreditSummaryResponse,
+    TherapistMonthlyGoalResponse,
     ApplyPointsResponse,
     ApplyPointsRequest,
     NotificationListResponse,

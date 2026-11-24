@@ -36,6 +36,24 @@ class PointTransactionListResponse(BaseModel):
     total: int
 
 
+class TherapistMonthlyGoalResponse(BaseModel):
+    target: int
+    currentCount: int
+    creditAmount: int
+    status: str
+    periodStart: datetime
+    periodEnd: datetime
+    achievedAt: datetime | None = None
+
+
+class TherapistCreditSummaryResponse(BaseModel):
+    balance: int
+    pending: int
+    sessionCredits: int
+    goalCredits: int
+    monthlyGoal: TherapistMonthlyGoalResponse | None = None
+
+
 class ReferralEntry(BaseModel):
     """One row of the referral history list."""
 
@@ -131,6 +149,10 @@ class PointsConfig(BaseModel):
     refereeDiscountNpr: int | None = Field(default=None, ge=0, le=100000)
     referralShareMessagePatient: str | None = Field(default=None, max_length=500)
     referralShareMessageTherapist: str | None = Field(default=None, max_length=500)
+    
+    therapistSessionCredit: int | None = Field(default=None,ge=0,le=100000,)
+    therapistSessionGoalTarget: int | None = Field(default=None,gt=0,le=100000,)
+    therapistSessionGoalCredit: int | None = Field(default=None,ge=0,le=100000,)
     # Therapists redeem exactly `points` for `rupees` into earnings.
     therapistRedemptionLevels: list["RedemptionLevelConfig"] | None = Field(
         default=None, max_length=20

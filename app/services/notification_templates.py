@@ -605,6 +605,26 @@ _DEFS: tuple[TemplateDef, ...] = (
             ),
         )
     ),
+    TemplateDef(
+        _N.SESSION_CREDIT_EARNED,
+        _T,
+        "The therapist earned credits for a completed session.",
+        (POINTS,),
+        "You earned {points} credit points",
+        "Your completed session earned {points} credit points.",
+    ),
+    TemplateDef(
+        _N.MONTHLY_GOAL_ACHIEVED,
+        _T,
+        "The therapist completed the monthly session goal.",
+        (
+            Placeholder("target", "20"),
+            Placeholder("points", "500"),
+        ),
+        "Monthly goal achieved",
+        "Congratulations! You completed {target} sessions and earned "
+        "{points} credit points.",
+    ),
     # -- Reminders --
     TemplateDef(
         _N.SESSION_REMINDER_24H,

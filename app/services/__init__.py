@@ -119,6 +119,8 @@ from app.services.notification_events import (
     notify_block_request_decided,
     notify_payment_received,
     notify_points_matured,
+    notify_session_credit_earned,
+    notify_monthly_goal_achieved,
     notify_rate_change_decided,
     notify_referral_joined,
     notify_referral_rewarded,

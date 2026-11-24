@@ -772,6 +772,13 @@ async def reset_session_to_scheduled(
     except Exception:
         logger.warning("Reset: referral reversal failed", exc_info=True)
 
+    try:
+        from app.services.therapist_credits import reverse_therapist_session_credits
+
+        await reverse_therapist_session_credits(db, session_id)
+    except Exception:
+        logger.warning("Reset: therapist credit reversal failed", exc_info=True)
+
     # Drop the completion / rating notifications so a reopened visit is not
     # still telling the patient to rate a visit that never counted.
     try:

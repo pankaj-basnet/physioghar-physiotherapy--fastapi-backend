@@ -7,6 +7,7 @@ from app.models.points import (
     RedemptionLevel,
     RedemptionOptionsResponse,
     RewardCatalogPayload,
+    TherapistCreditSummaryResponse,
 )
 from app.services import rewards
 from app.services.points import award_verified_referrals_for, referee_from_key
@@ -61,6 +62,22 @@ async def my_points(
     totals = await get_balance(db, current_user.id)
     config = await get_config(db)
     return PointBalanceResponse(**totals, pointToNpr=float(config["pointToNpr"]))
+
+@router.get("/me/credits", response_model=TherapistCreditSummaryResponse)
+async def therapist_credit_summary(
+    current_user=Depends(get_current_user),
+    db: Prisma = Depends(get_db),
+):
+    if role_name(current_user.role) != "THERAPIST":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only therapists can view therapist credits.",
+        )
+
+    from app.services.therapist_credits import get_therapist_credit_summary
+
+    summary = await get_therapist_credit_summary(db, current_user.id)
+    return TherapistCreditSummaryResponse(**summary)
 
 
 @router.get("/me/transactions", response_model=PointTransactionListResponse)
