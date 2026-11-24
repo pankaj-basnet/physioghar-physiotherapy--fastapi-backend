@@ -120,7 +120,8 @@ Three-layer: **routers → services → Prisma**
 ### Chat — see `docs/chat.md`
 
 - Code: `app/routers/chat.py` → `app/services/chat/` (`service.py` logic, `policy.py` who-may-chat, `crypto.py` AES-256-GCM, `realtime.py` socket fan-out, `push.py`, `events.py`). Models `ChatConversation/ChatParticipant/ChatMessage/ChatAttachment`.
-- Who may chat: patient↔therapist only with a shared booking (not `PENDING_HOLD`), admin↔anyone, groups by admins only.
+- Who may chat: ONLY a therapist and their own patients (booking in SCHEDULED/IN_PROGRESS/COMPLETED/RESCHEDULE_REQUESTED/DECLINE_REQUESTED). No admin chat, no groups. `GET /chat/contacts` lists allowed people; `POST /chat/conversations {therapistId}` opens from a booking.
+- Web sockets authenticate with a 60 s ticket from `POST /chat/ws-ticket` (audience `<JWT_AUDIENCE>:chat-ws`, rejected by REST); mobile uses its access token.
 - `CHAT_ENCRYPTION_KEYS` required (generate: `uv run python -m app.services.chat.crypto generate-key`); missing → chat routes 503, rest of the API runs. Rotation: `scripts/chat-reencrypt.py`.
 - Text is stored encrypted (`enc1.…`); always write through the service. CHECK constraints come from migration `20261125090000_chat` — `db push` does not create them.
 - `seq` is bumped with `UPDATE … RETURNING` inside `db.tx()`; `clientMsgId` (unique per sender) makes sends idempotent.

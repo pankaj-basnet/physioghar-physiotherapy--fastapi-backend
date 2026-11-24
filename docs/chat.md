@@ -1,7 +1,6 @@
 # Chat
 
-Real-time messaging between patients, therapists and the support team: 1:1 and group conversations,
-text, images and documents, typing indicator, sent / delivered / read ticks, and push for users who are
+Real-time 1:1 messaging between a **therapist and their own patients**: text, images and documents, typing indicator, sent / delivered / read ticks, and push for users who are
 offline. Message text, group names, file names and file contents are **encrypted at rest**.
 
 Code: `app/routers/chat.py` (HTTP + WebSocket) → `app/services/chat/` (logic) → Prisma models
@@ -11,16 +10,18 @@ Code: `app/routers/chat.py` (HTTP + WebSocket) → `app/services/chat/` (logic) 
 
 ## Who can chat with whom
 
+**Only a therapist and their own patients.**
+
 | Pair | Allowed |
 |---|---|
-| Patient ↔ therapist | Only once they share a booking: any session between them except an unpaid hold (`PENDING_HOLD`). Completed and cancelled visits count, so follow-up questions work. |
-| Admin ↔ anyone | Yes (support) |
+| Patient ↔ therapist | Only when the patient has a real booking with that therapist: a session that is `SCHEDULED`, `IN_PROGRESS`, `COMPLETED`, `RESCHEDULE_REQUESTED` or `DECLINE_REQUESTED`. An unpaid hold (`PENDING_HOLD`) or a booking that was only ever cancelled doesn't count. Either side may open the chat. |
+| Admins | No (they have no chat) |
 | Patient ↔ patient, therapist ↔ therapist | No |
-| Group chats | Created by admins only (the admin who creates it is the group `ADMIN`) |
+| Group chats | No (the API refuses `type: "GROUP"`) |
 
-Rules are checked when a conversation is **created**. An existing conversation keeps working later, for
-example after the booking is cancelled. A therapist who is not `APPROVED` gets 403 on every chat route,
-like every other working feature. Edit the rules in `app/services/chat/policy.py`.
+Rules are checked when a conversation is **created**. An existing conversation keeps its history later.
+A therapist who is not `APPROVED` gets 403 on every chat route and is never offered as a contact.
+`GET /contacts` lists who the caller may chat with. Edit the rules in `app/services/chat/policy.py`.
 
 ---
 
@@ -102,7 +103,8 @@ Codes: `bad_request` (400), `forbidden` (403), `not_found` (404, which is also w
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/conversations` | `?skip=0&limit=50` | conversations, most recent activity first |
-| POST | `/conversations` | `{type: "DIRECT"\|"GROUP", memberIds: [userId], title?}` | conversation. **201** new, **200** existing direct chat reused |
+| GET | `/contacts` | – | who you may chat with: `[{userId, name, role, therapistId}]`. A therapist gets their patients, a patient gets the therapists they booked (`therapistId` = profile id) |
+| POST | `/conversations` | `{memberIds: [userId]}` or, from a booking, `{therapistId: <therapist profile id>}` | conversation. **201** new, **200** existing chat reused |
 | GET | `/conversations/{id}` | – | conversation |
 | PUT | `/conversations/{id}/mute` | `?muted=true\|false` | 204 (no pushes while muted) |
 | GET | `/conversations/{id}/messages` | `?beforeSeq=&afterSeq=&limit=50` (max 200) | `{messages: [oldest→newest], hasMore}` |
@@ -114,6 +116,7 @@ Codes: `bad_request` (400), `forbidden` (403), `not_found` (404, which is also w
 | DELETE | `/messages/{id}` | – | message with `deleted: true` (own messages only; the file is removed) |
 | GET | `/attachments/{id}/file?exp=&sig=` | – | the decrypted file. No auth header: the signed `url` is the credential |
 | GET | `/unread` | – | `{unread}` across all conversations, for a nav badge |
+| POST | `/ws-ticket` | – | `{ticket, expiresIn: 60}`: a token that only opens the socket (see below) |
 | WS | `/ws` | see below | |
 
 Push device registration reuses the existing `POST /api/v1/notifications/devices`.
@@ -154,8 +157,16 @@ conversation it was uploaded to.
 
 Connect to `wss://<api>/api/v1/chat/ws`. Every frame is JSON `{"type": "...", "data": {...}}`.
 
-**Handshake:** within 10 s send `{"type":"auth","data":{"token":"<access token>"}}`. The token goes in the
-first frame, not the URL, so it stays out of access logs. Replies:
+**Handshake:** within 10 s send `{"type":"auth","data":{"token":"<access token or ticket>"}}`. The token
+goes in the first frame, not the URL, so it stays out of access logs.
+
+- **Mobile** sends its access token.
+- **Web** keeps the access token in an httpOnly cookie, so browser JavaScript never has it. The Next.js
+  server calls `POST /chat/ws-ticket` and hands the browser a **ticket**: valid for 60 seconds, accepted
+  only by the socket (no REST route takes it), and subject to the same revocation and therapist-approval
+  checks. Fetch a new one for every connect.
+
+Replies:
 
 - `{"type":"auth.ok","data":{"userId":"…"}}`
 - or an `error`, then close code **4401** (bad, expired or revoked token; refresh and reconnect), **4403**
@@ -181,7 +192,7 @@ first frame, not the URL, so it stays out of access logs. Replies:
 | `message.delivered` | `{conversationId, userId, seq}` |
 | `message.read` | `{conversationId, userId, seq}` (implies delivered) |
 | `typing` | `{conversationId, userId}` |
-| `conversation.new` | `{conversationId}`: someone started a conversation with you (fetch it) |
+| `conversation.new` | `{conversationId}`: your patient or therapist started a conversation with you (fetch it) |
 | `pong` | `{}` |
 | `error` | `{code, message, ref?}`. `ref` is the `clientMsgId` of a failed send. The socket stays open |
 
@@ -215,10 +226,10 @@ In groups, a tick advances only when **all** other members have reached it.
 ## Push
 
 Members with **no open socket** (on any server), who haven't muted the conversation, get an FCM push on
-every registered device. Admins never get pushes. Chat pushes don't create rows in the notification feed.
+every registered device. Chat pushes don't create rows in the notification feed.
 
 - Android channel: `chat`. The app should create it, otherwise Android uses the default channel.
-- Title: the sender's name (for a group, `Name · Group`). Body: the text, `📷 Photo`, `📎 File`, or
+- Title: the sender's name. Body: the text, `📷 Photo`, `📎 File`, or
   "New message" when `CHAT_PUSH_SHOW_PREVIEW=false`.
 - `data`: `type = "chat.message"`, `conversationId`, `messageId`, `seq`, `senderId` (all strings).
 - To show grey ✓✓ while the app is closed, call `POST /conversations/{conversationId}/delivered` with
@@ -235,7 +246,7 @@ conversation (text) or attachment (file). Ciphertext copied anywhere else fails 
 
 | Encrypted | Not encrypted (the chat needs it to work) |
 |---|---|
-| message text and captions, group names, file names, file contents | ids, who is in which chat, timestamps, receipts, message type, file type and size |
+| message text and captions, file names, file contents (and group names, if groups are ever enabled) | ids, who is in which chat, timestamps, receipts, message type, file type and size |
 
 **Key rotation** (yearly, or after a suspected leak):
 1. `CHAT_ENCRYPTION_KEYS=newId:NEWKEY,oldId:OLDKEY` (new key first), then restart.
@@ -258,9 +269,8 @@ conversation (text) or attachment (file). Ciphertext copied anywhere else fails 
 
 | Item | Notes |
 |---|---|
-| Group management | add/remove members, leave, rename (the tables already support it) |
+| Group chats | turned off by policy; the tables and service support them (`policy.check_group_creator`) |
 | Search | text is encrypted, so SQL `LIKE` can't work; would need a blind index or a search service |
 | Online / last-seen indicator | presence exists in `realtime.online_users()` and could be exposed as an event |
 | Per-user "chat push off" switch | today per conversation (`mute`); a `CHAT` notification category could be added |
-| Web and mobile clients | this repository is the API only |
 | Audio / video calls | signalling could reuse the socket (`call.*` events) with media through e.g. LiveKit |

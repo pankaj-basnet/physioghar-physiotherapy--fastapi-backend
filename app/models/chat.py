@@ -1,16 +1,34 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ConversationType = Literal["DIRECT", "GROUP"]
 MessageType = Literal["TEXT", "IMAGE", "FILE"]
 
 
 class ChatConversationCreate(BaseModel):
+    """Open (or reuse) a chat. Name the other person by user id in `memberIds`,
+    or — from a booking, which only carries the therapist profile id — by
+    `therapistId`."""
+
     type: ConversationType = "DIRECT"
-    memberIds: list[str] = Field(min_length=1, max_length=50)
+    memberIds: list[str] = Field(default_factory=list, max_length=50)
+    therapistId: str | None = None
     title: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _someone(self) -> "ChatConversationCreate":
+        if not self.memberIds and not self.therapistId:
+            raise ValueError("memberIds or therapistId is required")
+        return self
+
+
+class ChatContactResponse(BaseModel):
+    userId: str
+    name: str | None
+    role: str
+    therapistId: str | None
 
 
 class ChatMessageCreate(BaseModel):
@@ -91,3 +109,8 @@ class ChatReadResponse(BaseModel):
 
 class ChatUnreadResponse(BaseModel):
     unread: int
+
+
+class ChatTicketResponse(BaseModel):
+    ticket: str
+    expiresIn: int

@@ -31,6 +31,7 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models.chat import (
     ChatAttachmentResponse,
+    ChatContactResponse,
     ChatConversationCreate,
     ChatConversationResponse,
     ChatDeliveredResponse,
@@ -40,10 +41,11 @@ from app.models.chat import (
     ChatMessageResponse,
     ChatReadResponse,
     ChatSeqRequest,
+    ChatTicketResponse,
     ChatUnreadResponse,
 )
-from app.services.chat import crypto, events, service
-from app.services.chat.auth import Unauthorized, authenticate_token
+from app.services.chat import crypto, events, policy, service
+from app.services.chat.auth import Unauthorized, authenticate_token, issue_ticket
 from app.services.chat.errors import BadRequest, ChatError, Forbidden, RateLimited
 from app.services.chat.realtime import Connection, event, realtime
 
@@ -99,14 +101,31 @@ async def create_conversation(
     db: Prisma = Depends(get_db),
 ):
     """201 for a new conversation; 200 when the direct chat already existed."""
+    members = list(data.memberIds)
+    if data.therapistId:
+        members.append(await _run(policy.therapist_user_id(db, data.therapistId)))
     created = await _run(
         service.create_conversation(
-            db, current_user, type_=data.type, member_ids_=data.memberIds, title=data.title
+            db, current_user, type_=data.type, member_ids_=members, title=data.title
         )
     )
     response.status_code = status.HTTP_201_CREATED if created.created else status.HTTP_200_OK
     await events.announce_conversation(created, current_user.id)
     return created.conversation
+
+
+@api.post("/ws-ticket", response_model=ChatTicketResponse)
+async def ws_ticket(current_user=Depends(get_current_user)):
+    """A 60-second token that only opens a chat socket. For clients (the web
+    app) that must not hand their access token to browser JavaScript."""
+    return issue_ticket(current_user)
+
+
+@api.get("/contacts", response_model=list[ChatContactResponse])
+async def list_contacts(current_user=Depends(get_current_user), db: Prisma = Depends(get_db)):
+    """Who the caller may open a chat with: a therapist's own patients, or the
+    therapists a patient has booked."""
+    return await policy.contacts(db, current_user)
 
 
 @api.get("/unread", response_model=ChatUnreadResponse)

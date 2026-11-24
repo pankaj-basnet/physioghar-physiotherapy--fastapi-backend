@@ -37,6 +37,7 @@ def _user(uid, role, name=None, status="APPROVED", ver=0):
 
 PATIENT = _user("p1", "PATIENT", "Pat")
 PATIENT2 = _user("p2", "PATIENT", "Pam")
+PATIENT3 = _user("p3", "PATIENT", "Pia")
 THERAPIST = _user("t1", "THERAPIST", "Dr. Tara")
 STRANGER_T = _user("t2", "THERAPIST", "Dr. Other")
 ADMIN = _user("a1", "ADMIN", "Support")
@@ -56,11 +57,12 @@ def chat_env(monkeypatch, tmp_path):
 @pytest.fixture
 def db():
     fake = FakeChatDB()
-    for u in (PATIENT, PATIENT2, THERAPIST, STRANGER_T, ADMIN):
+    for u in (PATIENT, PATIENT2, PATIENT3, THERAPIST, STRANGER_T, ADMIN):
         fake.user.add(**vars(u))
-    fake.therapist.add(id="th-1", userId=THERAPIST.id)
-    fake.therapist.add(id="th-2", userId=STRANGER_T.id)
-    fake.session.add(id="s-1", patientId=PATIENT.id, therapistId="th-1", status="COMPLETED")
+    fake.therapist.add(id="th-1", userId=THERAPIST.id, name="Dr. Tara")
+    fake.therapist.add(id="th-2", userId=STRANGER_T.id, name="Dr. Other")
+    fake.session.add(id="s-1", patientId=PATIENT.id, therapistId="th-1", status="COMPLETED", date=1)
+    fake.session.add(id="s-3", patientId=PATIENT3.id, therapistId="th-1", status="SCHEDULED", date=2)
     return fake
 
 
@@ -174,8 +176,26 @@ class TestPermissions:
         assert r.json()["detail"]["code"] == "forbidden"
 
     def test_unpaid_hold_is_not_a_booking(self, api, db):
-        db.session.add(id="s-2", patientId=PATIENT2.id, therapistId="th-1", status="PENDING_HOLD")
+        db.session.add(id="s-2", patientId=PATIENT2.id, therapistId="th-1", status="PENDING_HOLD", date=3)
         assert _direct(api, PATIENT2, THERAPIST).status_code == 403
+
+    def test_cancelled_only_booking_is_not_their_patient(self, api, db):
+        db.session.add(id="s-2", patientId=PATIENT2.id, therapistId="th-1", status="CANCELLED", date=3)
+        assert _direct(api, THERAPIST, PATIENT2).status_code == 403
+
+    def test_therapist_can_open_chat_with_own_patient_only(self, api):
+        assert _direct(api, THERAPIST, PATIENT3).status_code == 201
+        r = _direct(api, STRANGER_T, PATIENT)
+        assert r.status_code == 403
+        assert r.json()["detail"]["message"] == "You can only chat with your own patients"
+
+    def test_patient_can_open_chat_by_therapist_profile_id(self, api):
+        r = api.as_(PATIENT).post(f"{BASE}/conversations", json={"therapistId": "th-1"})
+        assert r.status_code == 201
+        assert {p["userId"] for p in r.json()["participants"]} == {PATIENT.id, THERAPIST.id}
+        assert api.as_(PATIENT).post(f"{BASE}/conversations", json={"therapistId": "th-2"}).status_code == 403
+        assert api.as_(PATIENT).post(f"{BASE}/conversations", json={"therapistId": "nope"}).status_code == 404
+        assert api.as_(PATIENT).post(f"{BASE}/conversations", json={}).status_code == 422
 
     def test_patient_to_patient_refused(self, api):
         assert _direct(api, PATIENT, PATIENT2).status_code == 403
@@ -183,25 +203,32 @@ class TestPermissions:
     def test_therapist_to_therapist_refused(self, api):
         assert _direct(api, THERAPIST, STRANGER_T).status_code == 403
 
-    def test_admin_can_message_anyone(self, api):
-        assert _direct(api, ADMIN, PATIENT2).status_code == 201
-        assert _direct(api, ADMIN, STRANGER_T).status_code == 201
+    def test_admins_cannot_chat(self, api):
+        assert _direct(api, ADMIN, PATIENT).status_code == 403
+        assert _direct(api, ADMIN, THERAPIST).status_code == 403
+        assert _direct(api, PATIENT, ADMIN).status_code == 403
 
     def test_cannot_chat_with_self_or_unknown(self, api):
         assert _direct(api, PATIENT, PATIENT).status_code in (400, 403)
-        r = api.as_(ADMIN).post(f"{BASE}/conversations", json={"type": "DIRECT", "memberIds": ["nobody"]})
+        r = api.as_(THERAPIST).post(f"{BASE}/conversations", json={"type": "DIRECT", "memberIds": ["nobody"]})
         assert r.status_code == 404
 
-    def test_only_admins_create_groups(self, api, db):
-        body = {"type": "GROUP", "memberIds": [PATIENT.id, THERAPIST.id], "title": "Care team"}
-        assert api.as_(PATIENT).post(f"{BASE}/conversations", json=body).status_code == 403
-        r = api.as_(ADMIN).post(f"{BASE}/conversations", json=body)
-        assert r.status_code == 201
-        assert r.json()["title"] == "Care team"
-        stored = db.chatconversation.rows[0].title
-        assert stored.startswith("enc1.") and "Care" not in stored
-        roles = {p["userId"]: p["chatRole"] for p in r.json()["participants"]}
-        assert roles[ADMIN.id] == "ADMIN" and roles[PATIENT.id] == "MEMBER"
+    def test_group_chats_refused(self, api, db):
+        body = {"type": "GROUP", "memberIds": [PATIENT.id, PATIENT3.id], "title": "Care team"}
+        assert api.as_(THERAPIST).post(f"{BASE}/conversations", json=body).status_code == 403
+        assert api.as_(ADMIN).post(f"{BASE}/conversations", json=body).status_code == 403
+        assert db.chatconversation.rows == []
+
+    def test_contacts(self, api, db):
+        mine = api.as_(THERAPIST).get(f"{BASE}/contacts").json()
+        assert [c["userId"] for c in mine] == [PATIENT3.id, PATIENT.id]
+        assert all(c["role"] == "PATIENT" for c in mine)
+        theirs = api.as_(PATIENT).get(f"{BASE}/contacts").json()
+        assert theirs == [{"userId": THERAPIST.id, "name": "Dr. Tara", "role": "THERAPIST", "therapistId": "th-1"}]
+        assert api.as_(PATIENT2).get(f"{BASE}/contacts").json() == []
+        assert api.as_(ADMIN).get(f"{BASE}/contacts").json() == []
+        db.user.rows[3].status = "REJECTED"  # THERAPIST suspended
+        assert api.as_(PATIENT).get(f"{BASE}/contacts").json() == []
 
     def test_non_member_gets_404_everywhere(self, api):
         conv_id = _direct(api, PATIENT, THERAPIST).json()["id"]
@@ -282,8 +309,8 @@ class TestMessages:
         assert r.status_code == 400
 
     def test_reply_must_be_in_same_conversation(self, api, conv_id):
-        other = _direct(api, ADMIN, PATIENT).json()["id"]
-        foreign = _send(api, ADMIN, other, "hi").json()["id"]
+        other = _direct(api, THERAPIST, PATIENT3).json()["id"]
+        foreign = _send(api, THERAPIST, other, "hi").json()["id"]
         assert _send(api, PATIENT, conv_id, "re", replyToId=foreign).status_code == 400
         own = _send(api, THERAPIST, conv_id, "q").json()["id"]
         r = _send(api, PATIENT, conv_id, "a", replyToId=own)
@@ -356,10 +383,10 @@ class TestReceipts:
         assert api.as_(PATIENT).get(f"{BASE}/conversations/{conv_id}").json()["muted"] is False
 
     def test_conversation_list_newest_first(self, api):
-        a = _direct(api, ADMIN, PATIENT).json()["id"]
+        a = _direct(api, THERAPIST, PATIENT3).json()["id"]
         b = _direct(api, PATIENT, THERAPIST).json()["id"]
-        _send(api, PATIENT, a, "later")
-        ids = [c["id"] for c in api.as_(PATIENT).get(f"{BASE}/conversations").json()]
+        _send(api, THERAPIST, a, "later")
+        ids = [c["id"] for c in api.as_(THERAPIST).get(f"{BASE}/conversations").json()]
         assert ids == [a, b]
 
 
@@ -447,9 +474,28 @@ class TestSocketAuth:
             await authenticate_token(db, "garbage")
         with pytest.raises(Unauthorized):
             await authenticate_token(db, create_access_token(PATIENT.id, "PATIENT", 3))
-        db.user.rows[2].status = "PENDING"  # THERAPIST
+        db.user.rows[3].status = "PENDING"  # THERAPIST
         with pytest.raises(Forbidden):
             await authenticate_token(db, _token(THERAPIST))
+
+    async def test_ticket_opens_socket_but_not_rest(self, db):
+        import jwt as pyjwt
+
+        from app.services.chat.auth import issue_ticket
+        from app.tokens import decode_access_token
+
+        ticket = issue_ticket(PATIENT)
+        assert ticket["expiresIn"] == 60
+        assert (await authenticate_token(db, ticket["ticket"])).id == PATIENT.id
+        with pytest.raises(pyjwt.PyJWTError):
+            decode_access_token(ticket["ticket"])  # what every REST route uses
+
+    def test_ticket_endpoint(self, api):
+        r = api.as_(PATIENT).post(f"{BASE}/ws-ticket")
+        assert r.status_code == 200 and r.json()["expiresIn"] == 60
+        with api.websocket_connect(f"{BASE}/ws") as ws:
+            ws.send_json({"type": "auth", "data": {"token": r.json()["ticket"]}})
+            assert ws.receive_json()["type"] == "auth.ok"
 
     def test_first_frame_must_be_auth(self, api):
         with api.websocket_connect(f"{BASE}/ws") as ws:
