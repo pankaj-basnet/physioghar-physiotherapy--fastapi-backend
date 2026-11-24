@@ -18,6 +18,11 @@ from app.models.review import ReviewPage
 from app.models.visit_location import NEPAL_LAT, NEPAL_LNG
 
 
+def _none_to_empty_list(value):
+    """A Prisma relation that was not `include`d comes back as None."""
+    return [] if value is None else value
+
+
 class _CoverageChecks(BaseModel):
     """Range checks for the coverage fields a therapist may set about themselves.
 
@@ -115,6 +120,11 @@ class TherapistProfileResponse(BaseModel):
     certifications: list[CertificationResponse] = []
     workPhotos: list[WorkPhotoResponse] = []
     workPhotoConsent: bool = False
+
+    # Prisma relations: None when the row was fetched without `include`.
+    _no_relation_is_empty = field_validator(
+        "certifications", "workPhotos", mode="before"
+    )(_none_to_empty_list)
     documentSlots: list[DocumentSlot] = []
     limits: PortfolioLimits | None = None
 
@@ -236,6 +246,11 @@ class TherapistResponse(BaseModel):
     verified: bool | None = None
     certifications: list[PublicCertification] = []
     workPhotos: list[PublicWorkPhoto] = []
+
+    # These are Prisma relations: a row fetched without `include` carries None.
+    _no_relation_is_empty = field_validator(
+        "certifications", "workPhotos", mode="before"
+    )(_none_to_empty_list)
 
     @model_validator(mode="after")
     def _specialties_start_with_the_specialty(self):
