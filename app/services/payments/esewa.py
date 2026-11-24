@@ -38,6 +38,9 @@ _ENDPOINTS = {
 
 # Status-check answers that mean the money will never arrive.
 _FAILED_STATUSES = {"NOT_FOUND", "CANCELED", "CANCELLED", "FULL_REFUND", "PARTIAL_REFUND"}
+# The fields ePay v2 always signs. A callback that signs only a subset (or
+# repeats a name) is not authentic even if its HMAC happens to verify.
+_REQUIRED_SIGNED_FIELDS = {"total_amount", "transaction_uuid", "product_code", "status"}
 
 _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
@@ -72,7 +75,12 @@ def _verify_response_signature(data: dict, secret: str) -> bool:
     """
     supplied = data.get("signature") or ""
     field_names = [f.strip() for f in (data.get("signed_field_names") or "").split(",") if f.strip()]
-    if not field_names:
+    # The list comes from the callback, so a forged one could omit the amount
+    # and uuid from the HMAC while still passing a naive check. Require the
+    # canonical fields exactly once before trusting the digest at all.
+    if not _REQUIRED_SIGNED_FIELDS.issubset(field_names):
+        return False
+    if len(field_names) != len(set(field_names)):
         return False
     message = ",".join(f"{name}={data.get(name, '')}" for name in field_names)
     expected = hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
@@ -201,8 +209,17 @@ class EsewaGateway(PaymentGateway):
         if not _verify_response_signature(data, secret):
             return GatewayVerification(FAILED, detail="eSewa callback signature invalid")
 
-        if data.get("status") != "COMPLETE":
-            return GatewayVerification(CANCELLED, detail=f"eSewa status: {data.get('status')}")
+        if data.get("product_code") != settings.esewa_product_code:
+            return GatewayVerification(FAILED, detail="eSewa product code mismatch")
+
+        status = str(data.get("status") or "").upper()
+        if status != "COMPLETE":
+            # An explicit refusal ends the checkout. An unknown/transient
+            # answer must stay PENDING so reconciliation asks eSewa again;
+            # treating it as CANCELLED used to hide money that arrived later.
+            if status in _FAILED_STATUSES:
+                return GatewayVerification(CANCELLED, detail=f"eSewa status: {status}")
+            return GatewayVerification(PENDING, detail=f"eSewa status: {status or 'unknown'}")
 
         # Replay protection: the transaction_uuid we signed must be this
         # payment's (this attempt's) -- a signed callback for some other,
@@ -260,10 +277,31 @@ class EsewaGateway(PaymentGateway):
             body = resp.json()
         except ValueError:
             return GatewayVerification(PENDING, detail="eSewa status response unreadable")
+        if not isinstance(body, dict):
+            return GatewayVerification(PENDING, detail="eSewa status response unexpected")
+
+        # The status endpoint is queried by uuid, but a proxy/cached response
+        # could still describe a different transaction. Bind whatever identity
+        # fields it returns to what we asked for before acting on it.
+        returned_uuid = body.get("transaction_uuid")
+        if returned_uuid is not None and str(returned_uuid) != txn_uuid:
+            return GatewayVerification(PENDING, detail="eSewa status uuid mismatch")
+        code = body.get("product_code")
+        if code is not None and str(code) != settings.esewa_product_code:
+            return GatewayVerification(PENDING, detail="eSewa status product code mismatch")
+        amount = body.get("total_amount")
+        if amount is not None:
+            try:
+                if not amounts_equal(to_decimal(amount), payment.amount):
+                    return GatewayVerification(PENDING, detail="eSewa status amount mismatch")
+            except ValueError:
+                return GatewayVerification(PENDING, detail="eSewa status amount invalid")
 
         status = str(body.get("status") or "").upper()
         if status == "COMPLETE":
             return GatewayVerification(COMPLETED, ref=body.get("ref_id") or None)
         if status in _FAILED_STATUSES:
+            # Keep the provider's own word in the audit trail: a refund is not
+            # the same story as a plain cancellation.
             return GatewayVerification(CANCELLED, detail=f"eSewa status: {status}")
         return GatewayVerification(PENDING, detail=f"eSewa status: {status or 'unknown'}")

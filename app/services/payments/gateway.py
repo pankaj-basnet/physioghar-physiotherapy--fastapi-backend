@@ -90,7 +90,7 @@ class GatewayVerification:
 class GatewayRefund:
     """Result of a provider refund call."""
 
-    status: str  # COMPLETED | FAILED | PROCESSING
+    status: str  # COMPLETED | FAILED | PENDING (unknown outcome, retry by admin)
     provider_refund_id: str | None = None
     detail: str | None = None
 

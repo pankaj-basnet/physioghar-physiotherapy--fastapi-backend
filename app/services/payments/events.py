@@ -6,6 +6,7 @@ processing crashed stays RECEIVED/FAILED and reconciliation picks it up again.
 Payloads are stored with secrets redacted.
 """
 
+import base64
 import hashlib
 import json
 import logging
@@ -26,6 +27,27 @@ MAX_ATTEMPTS = 5
 _REDACT = {"signature", "token", "secret", "password", "card", "card_number", "cvv", "cvc"}
 
 
+def _redact_encoded_json(value: str) -> str:
+    """eSewa puts its whole signed response in a base64 JSON `data` field.
+    Redacting only the outer keys left the signature inside that blob in the
+    database, so decode it, clean it and put the safe copy back."""
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        raw = base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
+        decoded = json.loads(raw)
+    except Exception:
+        # Cannot prove the blob has no signature: store no part of it.
+        return "[redacted]"
+    if not isinstance(decoded, dict):
+        return "[redacted]"
+    try:
+        safe = json.dumps(redact(decoded), separators=(",", ":"))
+    except Exception:
+        return "[redacted]"
+    return base64.b64encode(safe.encode()).decode()
+
+
 def redact(payload: dict) -> dict:
     clean = {}
     for key, value in (payload or {}).items():
@@ -33,6 +55,8 @@ def redact(payload: dict) -> dict:
             clean[key] = "[redacted]"
         elif isinstance(value, dict):
             clean[key] = redact(value)
+        elif str(key).lower() == "data" and isinstance(value, str):
+            clean[key] = _redact_encoded_json(value)
         elif isinstance(value, (str, int, float, bool)) or value is None:
             clean[key] = value if not isinstance(value, str) else value[:2000]
         else:

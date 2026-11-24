@@ -212,14 +212,16 @@ async def _back_to_cart(db: Prisma, purchase) -> None:
     )
 
 
-async def activate_after_payment(db: Prisma, payment):
+async def activate_after_payment(db: Prisma, payment, *, strict: bool = False):
     """Returns "COMPLETED", None if already applied, or "REFUND_REQUIRED" when
     the money arrived for a hold that had already been given up."""
     from app.services.payments.booking import open_refund_case
 
     purchase = await db.packagepurchase.find_unique(where={"id": payment.packagePurchaseId})
     if purchase is None:
-        await open_refund_case(db, payment, note="Package purchase no longer exists")
+        await open_refund_case(
+            db, payment, note="Package purchase no longer exists", strict=strict
+        )
         return "REFUND_REQUIRED"
     if purchase.paymentId == payment.id and purchase.status in (ACTIVE, COMPLETED):
         return None
@@ -233,7 +235,9 @@ async def activate_after_payment(db: Prisma, payment):
             },
         )
         return "COMPLETED"
-    await open_refund_case(db, payment, note="Paid after the package hold had ended")
+    await open_refund_case(
+        db, payment, note="Paid after the package hold had ended", strict=strict
+    )
     return "REFUND_REQUIRED"
 
 

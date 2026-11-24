@@ -1,5 +1,6 @@
 import json
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -216,6 +217,43 @@ class Settings(BaseSettings):
                 "SMS_PROVIDER=console logs OTP codes and is refused when "
                 "UVICORN_RELOAD is false (production); use sparrow or none"
             )
+        return self
+
+    @field_validator("esewa_env")
+    @classmethod
+    def _validate_esewa_env(cls, value: str) -> str:
+        env = (value or "").strip().lower()
+        if env not in {"uat", "prod"}:
+            raise ValueError(f"ESEWA_ENV must be 'uat' or 'prod', got {value!r}")
+        return env
+
+    @field_validator("khalti_env")
+    @classmethod
+    def _validate_khalti_env(cls, value: str) -> str:
+        env = (value or "").strip().lower()
+        if env not in {"test", "live"}:
+            raise ValueError(f"KHALTI_ENV must be 'test' or 'live', got {value!r}")
+        return env
+
+    @model_validator(mode="after")
+    def _validate_payment_urls(self) -> "Settings":
+        def public(url: str, name: str) -> None:
+            parsed = urlparse((url or "").strip())
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https" or host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost"):
+                raise ValueError(
+                    f"{name} must be a public https:// URL in live mode, got {url!r}"
+                )
+
+        # A typo in the env selector used to fall through to the sandbox while
+        # the merchant panel was live. Validate it, and refuse localhost return
+        # URLs once real money can be charged.
+        if self.esewa_env == "prod":
+            public(self.esewa_success_url, "ESEWA_SUCCESS_URL")
+            public(self.esewa_failure_url, "ESEWA_FAILURE_URL")
+        if self.khalti_env == "live":
+            public(self.khalti_return_url, "KHALTI_RETURN_URL")
+            public(self.app_public_url, "APP_PUBLIC_URL")
         return self
 
     @field_validator("algorithm")

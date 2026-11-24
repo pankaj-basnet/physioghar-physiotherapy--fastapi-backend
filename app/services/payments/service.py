@@ -46,22 +46,33 @@ async def start_attempt(
     patient finishes them -- see the duplicate-charge guard below). Raises
     whatever the gateway raises, after recording the failed attempt.
     """
-    previous = await db.paymentattempt.count(where={"paymentId": payment.id})
-    attempt_no = (previous or 0) + 1
-    request_ref = _request_ref(payment.id, attempt_no)
-    if previous:
-        await db.paymentattempt.update_many(
-            where={"paymentId": payment.id, "status": ATTEMPT_INITIATED},
-            data={"status": ATTEMPT_SUPERSEDED},
-        )
-    attempt = await db.paymentattempt.create(
-        data={
-            "paymentId": payment.id,
-            "attemptNo": attempt_no,
-            "provider": gateway.name,
-            "requestRef": request_ref,
-        }
-    )
+    # Two retries can count the same number of attempts and collide on the
+    # (paymentId, attemptNo) unique key. Recount and try the next slot rather
+    # than turning a harmless race into a 500 for the patient.
+    for _ in range(3):
+        previous = await db.paymentattempt.count(where={"paymentId": payment.id})
+        attempt_no = (previous or 0) + 1
+        request_ref = _request_ref(payment.id, attempt_no)
+        if previous:
+            await db.paymentattempt.update_many(
+                where={"paymentId": payment.id, "status": ATTEMPT_INITIATED},
+                data={"status": ATTEMPT_SUPERSEDED},
+            )
+        try:
+            attempt = await db.paymentattempt.create(
+                data={
+                    "paymentId": payment.id,
+                    "attemptNo": attempt_no,
+                    "provider": gateway.name,
+                    "requestRef": request_ref,
+                }
+            )
+            break
+        except Exception as exc:
+            if type(exc).__name__ != "UniqueViolationError":
+                raise
+    else:
+        raise GatewayError("Could not allocate a payment attempt number")
     try:
         initiation = await gateway.initiate(db, payment, payload, request_ref=request_ref)
     except Exception as exc:
@@ -219,50 +230,133 @@ async def process_verification(
             data["providerTxnId"] = verification.ref
             data["transactionRef"] = verification.ref
 
-    try:
-        payment, changed = await transition_payment(
-            db, payment, target,
-            source=source, actor_id=actor_id,
-            detail=verification.detail, data=data,
-        )
-    except InvalidTransition as exc:
-        logger.info("Ignoring %s verdict for payment %s: %s", source, payment.id, exc)
-        return payment, status_of(payment)
-    except Exception as exc:
-        if type(exc).__name__ != "UniqueViolationError":
-            raise
-        # This provider transaction already settled a different payment.
-        logger.warning(
-            "Provider txn %s already used; refusing it for payment %s",
-            verification.ref, payment.id,
-        )
-        payment, changed = await transition_payment(
-            db, payment, FAILED, source=source, actor_id=actor_id,
-            detail="Provider transaction already used by another payment",
-        )
-        target = FAILED
+    # The payment transition and everything that makes the money mean a
+    # booking (or a recorded refund) commit together. A crash between the two
+    # used to leave captured money with a PENDING_HOLD that nobody repaired.
+    # Delivering the "booked" push is deliberately deferred until after the
+    # commit: a slow notification service must not hold a DB transaction open.
+    deferred_sessions: list[str] = []
+    if notify is not None:
+        def collect(session_id: str) -> None:
+            deferred_sessions.append(session_id)
+        tx_notify = collect
+    else:
+        tx_notify = None
 
-    await _mark_attempt(db, attempt, target, verification.detail)
+    # Notifications written by the booking/refund follow-ups must not start a
+    # push task while the transaction client is still open.
+    from app.services.push.dispatch import defer_pushes
 
-    if not changed:
-        # Someone else applied this (or a conflicting) verdict first; they ran
-        # the follow-ups. Report where the payment actually is.
-        now = status_of(payment)
-        return payment, ("already_completed" if now == COMPLETED else now)
+    async with defer_pushes(db), db.tx() as tx:
+        try:
+            payment, changed = await transition_payment(
+                tx, payment, target,
+                source=source, actor_id=actor_id,
+                detail=verification.detail, data=data,
+            )
+        except InvalidTransition as exc:
+            logger.info("Ignoring %s verdict for payment %s: %s", source, payment.id, exc)
+            return payment, status_of(payment)
+        except Exception as exc:
+            if type(exc).__name__ != "UniqueViolationError":
+                raise
+            # This provider transaction already settled a different payment.
+            logger.warning(
+                "Provider txn %s already used; refusing it for payment %s",
+                verification.ref, payment.id,
+            )
+            payment, changed = await transition_payment(
+                tx, payment, FAILED, source=source, actor_id=actor_id,
+                detail="Provider transaction already used by another payment",
+            )
+            target = FAILED
 
-    if target in (FAILED, CANCELLED):
-        # A failed or cancelled gateway payment frees its tentative slot at once,
-        # so a failure never leaves the time looking booked.
-        await release_hold_after_failure(db, payment)
-        return payment, target
+        await _mark_attempt(tx, attempt, target, verification.detail)
 
-    await _announce_completion(db, payment)
-    # The slot was never locked while the payment was pending — promote the
-    # hold to a real booking now, or flag a conflict if the slot got taken.
-    promote_result = await promote_hold_after_payment(db, payment, notify)
-    if promote_result in ("CONFLICT", "REFUND_REQUIRED"):
-        return payment, promote_result
-    return payment, COMPLETED
+        if not changed:
+            # Someone else applied this (or a conflicting) verdict first; they
+            # ran the follow-ups. Report where the payment actually is.
+            now = status_of(payment)
+            already = getattr(payment, "providerTxnId", None)
+            if (
+                now == COMPLETED
+                and target == COMPLETED
+                and verification.ref
+                and already
+                and verification.ref != already
+            ):
+                # We lost the CAS to a success from a *different* transaction:
+                # a second charge for the same booking still needs escalation.
+                await _flag_duplicate_charge(tx, payment, verification, attempt)
+            return payment, ("already_completed" if now == COMPLETED else now)
+
+        if target in (FAILED, CANCELLED):
+            # A failed or cancelled gateway payment frees its tentative slot at
+            # once, so a failure never leaves the time looking booked.
+            await release_hold_after_failure(tx, payment)
+            return payment, target
+
+        await _announce_completion(tx, payment)
+        # The slot was never locked while the payment was pending — promote the
+        # hold to a real booking now, or flag a conflict if the slot got taken.
+        promote_result = await promote_hold_after_payment(tx, payment, tx_notify)
+        result = promote_result if promote_result in ("CONFLICT", "REFUND_REQUIRED") else COMPLETED
+
+    for session_id in deferred_sessions:
+        pending = notify(session_id)
+        if hasattr(pending, "__await__"):
+            await pending
+    return payment, result
+
+
+async def repair_stuck_completion(db: Prisma, payment, notify=None) -> str:
+    """Finish the booking side of a payment that is already captured.
+
+    A captured payment with a PENDING_HOLD session means the first completion
+    failed after the status change (or an older deployment never made the two
+    atomic). Re-running the promotion is safe: it is a no-op once the session
+    is SCHEDULED and opens exactly one refund case on a lost slot. This never
+    asks the provider again, so it cannot double-charge or re-announce money.
+    """
+    if status_of(payment) not in CAPTURED_STATUSES:
+        return "skipped:pending-payment"
+    from app.services.session import get_session
+
+    deferred_sessions: list[str] = []
+    if notify is not None:
+        def collect(session_id: str) -> None:
+            deferred_sessions.append(session_id)
+        tx_notify = collect
+    else:
+        tx_notify = None
+
+    from app.services.push.dispatch import defer_pushes
+
+    if getattr(payment, "packagePurchaseId", None):
+        async with defer_pushes(db), db.tx() as tx:
+            result = await promote_hold_after_payment(tx, payment, tx_notify)
+        if result in ("CONFLICT", "REFUND_REQUIRED"):
+            outcome = result.lower()
+        else:
+            outcome = "repaired" if result == "COMPLETED" else "none"
+    else:
+        if not payment.sessionId:
+            return "skipped:no-session"
+        held = await get_session(db, payment.sessionId)
+        if not held or held.get("status") != "PENDING_HOLD":
+            return "none"
+        async with defer_pushes(db), db.tx() as tx:
+            result = await promote_hold_after_payment(tx, payment, tx_notify)
+        if result in ("CONFLICT", "REFUND_REQUIRED"):
+            outcome = result.lower()
+        else:
+            outcome = "repaired" if result == "COMPLETED" else "none"
+
+    for session_id in deferred_sessions:
+        pending = notify(session_id)
+        if hasattr(pending, "__await__"):
+            await pending
+    return outcome
 
 
 async def verify_with_provider(
@@ -278,4 +372,22 @@ async def verify_with_provider(
         return await gateway.verify(db, payment, params, expected_ref=expected_ref)
     except GatewayError as exc:
         logger.warning("Verification of payment %s on %s failed: %s", payment.id, gateway.name, exc)
+        raise
+
+
+async def lookup_with_provider(
+    db: Prisma, payment, gateway: PaymentGateway, attempt=None
+) -> GatewayVerification:
+    """Ask the provider directly, with no browser callback at all.
+
+    A mobile client that was killed mid-checkout has no signed eSewa `data`
+    blob to forward. Feeding empty params to `verify()` would look like a
+    hostile callback and fail a payment the customer actually completed.
+    Reconciliation uses this path; so does `confirm` when no reference was
+    supplied. GatewayError propagates exactly as above.
+    """
+    try:
+        return await gateway.lookup(db, payment, attempt)
+    except GatewayError as exc:
+        logger.warning("Lookup of payment %s on %s failed: %s", payment.id, gateway.name, exc)
         raise
