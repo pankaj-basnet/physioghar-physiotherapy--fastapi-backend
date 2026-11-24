@@ -143,6 +143,10 @@ model User {
   notifications Notification[]
   deviceTokens  DeviceToken[]
   notificationPreferences NotificationPreference[]
+  chatParticipations       ChatParticipant[]
+  chatMessages             ChatMessage[]      @relation("ChatMessageSender")
+  chatAttachments          ChatAttachment[]
+  chatConversationsCreated ChatConversation[] @relation("ChatConversationCreator")
 
   @@index([role])
   @@index([status])
@@ -1511,4 +1515,112 @@ model TherapistWorkPhoto {
   createdAt   DateTime  @default(now())
 
   @@index([therapistId])
+}
+
+// ---------------------------------------------------------------------------
+// Chat (see docs/chat.md). Text columns marked 🔒 hold AES-256-GCM ciphertext
+// ("enc1.…"); CHECK constraints added by migrations/20261125090000_chat reject
+// anything else. Prisma cannot express those checks, so `prisma db push` does
+// not create them — use `prisma migrate deploy` outside local development.
+// ---------------------------------------------------------------------------
+
+enum ChatConversationType {
+  DIRECT
+  GROUP
+}
+
+enum ChatParticipantRole {
+  MEMBER
+  ADMIN
+}
+
+enum ChatMessageType {
+  TEXT
+  IMAGE
+  FILE
+  SYSTEM
+}
+
+model ChatConversation {
+  id            String               @id @default(cuid())
+  type          ChatConversationType
+  /// 🔒 Group name. Always null for a direct chat.
+  title         String?
+  /// "smallerUserId:largerUserId" for a direct chat, so the pair is unique and
+  /// reused. Null for a group.
+  directKey     String?              @unique
+  createdById   String?
+  createdBy     User?                @relation("ChatConversationCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  /// Highest `seq` handed out. Bumped under a row lock, so seqs are gap-free.
+  lastSeq       Int                  @default(0)
+  lastMessageAt DateTime             @default(now())
+  createdAt     DateTime             @default(now())
+
+  participants ChatParticipant[]
+  messages     ChatMessage[]
+  attachments  ChatAttachment[]
+
+  @@index([lastMessageAt])
+}
+
+model ChatParticipant {
+  conversationId   String
+  conversation     ChatConversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role             ChatParticipantRole @default(MEMBER)
+  /// Messages up to this seq reached one of the member's devices (grey ✓✓).
+  lastDeliveredSeq Int                 @default(0)
+  /// Messages up to this seq were on the member's screen (blue ✓✓).
+  lastReadSeq      Int                 @default(0)
+  /// No push for this conversation.
+  muted            Boolean             @default(false)
+  joinedAt         DateTime            @default(now())
+
+  @@id([conversationId, userId])
+  @@index([userId])
+}
+
+model ChatMessage {
+  id             String           @id @default(cuid())
+  conversationId String
+  conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  /// Position in the conversation, 1, 2, 3… with no gaps.
+  seq            Int
+  senderId       String?
+  sender         User?            @relation("ChatMessageSender", fields: [senderId], references: [id], onDelete: SetNull)
+  /// Client-generated UUID. A resend with the same id returns the stored row.
+  clientMsgId    String
+  type           ChatMessageType  @default(TEXT)
+  /// 🔒 Text or caption. Null once deleted.
+  body           String?
+  attachmentId   String?          @unique
+  attachment     ChatAttachment?  @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  replyToId      String?
+  replyTo        ChatMessage?     @relation("ChatMessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        ChatMessage[]    @relation("ChatMessageReply")
+  createdAt      DateTime         @default(now())
+  editedAt       DateTime?
+  deletedAt      DateTime?
+
+  @@unique([conversationId, seq])
+  @@unique([senderId, clientMsgId])
+}
+
+model ChatAttachment {
+  id             String           @id @default(cuid())
+  conversationId String
+  conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  /// Random file name under Upload/Chat/{conversationId}/; contents encrypted.
+  storageKey     String
+  /// 🔒 Original file name.
+  fileName       String
+  mimeType       String
+  size           Int
+  uploadedById   String?
+  uploadedBy     User?            @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  createdAt      DateTime         @default(now())
+  message        ChatMessage?
+
+  @@index([conversationId])
 }

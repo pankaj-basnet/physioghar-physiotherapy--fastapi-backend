@@ -111,6 +111,22 @@ class Settings(BaseSettings):
 
     upload_dir: str = "./Upload"
 
+    # --- Chat (docs/chat.md) ---
+    # Comma-separated "keyId:base64key" pairs, newest first. Generate one with
+    #   uv run python -m app.services.chat.crypto generate-key
+    # Empty: the API still boots, but every chat route answers 503. Back the key
+    # up apart from the database: without it no message can ever be read again.
+    chat_encryption_keys: str = ""
+    # Largest attachment, in megabytes. Keep the web and mobile limits in sync.
+    chat_max_upload_mb: int = Field(10, ge=1, le=100)
+    # False: chat pushes say only "New message", never the text.
+    chat_push_show_preview: bool = True
+    # True fans WebSocket events out through Redis (REDIS_URL), which is required
+    # once the API runs as more than one process or server.
+    chat_redis_enabled: bool = False
+    # How long a signed attachment link stays valid.
+    chat_attachment_url_ttl_hours: int = Field(24, ge=1, le=168)
+
     # Public base URL of the Next.js frontend — used to build payment gateway
     # return/callback URLs (Khalti return_url, etc.). Must be publicly reachable
     # when gateways need to redirect the user back.
