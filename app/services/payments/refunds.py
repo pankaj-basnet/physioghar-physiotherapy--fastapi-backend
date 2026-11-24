@@ -229,11 +229,17 @@ async def _complete(
 async def _reverse_referral_award(db, session_id: str) -> None:
     """A referral paid for a visit whose money all went back is taken back."""
     from app.services.points import reverse_for_session
+    from app.services.therapist_credits import reverse_therapist_session_credits
 
     try:
         await reverse_for_session(db, session_id, "Session refunded")
     except Exception:
         logger.exception("Could not reverse the referral award for session %s", session_id)
+
+    try:
+        await reverse_therapist_session_credits(db, session_id)
+    except Exception:
+        logger.exception("Could not reverse therapist credits for session %s", session_id)
 
 
 async def _fail(db, refund, payment, txn, previous_status, error, actor_id, refund_fields=None):

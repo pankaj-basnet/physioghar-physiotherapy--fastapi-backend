@@ -81,6 +81,8 @@ from app.models.points import (
     PointsConfig,
     ReferralEntry,
     ReferralSummaryResponse,
+    TherapistCreditSummaryResponse,
+    TherapistMonthlyGoalResponse,
 )
 from app.models.device import (
     DeviceRegisterRequest,
