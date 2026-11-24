@@ -106,62 +106,50 @@ async def create_new_report(
     # FastAPI sets Form(...) defaults to "" when no form data is sent,
     # so if patientId is empty we know the client sent JSON.
     if patientId:
-        # ── multipart flow: save files, build fileUrl ──
+        # ── multipart flow: check the visit, then save files ──
+        is_therapist = current_user.role == Role.THERAPIST
 
         # resolve therapistId from the current user
         therapist = await db.therapist.find_unique(where={"userId": current_user.id})
-        if not sessionId:
+        if is_therapist and therapist is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+
+        # A therapist files a report against one of their own completed visits.
+        # Admins may file a general report with no visit attached.
+        if is_therapist and not sessionId:
             raise HTTPException(
-                status_code=400,
+                status_code=status.HTTP_400_BAD_REQUEST,
                 detail="A session is required to upload a patient report",
             )
-        session = await db.session.find_unique(where={"id": sessionId})
 
-        if session is None:
-            raise HTTPException(status_code=404, detail="Session not found")
+        if sessionId:
+            session = await db.session.find_unique(where={"id": sessionId})
+            if session is None:
+                raise HTTPException(status_code=404, detail="Session not found")
 
-        if session.status != "COMPLETED":
-            raise HTTPException(
-                status_code=409,
-                detail="Patient reports can only be shared after the visit is completed",
-            )
-
-        if session.patientId != patientId:
-            raise HTTPException(
-                status_code=400,
-                detail="Patient does not belong to this visit")
-
-        if current_user.role == Role.THERAPIST:
-            if therapist is None:
-                raise HTTPException(status_code=403)
-
-            if session.therapistId != therapist.id:
+            # Ownership first, so another therapist's visit reveals nothing
+            # about its patient or status.
+            if is_therapist and session.therapistId != therapist.id:
                 raise HTTPException(
-                    status_code=403,
+                    status_code=status.HTTP_403_FORBIDDEN,
                     detail="This visit belongs to another therapist",
                 )
 
+            if session.patientId != patientId:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Patient does not belong to this visit",
+                )
+
+            if is_therapist and session.status != "COMPLETED":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Patient reports can only be shared after the visit is completed",
+                )
+
+        # Files are written only once the request is known to be allowed.
         urls = await _save_files(patientId, files)
         fileUrl = urls[0] if len(urls) == 1 else ",".join(urls) if urls else None
-
-
-        # A therapist may only file a report for a patient they have actually
-        # visited (non-cancelled booking). Admins are exempt.
-        if current_user.role == Role.THERAPIST:
-            if therapist is None:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
-            booked = await db.session.count(
-                where={
-                    "therapistId": therapist.id,
-                    "patientId": patientId,
-                    "status": {"notIn": ["CANCELLED", "PENDING_HOLD"]},
-                }
-            )
-            if booked == 0:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="No booking with this patient",
-                )
 
         report = await create_report(db, {
             "patientId": patientId,
