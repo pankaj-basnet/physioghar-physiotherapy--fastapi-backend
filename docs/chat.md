@@ -256,6 +256,17 @@ conversation (text) or attachment (file). Ciphertext copied anywhere else fails 
 
 ---
 
+## Clients
+
+| Client | Where | Notes |
+|---|---|---|
+| Web (`pv-core-web`) | `src/lib/chat/store.ts`, `src/context/chat.tsx`, `src/components/chat/ChatPage.tsx`, pages `/patient/messages` and `/therapist/messages` | All REST goes through the `src/app/api/chat/[...path]` route handler (allowlist, adds the httpOnly session token). The socket connects straight to the backend with a `/ws-ticket` ticket. Deep links: `?therapist=<profileId>`, `?user=<userId>`, `?c=<conversationId>`. CSP `connect-src` allows `wss:`. |
+| Mobile (`pv-core-mobile`) | `lib/features/chat/` | Inbox at `/patient/messages` and `/therapist/messages` (alias `/messages`), conversation full screen at `/chat/:id`. Sends the access token in the first frame. Closes the socket in the background so the server pushes; push taps with `type: chat.message` open the conversation; Android channel `chat`. |
+
+Both clients keep the reliability rules above (resend with the same `clientMsgId`, catch up with
+`afterSeq` after every `auth.ok`, backoff 1 s → 30 s) and only send `message.read` while the
+conversation is on screen.
+
 ## Operations notes
 
 - Files live in `Upload/Chat/{conversationId}/` (encrypted). Back them up together with the database.
