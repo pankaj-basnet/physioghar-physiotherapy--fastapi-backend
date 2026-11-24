@@ -73,6 +73,19 @@ async def after_status_change(db: Prisma, session_id: str, new_status) -> list[s
     )
     if status == "COMPLETED" and session is not None:
         try:
+            from app.services.therapist_credits import (
+                award_monthly_session_goal,
+                award_session_credit,
+            )
+            await award_session_credit(db, session)
+            await award_monthly_session_goal(db, session)
+        except Exception:
+            logger.exception(
+                "Could not award therapist credits for session %s",
+                session_id,
+            )
+
+        try:
             from app.services.points import announce_awards, award_referral_for_session
 
             await announce_awards(db, await award_referral_for_session(db, session))
@@ -86,6 +99,18 @@ async def after_status_change(db: Prisma, session_id: str, new_status) -> list[s
 
             settled = [*settled, *await on_visit_completed(db, session)]
     if status == "CANCELLED":
+
+        try:
+            from app.services.therapist_credits import reverse_therapist_session_credits
+
+            await reverse_therapist_session_credits(db, session_id)
+        except Exception:
+            logger.exception(
+                "Could not reverse therapist credits for session %s",
+                session_id,
+            )
+
+        
         from app.services.points import reverse_booking_award
 
         # A booking that never happened takes back the referral points held

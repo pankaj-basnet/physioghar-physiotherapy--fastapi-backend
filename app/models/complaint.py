@@ -8,7 +8,7 @@ class ComplaintCreate(BaseModel):
     complainantName: str = Field(min_length=1, max_length=200)
     againstId: str = Field(min_length=1, max_length=64)
     againstName: str = Field(min_length=1, max_length=200)
-    category: str = Field(min_length=1, max_length=100)
+    category: list[str] = Field(min_length=1, max_length=100)
     priority: str = Field(default="Normal", max_length=16)
     description: str = Field(min_length=1, max_length=5000)
     bookingId: str | None = Field(default=None, max_length=64)

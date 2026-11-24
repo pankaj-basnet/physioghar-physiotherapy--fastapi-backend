@@ -68,6 +68,9 @@ DEFAULT_CONFIG = {
         "Join me on Sahayatri Physio, for physiotherapy at home or to work as a "
         "physiotherapist. Sign up with my code {code}: {link}"
     ),
+    "therapistSessionCredit": 10,
+    "therapistSessionGoalTarget": 20,
+    "therapistSessionGoalCredit": 500,
 }
 
 
@@ -542,7 +545,34 @@ async def mature_pending(db: Prisma, user_id: str) -> int:
     }
 
     maturing = await db.pointtransaction.find_many(where=where)
-    moved = await db.pointtransaction.update_many(where=where, data={"status": "AVAILABLE"})
+    eligible = []
+    
+    for row in maturing or []:
+        if (
+            row.type == "SESSION_CREDIT"
+            and row.refType == "SESSION"
+            and row.refId
+        ):
+            session = await db.session.find_unique(where={"id": row.refId})
+            if (
+                session is not None
+                and getattr(session, "completionDisputedAt", None) is not None
+            ):
+                continue
+        eligible.append(row)
+
+    if not eligible:
+        return 0
+
+    eligible_ids = [row.id for row in eligible]
+    moved = await db.pointtransaction.update_many(
+        where={
+            "id": {"in": eligible_ids},
+            "status": "PENDING",
+            "createdAt": {"lte": cutoff},
+        },
+        data={"status": "AVAILABLE"},
+    )
 
     cleared = sum(row.delta for row in (maturing or []) if row.delta > 0)
     if cleared > 0:
