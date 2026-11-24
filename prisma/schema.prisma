@@ -54,6 +54,8 @@ enum PointTxType {
   REDEMPTION
   ADJUSTMENT
   EXPIRY
+  SESSION_CREDIT
+  GOAL_CREDIT
 }
 
 enum PointTxStatus {
@@ -694,6 +696,27 @@ model PointTransaction {
 
   @@index([userId, status])
   @@index([userId, createdAt])
+}
+
+model TherapistCreditGoal {
+  id           String   @id @default(cuid())
+  therapistId  String
+  goalType     String
+  target       Int
+  creditAmount Int
+
+  periodStart  DateTime
+  periodEnd    DateTime
+
+  currentCount Int      @default(0)
+  status       String   @default("ACTIVE")
+  achievedAt   DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([therapistId, goalType, periodStart])
+  @@index([therapistId, status])
+  @@index([periodStart, periodEnd])
 }
 
 model Notification {

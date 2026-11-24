@@ -94,6 +94,8 @@ class NotificationType(StrEnum):
     REFERRAL_JOINED = "REFERRAL_JOINED"
     REFERRAL_REWARDED = "REFERRAL_REWARDED"
     POINTS_MATURED = "POINTS_MATURED"
+    SESSION_CREDIT_EARNED = "SESSION_CREDIT_EARNED"
+    MONTHLY_GOAL_ACHIEVED = "MONTHLY_GOAL_ACHIEVED"
 
     # -- Reminders --
     SESSION_REMINDER_24H = "SESSION_REMINDER_24H"
@@ -181,6 +183,8 @@ _REWARDS = (
     NotificationType.REFERRAL_JOINED,
     NotificationType.REFERRAL_REWARDED,
     NotificationType.POINTS_MATURED,
+    NotificationType.SESSION_CREDIT_EARNED,
+    NotificationType.MONTHLY_GOAL_ACHIEVED,
 )
 _REMINDERS = (
     NotificationType.SESSION_REMINDER_24H,
@@ -1365,4 +1369,46 @@ async def notify_points_matured(db: Prisma, user_id: str, points: int) -> None:
         values={"points": str(points)},
         ref_type=RefType.POINTS,
         once=False,
+    )
+
+
+async def notify_session_credit_earned(
+    db: Prisma,
+    user_id: str,
+    points: int,
+    *,
+    session_id: str,
+) -> None:
+    """Notify a therapist after a completed session earns credit points."""
+    await _announce(
+        db,
+        user_id,
+        type=NotificationType.SESSION_CREDIT_EARNED,
+        values={"points": str(points)},
+        ref_type=RefType.SESSION,
+        ref_id=session_id,
+        audience=Audience.THERAPIST,
+    )
+
+
+async def notify_monthly_goal_achieved(
+    db: Prisma,
+    user_id: str,
+    *,
+    target: int,
+    points: int,
+    goal_id: str,
+) -> None:
+    """Notify a therapist after reaching a monthly session-credit goal."""
+    await _announce(
+        db,
+        user_id,
+        type=NotificationType.MONTHLY_GOAL_ACHIEVED,
+        values={
+            "target": str(target),
+            "points": str(points),
+        },
+        ref_type=RefType.POINTS,
+        ref_id=goal_id,
+        audience=Audience.THERAPIST,
     )
