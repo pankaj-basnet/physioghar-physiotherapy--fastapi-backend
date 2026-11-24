@@ -26,7 +26,8 @@ from app import settings
 from . import events
 from .gateway import CANCELLED, PENDING, GatewayConfigError, GatewayError, GatewayUnsupported
 from .registry import get_gateway
-from .service import process_verification
+from .service import process_verification, repair_stuck_completion
+from .state import CAPTURED_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,35 @@ async def _retry_events(db: Prisma, notify=None) -> int:
     return retried
 
 
+async def _repair_stuck_completions(db: Prisma, *, limit: int, notify=None) -> int:
+    """Find captured payments whose hold was never promoted and finish them.
+
+    The usual reconciliation query only looks at PENDING/CANCELLED payments, so
+    a crash after a compare-and-set left money captured with a hold forever.
+    """
+    holds = await db.session.find_many(where={"status": "PENDING_HOLD"}, take=limit)
+    held_ids = [str(getattr(h, "id", "")) for h in (holds or []) if getattr(h, "id", None)]
+    if not held_ids:
+        return 0
+    payments = await db.payment.find_many(
+        where={
+            "sessionId": {"in": held_ids},
+            "status": {"in": list(CAPTURED_STATUSES)},
+        },
+        take=limit,
+    )
+    repaired = 0
+    for payment in payments or []:
+        try:
+            result = await repair_stuck_completion(db, payment, notify)
+        except Exception:
+            logger.exception("Could not repair completion of payment %s", getattr(payment, "id", "?"))
+            continue
+        if result == "repaired":
+            repaired += 1
+    return repaired
+
+
 async def reconcile(db: Prisma, *, limit: int = 100, notify=None) -> dict:
     now = datetime.now(timezone.utc)
     stale_before = now - timedelta(minutes=settings.payment_reconcile_after_minutes)
@@ -140,6 +170,7 @@ async def reconcile(db: Prisma, *, limit: int = 100, notify=None) -> dict:
         summary["checked"] += 1
         summary["results"][result] = summary["results"].get(result, 0) + 1
 
+    summary["completionsRepaired"] = await _repair_stuck_completions(db, limit=limit, notify=notify)
     summary["eventsRetried"] = await _retry_events(db, notify)
     summary["refundsOverdue"] = await flag_overdue_refunds(db)
     logger.info("Payment reconciliation: %s", summary)

@@ -16,6 +16,34 @@ logger = logging.getLogger(__name__)
 Notify = Callable[[str], Awaitable[None] | None]
 
 
+async def _conflict_and_refund(db: Prisma, payment, held: dict):
+    """A paid hold whose slot is gone: cancel it and actually open the refund.
+
+    Cancelling the session used to be the whole branch, so the admin notice
+    said "refund required" while no refund case existed.
+    """
+    from app.services.notification import log_admin_notification
+    from app.services.session import update_session
+    from app.services.session_lifecycle import after_status_change
+
+    await update_session(db, held["id"], {"status": "CANCELLED"})
+    await after_status_change(db, held["id"], "CANCELLED")
+    await log_admin_notification(
+        db,
+        category="refund",
+        message=(
+            f"Payment {payment.id} settled but its time slot was taken — "
+            f"session {held['id']} cancelled; refund required."
+        ),
+        action_type="refund",
+        action_id=payment.id,
+    )
+    await open_refund_case(
+        db, payment, note="Paid but the time slot was taken", strict=True
+    )
+    return "CONFLICT"
+
+
 async def promote_hold_after_payment(db: Prisma, payment, notify: Notify | None = None):
     """Lift a PENDING_HOLD session to SCHEDULED once its payment is confirmed.
 
@@ -30,7 +58,7 @@ async def promote_hold_after_payment(db: Prisma, payment, notify: Notify | None 
     if getattr(payment, "packagePurchaseId", None):
         from app.services.package_purchase import activate_after_payment
 
-        return await activate_after_payment(db, payment)
+        return await activate_after_payment(db, payment, strict=True)
     if not payment.sessionId:
         return None
     held = await get_session(db, payment.sessionId)
@@ -53,7 +81,9 @@ async def promote_hold_after_payment(db: Prisma, payment, notify: Notify | None 
             action_type="refund",
             action_id=payment.id,
         )
-        await open_refund_case(db, payment, note="Paid after the booking had ended")
+        await open_refund_case(
+            db, payment, note="Paid after the booking had ended", strict=True
+        )
         return "REFUND_REQUIRED"
     if await is_slot_booked(
         db,
@@ -62,20 +92,15 @@ async def promote_hold_after_payment(db: Prisma, payment, notify: Notify | None 
         held["time"],
         exclude_session_id=held["id"],
     ):
-        await update_session(db, held["id"], {"status": "CANCELLED"})
-        await after_status_change(db, held["id"], "CANCELLED")
-        await log_admin_notification(
-            db,
-            category="refund",
-            message=(
-                f"Payment {payment.id} settled but its time slot was taken — "
-                f"session {held['id']} cancelled; refund required."
-            ),
-            action_type="refund",
-            action_id=payment.id,
-        )
-        return "CONFLICT"
-    await update_session(db, held["id"], {"status": "SCHEDULED"})
+        return await _conflict_and_refund(db, payment, held)
+    try:
+        # The partial unique index on active slots is the real arbiter. Two
+        # holds can both pass is_slot_booked; only one may become SCHEDULED.
+        await update_session(db, held["id"], {"status": "SCHEDULED"})
+    except Exception as exc:
+        if type(exc).__name__ != "UniqueViolationError":
+            raise
+        return await _conflict_and_refund(db, payment, held)
     from types import SimpleNamespace
 
     from app.services.points import award_referral_for_booking
@@ -124,6 +149,7 @@ async def open_refund_case(
     amount=None,
     reason: str = "CANCELLATION",
     source: str = "SYSTEM",
+    strict: bool = False,
 ):
     """Open a PENDING refund case for captured money whose booking is gone.
 
@@ -172,6 +198,10 @@ async def open_refund_case(
         )
     except Exception:
         logger.exception("Could not open a refund case for payment %s", payment.id)
+        # Settlement calls this inside its transaction: a failed case must
+        # abort the settlement rather than commit money with no way back.
+        if strict:
+            raise
         return None
     try:
         from app.services.notification_events import notify_refund_opened

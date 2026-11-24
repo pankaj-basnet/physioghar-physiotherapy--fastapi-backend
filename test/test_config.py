@@ -59,6 +59,40 @@ def test_disallowed_algorithm_rejected():
         Settings(_env_file=None, secret_key=STRONG_SECRET, algorithm="none")
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "name"),
+    [
+        ("esewa_env", "production", "ESEWA_ENV"),
+        ("esewa_env", "live", "ESEWA_ENV"),
+        ("khalti_env", "prod", "KHALTI_ENV"),
+        ("khalti_env", "sandbox", "KHALTI_ENV"),
+    ],
+)
+def test_gateway_env_names_must_match_the_rails(field, value, name):
+    # A typo used to fall through to the sandbox while real money was charged.
+    with pytest.raises(ValidationError, match=name):
+        Settings(_env_file=None, secret_key=STRONG_SECRET, **{field: value})
+
+
+def test_live_mode_refuses_localhost_return_urls():
+    with pytest.raises(ValidationError, match="ESEWA_SUCCESS_URL"):
+        Settings(_env_file=None, secret_key=STRONG_SECRET, esewa_env="prod")
+    with pytest.raises(ValidationError, match="KHALTI_RETURN_URL"):
+        Settings(_env_file=None, secret_key=STRONG_SECRET, khalti_env="live")
+
+    live = Settings(
+        _env_file=None,
+        secret_key=STRONG_SECRET,
+        esewa_env="prod",
+        esewa_success_url="https://pay.example.com/api/webhooks/payments/esewa",
+        esewa_failure_url="https://pay.example.com/api/webhooks/payments/esewa",
+        khalti_env="live",
+        khalti_return_url="https://pay.example.com/api/webhooks/payments/khalti",
+        app_public_url="https://physio.example.com",
+    )
+    assert live.esewa_env == "prod" and live.khalti_env == "live"
+
+
 def _sms_settings(**overrides):
     return Settings(_env_file=None, secret_key=STRONG_SECRET, **overrides)
 

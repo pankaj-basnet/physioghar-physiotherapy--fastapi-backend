@@ -275,10 +275,13 @@ class TestPaidForAGoneHold:
         mock_db.session.find_unique.return_value = _session(status="CANCELLED")
         from app.services.payments.gateway import COMPLETED, GatewayVerification
 
+        # No callback params: the owner is refreshing an interrupted checkout,
+        # so confirm asks the provider through lookup(), not verify().
         fake_gateway = SimpleNamespace(
             name="esewa",
             callback_reference=lambda params: None,
             verify=AsyncMock(return_value=GatewayVerification(COMPLETED, ref="ref-1")),
+            lookup=AsyncMock(return_value=GatewayVerification(COMPLETED, ref="ref-1")),
         )
         with patch("app.routers.payments.get_gateway", return_value=fake_gateway):
             response = patient_client.post(

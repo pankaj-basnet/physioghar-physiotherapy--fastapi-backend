@@ -5,6 +5,7 @@ Rows live in a stateful fake (payment_fakes.FakeDB) so replays, races and
 refund draw-downs are tested against real state rather than canned answers.
 """
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -26,6 +27,8 @@ from app.services.payments.gateway import (
     COMPLETED,
     FAILED,
     PENDING,
+    GatewayError,
+    GatewayInitiation,
     GatewayVerification,
 )
 from app.services.payments.money import (
@@ -39,7 +42,7 @@ from app.services.payments.registry import get_gateway
 from app.services.payments.state import InvalidTransition, can_transition, transition_payment
 
 from .conftest import MOCK_ADMIN, MOCK_PATIENT, _test_app
-from .payment_fakes import FakeDB
+from .payment_fakes import FakeDB, UniqueViolationError
 
 ESEWA_SECRET = "8gBm/:&EnhH.1/q"
 FUTURE = datetime(2099, 7, 1, 10, 0)
@@ -105,17 +108,24 @@ async def make_attempt(db, payment, *, provider="esewa", n=1, provider_ref=None)
     })
 
 
+def esewa_signed_callback(data: dict, secret=ESEWA_SECRET):
+    """Sign arbitrary callback fields, with whatever signed_field_names says."""
+    data = dict(data)
+    names = [n.strip() for n in (data.get("signed_field_names") or "").split(",") if n.strip()]
+    message = ",".join(f"{n}={data.get(n, '')}" for n in names)
+    data["signature"] = base64.b64encode(
+        hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
+    ).decode()
+    return {"data": base64.b64encode(json.dumps(data).encode()).decode()}
+
+
 def esewa_callback(uuid, amount="1575.0", status="COMPLETE", code="000AXYZ", secret=ESEWA_SECRET):
     data = {
         "transaction_code": code, "status": status, "total_amount": amount,
         "transaction_uuid": uuid, "product_code": "EPAYTEST",
         "signed_field_names": "transaction_code,status,total_amount,transaction_uuid,product_code,signed_field_names",
     }
-    message = ",".join(f"{k}={data[k]}" for k in data["signed_field_names"].split(","))
-    data["signature"] = base64.b64encode(
-        hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
-    ).decode()
-    return {"data": base64.b64encode(json.dumps(data).encode()).decode()}
+    return esewa_signed_callback(data, secret)
 
 
 class FakeHttp:
@@ -286,6 +296,47 @@ class TestEsewa:
             result = await get_gateway("esewa").verify(db, payment, esewa_callback("pay1"))
         assert result.status == CANCELLED
 
+    async def test_a_signature_over_only_some_required_fields_is_rejected(self, db, gateways_configured):
+        # The signed-field list is supplied by the callback. Signing only the
+        # amount used to pass verification even without the uuid/product code.
+        payment = await make_payment(db)
+        params = esewa_signed_callback({
+            "status": "COMPLETE", "total_amount": "1575.0",
+            "transaction_uuid": "pay1", "product_code": "EPAYTEST",
+            "signed_field_names": "status,total_amount",
+        })
+        result = await get_gateway("esewa").verify(db, payment, params)
+        assert (result.status, result.detail) == (FAILED, "eSewa callback signature invalid")
+
+    async def test_a_callback_for_another_merchant_code_is_rejected(self, db, gateways_configured):
+        payment = await make_payment(db)
+        params = esewa_signed_callback({
+            "status": "COMPLETE", "total_amount": "1575.0",
+            "transaction_uuid": "pay1", "product_code": "SOMEONE-ELSE",
+            "signed_field_names": "status,total_amount,transaction_uuid,product_code",
+        })
+        result = await get_gateway("esewa").verify(db, payment, params)
+        assert (result.status, result.detail) == (FAILED, "eSewa product code mismatch")
+
+    async def test_unknown_callback_state_stays_pending_for_reconciliation(self, db, gateways_configured):
+        payment = await make_payment(db)
+        result = await get_gateway("esewa").verify(
+            db, payment, esewa_callback("pay1", status="PROCESSING")
+        )
+        assert result.status == PENDING
+
+    async def test_a_status_answer_for_another_uuid_does_not_complete(self, db, gateways_configured):
+        payment = await make_payment(db)
+        with esewa_http((200, {"status": "COMPLETE", "transaction_uuid": "pay2"})):
+            result = await get_gateway("esewa").verify(db, payment, esewa_callback("pay1"))
+        assert (result.status, result.detail) == (PENDING, "eSewa status uuid mismatch")
+
+    async def test_a_status_answer_for_another_amount_does_not_complete(self, db, gateways_configured):
+        payment = await make_payment(db)
+        with esewa_http((200, {"status": "COMPLETE", "total_amount": "1"})):
+            result = await get_gateway("esewa").verify(db, payment, esewa_callback("pay1"))
+        assert (result.status, result.detail) == (PENDING, "eSewa status amount mismatch")
+
     async def test_unconfigured_raises_config_error_not_name_error(self, db, monkeypatch):
         # GatewayConfigError used to be raised without being imported: a
         # missing key answered 500 NameError instead of 503.
@@ -329,6 +380,48 @@ class TestKhalti:
         ctx, _ = khalti_http((500, {"detail": "boom"}))
         with ctx, pytest.raises(GatewayError):
             await get_gateway("khalti").verify(db, payment, {"pidx": "pidx-1"})
+
+    async def test_a_lookup_body_that_is_not_an_object_is_a_gateway_error(self, db, gateways_configured):
+        payment = await make_payment(db, method="KHALTI", transactionRef="pidx-1")
+        ctx, _ = khalti_http((200, "<html>maintenance</html>"))
+        with ctx, pytest.raises(GatewayError):
+            await get_gateway("khalti").verify(db, payment, {"pidx": "pidx-1"})
+
+    async def test_a_completed_lookup_for_another_order_is_refused(self, db, gateways_configured):
+        payment = await make_payment(db, method="KHALTI", transactionRef="pidx-1")
+        ctx, _ = khalti_http((200, {
+            "status": "Completed", "total_amount": 157500,
+            "purchase_order_id": "pymt-someone-else", "transaction_id": "T1",
+        }))
+        with ctx:
+            result = await get_gateway("khalti").verify(db, payment, {"pidx": "pidx-1"})
+        assert (result.status, result.detail) == (
+            FAILED, "Khalti order id does not match this payment"
+        )
+
+    async def test_fractional_paisa_is_not_rounded_into_a_match(self, db, gateways_configured):
+        payment = await make_payment(db, method="KHALTI", transactionRef="pidx-1")
+        ctx, _ = khalti_http((200, {
+            "status": "Completed", "total_amount": 157500.5, "transaction_id": "T1",
+        }))
+        with ctx:
+            result = await get_gateway("khalti").verify(db, payment, {"pidx": "pidx-1"})
+        assert (result.status, result.detail) == (
+            FAILED, "Khalti amount does not match the payment amount"
+        )
+
+    @pytest.mark.parametrize("status", ["Refunded", "Partially Refunded"])
+    async def test_a_refunded_lookup_never_settles_a_booking(self, db, gateways_configured, status):
+        # Khalti's docs name only Completed as success. A refund means the
+        # money is gone (or partly gone); promoting a hold would book a visit
+        # nobody paid for.
+        payment = await make_payment(db, method="KHALTI", transactionRef="pidx-1")
+        ctx, _ = khalti_http((200, {
+            "status": status, "total_amount": 157500, "transaction_id": "T1",
+        }))
+        with ctx:
+            result = await get_gateway("khalti").verify(db, payment, {"pidx": "pidx-1"})
+        assert (result.status, result.detail) == (CANCELLED, f"Khalti status: {status}")
 
     async def test_full_refund_sends_no_amount_partial_sends_paisa(self, db, gateways_configured):
         payment = await make_payment(db, method="KHALTI", status=COMPLETED, providerTxnId="T1")
@@ -406,6 +499,52 @@ class TestProcess:
         assert len(db.session.rows) == 1 and len(db.payment.rows) == 1
         assert first.json()["payment"]["id"] == second.json()["payment"]["id"]
         # The retry got a fresh checkout on the same payment.
+        assert len(db.paymentattempt.rows) == 2
+
+    def test_a_lost_idempotency_race_reuses_the_winning_payment(self, api, db, booking):
+        as_patient()
+        asyncio.run(make_hold(db, session_id="sess-winner"))
+        winner = asyncio.run(make_payment(
+            db, payment_id="pay-winner", session_id="sess-winner",
+            idempotencyKey="race-key",
+        ))
+        asyncio.run(make_attempt(db, winner, provider="esewa"))
+
+        original_create = db.payment.create
+        original_find = db.payment.find_first
+        creates = 0
+        lookups = 0
+
+        async def racing_create(data):
+            nonlocal creates
+            creates += 1
+            if creates == 1:
+                raise UniqueViolationError("payment.idempotencyKey")
+            return await original_create(data)
+
+        async def racing_find(where=None, order=None, include=None):
+            nonlocal lookups
+            lookups += 1
+            if lookups == 1:
+                return None  # both requests saw no payment before the insert
+            return await original_find(where=where, order=order, include=include)
+
+        db.payment.create = racing_create
+        db.payment.find_first = racing_find
+
+        response = api.post(
+            "/api/v1/payments/process",
+            json={**BOOKING, "paymentMethod": "esewa"},
+            headers={"Idempotency-Key": "race-key"},
+        )
+
+        assert response.status_code == 201, response.text
+        assert response.json()["payment"]["id"] == "pay-winner"
+        assert len(db.payment.rows) == 1
+        # Our duplicate session was released; the winner's hold is intact.
+        assert sorted(s.status for s in db.session.rows.values()) == [
+            "CANCELLED", "PENDING_HOLD"
+        ]
         assert len(db.paymentattempt.rows) == 2
 
     def test_khalti_under_its_minimum_is_refused_and_the_hold_released(self, api, db, booking):
@@ -792,6 +931,124 @@ class TestReconciliation:
         assert api.post("/api/v1/payments/reconcile").status_code == 403
 
 
+class TestResumeRecovery:
+    """A phone call or an app kill loses the return URL. With no callback
+    params, confirm must ask the provider, not treat the empty blob as a
+    rejected callback (which used to fail eSewa payments that succeeded)."""
+
+    def test_esewa_confirm_with_no_params_uses_the_status_api(self, api, db):
+        asyncio.run(make_hold(db))
+        payment = asyncio.run(make_payment(db))
+        asyncio.run(make_attempt(db, payment))
+        as_patient()
+        with esewa_http((200, {
+            "status": "COMPLETE", "ref_id": "TXN-9", "transaction_uuid": "pay1",
+            "product_code": "EPAYTEST", "total_amount": "1575",
+        })) as fake:
+            response = api.post("/api/v1/payments/pay1/confirm", json={"params": {}})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["result"] == "COMPLETED"
+        assert db.session.rows["sess-1"].status == "SCHEDULED"
+        assert len(fake.calls) == 1 and fake.calls[0][0] == "GET"
+
+    def test_a_not_found_lookup_does_not_cancel_a_live_checkout(self, api, db):
+        asyncio.run(make_hold(db))
+        payment = asyncio.run(make_payment(db))
+        asyncio.run(make_attempt(db, payment))
+        as_patient()
+        with esewa_http((200, {"status": "NOT_FOUND"})):
+            response = api.post("/api/v1/payments/pay1/confirm", json={"params": {}})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["result"] == "PENDING"
+        # The wallet may still be settling: only an explicit callback or
+        # reconciliation may end this hold.
+        assert db.payment.rows["pay1"].status == PENDING
+        assert db.session.rows["sess-1"].status == "PENDING_HOLD"
+
+    def test_khalti_confirm_with_no_params_uses_the_stored_pidx(self, api, db):
+        asyncio.run(make_hold(db))
+        payment = asyncio.run(make_payment(db, method="KHALTI"))
+        asyncio.run(make_attempt(db, payment, provider="khalti", provider_ref="pidx-1"))
+        as_patient()
+        ctx, fake = khalti_http((200, {
+            "status": "Completed", "total_amount": 157500,
+            "purchase_order_id": "pymt-pay1", "transaction_id": "TXN-K",
+        }))
+        with ctx:
+            response = api.post("/api/v1/payments/pay1/confirm", json={"params": {}})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["result"] == "COMPLETED"
+        assert [c[2]["json"] for c in fake.calls] == [{"pidx": "pidx-1"}]
+        assert db.session.rows["sess-1"].status == "SCHEDULED"
+
+
+class TestSettlementRecovery:
+    async def test_a_captured_payment_with_a_leftover_hold_is_promoted(self, db):
+        from app.services.payments.reconciliation import reconcile
+
+        await make_hold(db)
+        await make_payment(db, status=COMPLETED, providerTxnId="T1")
+        # A crash after the status CAS used to leave exactly this state: money
+        # captured, hold still pending, and no provider question to ask.
+        notify = AsyncMock()
+        summary = await reconcile(db, notify=notify)
+
+        assert summary["completionsRepaired"] == 1
+        assert db.session.rows["sess-1"].status == "SCHEDULED"
+        notify.assert_awaited_once_with("sess-1")
+        assert not db.refund.rows
+
+    async def test_repairing_a_lost_slot_opens_one_refund_case(self, db):
+        from app.services.payments.reconciliation import reconcile
+
+        await make_hold(db)
+        await make_hold(db, session_id="sess-winner", status="SCHEDULED")
+        await make_payment(db, status=COMPLETED, providerTxnId="T1")
+
+        await reconcile(db)
+        await reconcile(db)  # repeat: the refund case must not double
+
+        assert db.session.rows["sess-1"].status == "CANCELLED"
+        assert db.session.rows["sess-winner"].status == "SCHEDULED"
+        assert len(db.refund.rows) == 1
+        (refund,) = db.refund.rows.values()
+        assert (refund.paymentId, refund.amount) == ("pay1", Decimal("1575"))
+
+
+class TestAttemptAllocation:
+    async def test_an_attempt_number_collision_is_retried(self, db):
+        from app.services.payments.service import start_attempt
+
+        class StubGateway:
+            name = "esewa"
+
+            async def initiate(self, db, payment, payload, *, request_ref=None):
+                return GatewayInitiation(
+                    type="form", url="https://example.test/form", provider_ref=request_ref
+                )
+
+        payment = await make_payment(db)
+        original_create = db.paymentattempt.create
+        creates = 0
+
+        async def racing_create(data):
+            nonlocal creates
+            creates += 1
+            if creates == 1:
+                raise UniqueViolationError("paymentattempt.paymentId_attemptNo")
+            return await original_create(data)
+
+        db.paymentattempt.create = racing_create
+        initiation = await start_attempt(db, payment, StubGateway(), {})
+
+        assert creates == 2
+        assert initiation.provider_ref == "pay1"
+        assert [a.attemptNo for a in db.paymentattempt.rows.values()] == [1]
+
+
 # ── admin controls ──────────────────────────────────────────────────────────
 
 
@@ -845,6 +1102,37 @@ class TestEvents:
     def test_secrets_are_redacted(self):
         clean = payment_events.redact({"signature": "abc", "nested": {"token": "t"}, "pidx": "p"})
         assert clean == {"signature": "[redacted]", "nested": {"token": "[redacted]"}, "pidx": "p"}
+
+    async def test_esewa_signature_inside_base64_data_is_redacted(self, db):
+        event, _ = await payment_events.record_event(
+            db, provider="esewa", event_type="callback",
+            payload=esewa_callback("pay1"), signature_valid=True,
+        )
+        stored = event.payload
+        decoded = json.loads(base64.b64decode(stored["data"]))
+        assert decoded["signature"] == "[redacted]"
+        # The audit trail keeps the identity fields, only the secret goes.
+        assert decoded["transaction_uuid"] == "pay1"
+
+    async def test_pushes_scheduled_during_settlement_wait_for_the_commit(self):
+        from app.services.push import dispatch
+
+        notification = object()
+        real_schedule = dispatch.schedule_push
+        with patch.object(dispatch, "schedule_push") as scheduled:
+            async with dispatch.defer_pushes("db"):
+                real_schedule("db", notification)
+                scheduled.assert_not_called()
+            scheduled.assert_called_once_with("db", notification)
+
+    def test_an_unreadable_signed_blob_is_not_stored_at_all(self):
+        # A malformed blob cannot be proven secret-free, so none of it is kept.
+        secret = "signature=very-secret"
+        clean = payment_events.redact(
+            {"data": base64.b64encode(secret.encode()).decode(), "pidx": "p"}
+        )
+        assert secret not in json.dumps(clean)
+        assert clean["data"] == "[redacted]"
 
 
 # ── settings ────────────────────────────────────────────────────────────────

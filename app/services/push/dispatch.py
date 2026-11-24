@@ -7,6 +7,8 @@ event loop instead of awaiting it.
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 from prisma import Prisma
 from prisma.enums import Role
@@ -27,6 +29,24 @@ PUSH_TIMEOUT_SECONDS = 10.0
 # One notification fans out to at most this many devices at a time, so a user
 # with many tokens cannot take the shared worker-thread pool with them.
 MAX_CONCURRENT_SENDS = 10
+
+# Settlement writes notifications inside a DB transaction. A push task that
+# starts there would read through the transaction client after it closed, so
+# queue the work and start it only when the transaction is done.
+_deferred: ContextVar[list | None] = ContextVar("deferred_pushes", default=None)
+
+
+@asynccontextmanager
+async def defer_pushes(db: Prisma):
+    """Hold push scheduling until the enclosing transaction has committed."""
+    token = _deferred.set([])
+    try:
+        yield
+    finally:
+        queued = _deferred.get()
+        _deferred.reset(token)
+    for notification in queued:
+        schedule_push(db, notification)
 
 # Only patients and therapists have the app; admins use the web dashboard.
 PUSH_ROLES = (Role.PATIENT, Role.THERAPIST)
@@ -107,6 +127,10 @@ async def push_notification(db: Prisma, notification) -> None:
 def schedule_push(db: Prisma, notification) -> None:
     """Start `push_notification` in the background and return immediately."""
     if notification is None:
+        return
+    queued = _deferred.get()
+    if queued is not None:
+        queued.append(notification)
         return
     coroutine = push_notification(db, notification)
     try:

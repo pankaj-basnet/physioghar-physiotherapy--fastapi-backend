@@ -154,7 +154,10 @@ Refund:   PENDING ──approve──▶ PROCESSING ──admin pays──▶ CO
 
 - gateway payments still `PENDING` after `PAYMENT_RECONCILE_AFTER_MINUTES`;
 - gateway payments `CANCELLED` in the last day, in case money arrived late;
-- callback events whose processing failed.
+- callback events whose processing failed;
+- captured payments whose session is still `PENDING_HOLD` (a crash after the
+  status change used to strand them). These are repaired locally — the provider
+  is not asked again — and the run reports `completionsRepaired`.
 
 Every check is recorded as a `PaymentEvent` with `eventType = "reconcile"`
 and the provider's answer. Changes go through the same state machine, so
@@ -167,8 +170,8 @@ concurrent runs are safe.
 | POST | `/payments/process` | Patient | `Idempotency-Key` header supported |
 | POST | `/payments/{id}/retry` | Owner | New checkout on the same payment |
 | POST | `/payments/callback/{provider}` | Public | `{"params": {...}}` redirect parameters |
-| POST | `/payments/{id}/confirm` | Owner/Admin | Legacy verification |
-| GET | `/payments/{id}/status` | Owner/Admin | Stored status only |
+| POST | `/payments/{id}/confirm` | Owner/Admin | Legacy verification. `{"params": {}}` (no callback data) asks the provider via the stored attempt, which is how a killed mobile checkout recovers |
+| GET | `/payments/{id}/status` | Owner/Admin | Stored status only; a client may poll this before calling `confirm` |
 | POST | `/payments/webhooks/stripe` | Stripe | 503 until Stripe is enabled |
 | POST | `/payments/reconcile` | Admin | |
 | GET | `/payments/refunds/mine` | Authenticated | |
@@ -229,7 +232,8 @@ refunds to it.
    which is already set in `schema.prisma`.
 3. Set live credentials: `ESEWA_ENV=prod` + merchant product code/secret;
    `KHALTI_ENV=live` + live secret key. Use HTTPS success/return URLs on the
-   production web domain.
+   production web domain. Startup refuses unknown env names and any localhost
+   return URL in live mode.
 4. Deploy the API **and** the web callback route change together (the route now
    calls `/payments/callback/{vendor}`; the old `/confirm` path keeps working).
 5. Schedule `scripts/reconcile-payments.py` every 5–10 minutes.
@@ -237,4 +241,6 @@ refunds to it.
    PayPal, Google Pay and Apple Pay are hidden automatically either way.
 7. Make a small live payment and refund it (Khalti through the API, eSewa in the
    merchant panel, then mark it completed) before announcing.
-8. Restrict CORS (`allow_origins=["*"]` today) before taking live money.
+8. Set `CORS_ORIGINS` to the production web origins only. The API now builds
+   `allow_origins` from that list (it is not a wildcard), so confirm the deployed
+   value before taking live money.
