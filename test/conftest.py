@@ -26,6 +26,7 @@ from app.routers import (
     notifications_router,
     auth_router,
     cart_router,
+    chat_router,
     coverage_router,
     consent_router,
     therapist_portfolio_router,
@@ -70,6 +71,7 @@ _test_app.include_router(therapists_router, prefix="/api/v1")
 _test_app.include_router(sessions_router, prefix="/api/v1")
 _test_app.include_router(products_router, prefix="/api/v1")
 _test_app.include_router(cart_router, prefix="/api/v1")
+_test_app.include_router(chat_router, prefix="/api/v1")
 _test_app.include_router(payments_router, prefix="/api/v1")
 _test_app.include_router(payout_accounts_router, prefix="/api/v1")
 _test_app.include_router(therapist_payouts_router, prefix="/api/v1")
@@ -301,7 +303,7 @@ MOCK_NOTIFICATION = SimpleNamespace(
     createdAt=datetime(2026, 9, 1, 9, 0),
 )
 
-TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus", "consentformversion", "patientconsent", "familymember", "ratechangerequest", "therapistcertification", "therapistworkphoto", "patientaddress"]
+TABLES = ["user", "therapist", "session", "patientprofile", "product", "cartitem", "payment", "report", "review", "emailverification", "verification", "activitylog", "refund", "complaint", "scheduleblockrequest", "servicearea", "availabilityslot", "recurringpattern", "availabilityblock", "auditlogentry", "adminnotification", "notification", "devicetoken", "notificationtemplate", "notificationtypesetting", "notificationpreference", "sessionreminder", "pointtransaction", "clinic", "therapistservicearea", "setting", "smsmessage", "phoneotp", "payoutaccount", "payoutrequest", "packagepurchase", "paymentattempt", "paymentevent", "paymentauditlog", "refundtransaction", "rewardvoucher", "therapistbonus", "consentformversion", "patientconsent", "familymember", "ratechangerequest", "therapistcertification", "therapistworkphoto", "patientaddress", "chatconversation", "chatparticipant", "chatmessage", "chatattachment"]
 METHODS = [
     "find_unique",
     "find_many",

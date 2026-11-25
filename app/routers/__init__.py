@@ -9,6 +9,7 @@ from app.routers.auth import router as auth_router
 from app.routers.phone_auth import router as phone_auth_router
 from app.routers.availability import router as availability_router
 from app.routers.cart import router as cart_router
+from app.routers.chat import router as chat_router
 from app.routers.earnings import router as earnings_router
 from app.routers.payments import router as payments_router
 from app.routers.payout_accounts import router as payout_accounts_router

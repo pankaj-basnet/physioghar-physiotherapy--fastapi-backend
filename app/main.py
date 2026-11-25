@@ -18,6 +18,9 @@ from app.rate_limit.access_list import AccessListManager
 from app.rate_limit.log import log_startup
 from app.rate_limit.metrics import MetricsCollector
 from app.rate_limit.middleware import RateLimitMiddleware
+from app.services.chat import realtime as chat_realtime
+from app.services.chat.crypto import is_configured as chat_keys_configured
+from app.services.chat.push import drain_chat_pushes
 from app.services.payout_schema import ensure_payout_objects
 from app.services.push.dispatch import drain_pending
 from app.services.reminder_scheduler import (
@@ -34,6 +37,7 @@ from app.routers import (
     auth_router,
     availability_router,
     cart_router,
+    chat_router,
     clinic_uploads_router,
     clinics_router,
     earnings_router,
@@ -80,6 +84,13 @@ async def lifespan(app: FastAPI):
 
     start_reminder_scheduler()
 
+    if not chat_keys_configured():
+        logger.warning("CHAT_ENCRYPTION_KEYS is not set or invalid: chat routes answer 503")
+    try:
+        await chat_realtime.start()
+    except Exception:
+        logger.exception("chat realtime could not start redis; chat is limited to this process")
+
     if settings.rate_limit_enabled:
         config = build_config(
             enabled=True,
@@ -112,6 +123,8 @@ async def lifespan(app: FastAPI):
     logger.info("application shutting down")
     await stop_reminder_scheduler()
     await drain_pending()
+    await drain_chat_pushes()
+    await chat_realtime.stop()
     if _limiter:
         await _limiter.storage.disconnect()
     await db.disconnect()
@@ -162,6 +175,7 @@ app.include_router(earnings_router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(products_router, prefix="/api/v1")
 app.include_router(cart_router, prefix="/api/v1")
+app.include_router(chat_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(payout_accounts_router, prefix="/api/v1")
 app.include_router(therapist_payouts_router, prefix="/api/v1")
